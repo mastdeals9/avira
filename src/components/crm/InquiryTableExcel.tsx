@@ -41,7 +41,17 @@ import { showToast } from '../ToastNotification';
 import { MoneyInput } from '../MoneyInput';
 import { showConfirm } from '../ConfirmDialog';
 import { loadAllRouteRecipients, recipientConfigurationError } from '../../services/sourcingRecipients';
-import { deriveSourcingRoute, getOperationalStatus, calculateSourcingAging, isQuotationSent } from '../../utils/sourcingWorkflowStatus';
+import {
+  deriveSourcingRoute,
+  getOperationalStatus,
+  getQuoteStatus as computeQuoteStatus,
+  aggregateParentQuoteStatus,
+  aggregateParentOperationalStatus,
+  aggregateParentPipelineStatus,
+  isSupplierFollowupDue,
+  calculateSourcingAging,
+  isQuotationSent,
+} from '../../utils/sourcingWorkflowStatus';
 import { uploadOptimizedFile } from '../../services/storage/uploadOptimizationService';
 import { isInquiryQuotationReady, partitionConsolidatedInquiries, type CustomerQuoteOptionInput } from '../../utils/emailFormatting';
 import { fetchConsolidatedSiblingInquiries } from '../../utils/consolidatedQuotation';
@@ -757,14 +767,7 @@ return (
   };
 
   const isReminderDue = (inquiry: Inquiry) => {
-    const source = inquiry.source_status || 'not_sent';
-    const last = inquiry.last_reminder_sent_at || inquiry.last_sourcing_sent_at;
-    return ['sent', 'waiting_reply', 'partial_received'].includes(source)
-      && daysSince(last) >= 3
-      && inquiry.pipeline_status !== 'won'
-      && inquiry.pipeline_status !== 'lost'
-      && inquiry.quote_status !== 'won'
-      && inquiry.quote_status !== 'lost';
+    return isSupplierFollowupDue(inquiry as any);
   };
 
   const normalizeDocumentTypeLabel = (type: string) => (type === 'SPEC' ? 'Specification' : type);
@@ -854,95 +857,13 @@ return (
     }
   };
 
-  const getQuoteStatus = (inquiry: Inquiry): { label: string; tone: 'warning' | 'info' | 'success' | 'neutral' } => {
-    const pipeline = (inquiry.pipeline_status || inquiry.status || '').toLowerCase();
-    const qStatus = (inquiry.quote_status || '').toLowerCase();
-    if (pipeline === 'won' || qStatus === 'won') return { label: 'Won', tone: 'success' };
-    if (pipeline === 'lost' || qStatus === 'lost') return { label: 'Lost', tone: 'neutral' };
-    if (qStatus === 'follow_up_due') return { label: 'Follow-up required', tone: 'warning' };
-    if (inquiry.quote_sent_at || inquiry.price_sent_at || qStatus === 'sent' || pipeline === 'quoted') {
-      return { label: 'Sent', tone: 'success' };
-    }
-    if (inquiry.price_ready || inquiry.offered_price != null || qStatus === 'prepared' || qStatus === 'ready') {
-      return { label: 'Prepared', tone: 'info' };
-    }
-    return { label: 'Not prepared', tone: 'neutral' };
+  const getQuoteStatus = (inquiry: Inquiry) => {
+    return computeQuoteStatus(inquiry as any, getInquiryDocs(inquiry.id));
   };
 
   const getPendingAction = (inquiry: Inquiry): { label: string; tone: 'warning' | 'info' | 'success' | 'neutral' } => {
-    const pipeline = (inquiry.pipeline_status || inquiry.status || '').toLowerCase();
-    if (pipeline === 'won') return { label: 'Won', tone: 'success' };
-    if (pipeline === 'lost') return { label: 'Lost', tone: 'neutral' };
-    if (pipeline === 'closed') return { label: 'Closed', tone: 'neutral' };
-
-    const coaReq = inquiry.coa_required ?? true;
-    const coaSent = Boolean(inquiry.coa_sent_at || inquiry.coa_sent);
-    const sampleReq = Boolean(inquiry.sample_required);
-    const sampleSent = Boolean(inquiry.sample_sent_at || inquiry.sample_sent);
-    const agencyReq = Boolean(inquiry.agency_letter_required);
-    const agencySent = Boolean(inquiry.agency_letter_sent_at);
-    const othersReq = Boolean(inquiry.others_required);
-    const othersSent = Boolean(inquiry.others_sent_at);
-
-    const priceSent = Boolean(inquiry.price_sent_at || inquiry.quote_sent_at || inquiry.quote_status === 'sent');
-    const hasPPrice = inquiry.purchase_price != null;
-    const hasOPrice = inquiry.offered_price != null;
-    const isPriceReady = inquiry.price_ready === true || inquiry.kunal_price_status === 'entered' || (hasPPrice && hasOPrice);
-
-    // 1. If quote / price has already been sent to customer:
-    if (priceSent) {
-      if (coaReq && !coaSent) {
-        return { label: 'Price sent — COA pending', tone: 'warning' };
-      }
-      if (coaReq && coaSent) {
-        return { label: 'COA + price sent — waiting customer', tone: 'success' };
-      }
-      return { label: 'Quote sent — waiting customer', tone: 'info' };
-    }
-
-    // 2. If price is ready/prepared but quote has not been sent:
-    if (isPriceReady || hasOPrice) {
-      if (coaReq && !coaSent) {
-        if (!hasValidCoa(inquiry)) {
-          return { label: 'Price ready — COA pending', tone: 'warning' };
-        }
-        return { label: 'Price & COA ready — quote not sent', tone: 'success' };
-      }
-      return { label: 'Price ready — quote not sent', tone: 'warning' };
-    }
-
-    // 3. If supplier price is not yet available:
-    if (!hasPPrice) {
-      const coaAvailable = hasValidCoa(inquiry);
-      if (coaReq && !coaSent && !coaAvailable) {
-        return { label: 'Supplier price & COA pending', tone: 'warning' };
-      }
-      if (coaAvailable) {
-        return { label: 'COA ready — supplier price pending', tone: 'info' };
-      }
-      return { label: 'Supplier price pending', tone: 'warning' };
-    }
-
-    // 4. If supplier purchase price is available but offered price is not yet set:
-    if (hasPPrice && !hasOPrice) {
-      return { label: 'Supplier price received — O.Price pending', tone: 'warning' };
-    }
-
-    // 5. Document-specific pendings:
-    if (coaReq && !coaSent) {
-      return { label: 'COA pending', tone: 'warning' };
-    }
-    if (sampleReq && !sampleSent) {
-      return { label: 'Sample pending', tone: 'warning' };
-    }
-    if (agencyReq && !agencySent) {
-      return { label: 'Agency letter pending', tone: 'warning' };
-    }
-    if (othersReq && !othersSent) {
-      return { label: 'Document pending', tone: 'warning' };
-    }
-
-    return { label: 'Action pending', tone: 'neutral' };
+    const op = getOperationalStatus(inquiry as any, getInquiryDocs(inquiry.id));
+    return { label: op.label, tone: op.tone };
   };
 
   const getToneBadgeClass = (tone: 'warning' | 'info' | 'success' | 'neutral') => {
@@ -960,29 +881,8 @@ return (
   };
 
   const getWorkflowStatus = (inquiry: Inquiry) => {
-    const pipeline = inquiry.pipeline_status || '';
-    const quote = inquiry.quote_status || (inquiry.price_sent_at ? 'sent' : 'not_sent');
-    const source = inquiry.source_status || 'not_sent';
-    const hasBothPrices = inquiry.purchase_price != null && inquiry.offered_price != null;
-
-    if (pipeline === 'won' || quote === 'won') return 'Won';
-    if (pipeline === 'lost' || quote === 'lost') return 'Lost';
-    if (pipeline === 'closed') return 'Closed';
-    if (quote === 'follow_up_due') return 'Follow-up Due';
-    if (quote === 'sent' || !!inquiry.quote_sent_at) return 'Quote Sent';
-    const priceReady = inquiry.price_ready === true || inquiry.kunal_price_status === 'entered' || inquiry.offered_price != null;
-    const docsReady = hasInquiryDocs(inquiry);
-    if (priceReady && docsReady) return 'Price & Docs Ready';
-    if (docsReady) return 'Docs Ready';
-    if (priceReady) return 'Price Ready';
-    if (source === 'received' || source === 'partial_received') {
-      return hasBothPrices ? 'Price Ready' : 'Pricing Pending';
-    }
-    if (inquiry.last_sourcing_sent_at || source === 'requested' || source === 'sent' || source === 'waiting_reply') {
-      return isReminderDue(inquiry) ? 'Follow-up Due' : 'Awaiting Supplier Reply';
-    }
-    if (source === 'not_sent' || !inquiry.source_status) return 'New Inquiry';
-    return 'Sourcing Pending';
+    const op = getOperationalStatus(inquiry as any, getInquiryDocs(inquiry.id));
+    return op.label;
   };
 
   const workflowStatusClass = (status: string) => {
@@ -1019,20 +919,21 @@ return (
   ].join(' | ');
 
   const matchesQuickFilter = (inquiry: Inquiry) => {
-    const workflowStatus = getWorkflowStatus(inquiry);
+    const op = getOperationalStatus(inquiry as any, getInquiryDocs(inquiry.id));
+    const q = getQuoteStatus(inquiry);
     switch (quickFilter) {
       case 'new_not_sent':
-        return workflowStatus === 'New Inquiry' || workflowStatus === 'Sourcing Pending';
+        return op.key === 'not_sent_to_supplier';
       case 'waiting_india':
-        return workflowStatus === 'Awaiting Supplier Reply';
+        return op.key === 'waiting_for_supplier';
       case 'reminder_due':
-        return workflowStatus === 'Follow-up Due';
+        return op.key === 'supplier_followup_due' || op.key === 'customer_followup_due';
       case 'need_kunal':
-        return workflowStatus === 'Pricing Pending';
+        return op.key === 'enter_offer_price';
       case 'reply_pending':
-        return ['Price Ready', 'Docs Ready', 'Price & Docs Ready'].includes(workflowStatus);
+        return ['ready_to_quote', 'coa_pending', 'required_docs_pending'].includes(op.key);
       case 'quote_sent':
-        return workflowStatus === 'Quote Sent';
+        return q.key === 'quoted';
       default:
         return true;
     }
@@ -3747,17 +3648,43 @@ return (
                         {isColumnVisible('our_side') && (
                           <td className="px-1.5 py-1 border-r border-gray-200 text-xs text-gray-400 text-center align-middle">—</td>
                         )}
-                        {isColumnVisible('quote_status') && (
-                          <td className="px-1.5 py-1 border-r border-gray-200 text-xs text-gray-400 text-center align-middle">—</td>
-                        )}
-                        {isColumnVisible('status_next') && (
-                          <td className="px-1.5 py-1 border-r border-gray-200 text-xs text-gray-400 text-center align-middle">—</td>
-                        )}
+                        {isColumnVisible('quote_status') && (() => {
+                          const parentQuote = aggregateParentQuoteStatus(entry.items as any, inquiryDocuments);
+                          const textClass = parentQuote.key === 'quoted' || parentQuote.key === 'won'
+                            ? 'text-emerald-700 font-medium'
+                            : parentQuote.key === 'partially_quoted' || parentQuote.key === 'partially_won' || parentQuote.key === 'ready_to_quote'
+                              ? 'text-blue-700 font-medium'
+                              : 'text-slate-500';
+                          return (
+                            <td className="px-1.5 py-1 border-r border-gray-200 whitespace-nowrap align-middle overflow-hidden">
+                              <span className={`text-[11px] whitespace-nowrap ${textClass}`}>{parentQuote.label}</span>
+                            </td>
+                          );
+                        })()}
+                        {isColumnVisible('status_next') && (() => {
+                          const parentOp = aggregateParentOperationalStatus(entry.items as any, inquiryDocuments);
+                          const toneClass = parentOp.tone === 'success'
+                            ? 'text-emerald-700 font-semibold'
+                            : parentOp.tone === 'info'
+                              ? 'text-blue-700 font-medium'
+                              : parentOp.tone === 'warning'
+                                ? 'text-amber-700 font-medium'
+                                : 'text-slate-500 font-medium';
+                          return (
+                            <td className="px-1.5 py-1 border-r border-gray-200 align-middle overflow-hidden">
+                              <span className={`text-[11px] leading-tight whitespace-nowrap truncate max-w-full ${toneClass}`}>
+                                {parentOp.label}
+                              </span>
+                            </td>
+                          );
+                        })()}
                         {isColumnVisible('delivery_date') && (
                           <td className="px-1.5 py-1 border-r border-gray-200 text-xs text-gray-400 text-center align-middle">—</td>
                         )}
                         {isColumnVisible('pipeline_status') && (
-                          <td className="px-1.5 py-1 border-r border-gray-200 text-xs text-gray-400 text-center align-middle">—</td>
+                          <td className="px-1.5 py-1 border-r border-gray-200 align-middle">
+                            <PipelineStatusBadge status={aggregateParentPipelineStatus(entry.items as any)} compact />
+                          </td>
                         )}
                         {isColumnVisible('priority') && (
                           <td className="px-1.5 py-1 border-r border-gray-200 text-xs text-gray-400 text-center align-middle">—</td>
@@ -4196,9 +4123,11 @@ return (
                       <td className="px-1.5 py-1 border-r border-gray-200 whitespace-nowrap align-middle overflow-hidden">
                         {(() => {
                           const q = getQuoteStatus(inquiry);
-                          const textClass = q.label === 'Sent'
+                          const textClass = q.key === 'quoted' || q.key === 'won'
                             ? 'text-emerald-700 font-medium'
-                            : 'text-slate-500';
+                            : q.key === 'ready_to_quote' || q.key === 'partially_quoted' || q.key === 'partially_won'
+                              ? 'text-blue-700 font-medium'
+                              : 'text-slate-500';
                           return (
                             <span className={`text-[11px] whitespace-nowrap ${textClass}`}>
                               {q.label}
@@ -4211,7 +4140,7 @@ return (
                     {/* Pending / Next Action (simple coloured text + compact secondary line) */}
                     {isColumnVisible('status_next') && <td className="px-1.5 py-1 border-r border-gray-200 align-middle overflow-hidden">
                       {(() => {
-                        const opStatus = getOperationalStatus(inquiry as any);
+                        const opStatus = getOperationalStatus(inquiry as any, getInquiryDocs(inquiry.id));
                         const aging = calculateSourcingAging(inquiry as any);
                         const docTypes = getInquiryDocTypeLabels(inquiry);
                         const secondaryParts = [
@@ -4219,11 +4148,11 @@ return (
                           ...docTypes,
                         ].filter(Boolean);
                         const statusTextClass =
-                          opStatus.key === 'price_submitted'
+                          opStatus.key === 'awaiting_customer_reply' || opStatus.key === 'closed_won'
                             ? 'text-emerald-700 font-semibold'
-                            : opStatus.label.includes('Price Pending') || opStatus.key === 'price_coa_complete'
+                            : opStatus.key === 'ready_to_quote' || opStatus.key === 'waiting_for_supplier'
                               ? 'text-blue-700 font-medium'
-                              : opStatus.key === 'new_not_sent'
+                              : opStatus.key === 'not_sent_to_supplier' || opStatus.key === 'closed_lost'
                                 ? 'text-slate-500 font-medium'
                                 : aging.isOverdue
                                   ? 'text-rose-700 font-medium'
@@ -4422,7 +4351,10 @@ return (
                           })()}
                         </td>
                       )}
-                      {isColumnVisible('quote_status') && <td className="px-3 py-2 border-r border-gray-200 text-xs text-gray-500">-</td>}
+                      {isColumnVisible('quote_status') && (() => {
+                        const itemQ = computeQuoteStatus(item as any);
+                        return <td className="px-3 py-2 border-r border-gray-200 text-xs text-gray-700">{itemQ.label}</td>;
+                      })()}
                       {isColumnVisible('status_next') && <td className="px-3 py-2 border-r border-gray-200 text-xs text-gray-600">{item.status || '-'}</td>}
                       {isColumnVisible('delivery_date') && <td className="px-3 py-2 border-r border-gray-200 text-xs text-gray-500">{(item.delivery_date_expected || item.delivery_date) ? new Date((item.delivery_date_expected || item.delivery_date)!).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : '-'}</td>}
                       {isColumnVisible('pipeline_status') && <td className="px-3 py-2 border-r border-gray-200"><PipelineStatusBadge status={item.pipeline_stage} /></td>}

@@ -10,6 +10,13 @@ import { InquiryTableExcel } from '../InquiryTableExcel';
 import { ProductDocumentsPanel } from '../ProductDocumentsPanel';
 import { CustomerFollowUpModal } from '../CustomerFollowUpModal';
 import { useCrmInquiries, normalizeCrmStatusFilter, isInquiryNeedsAttention } from './useCrmInquiries';
+import {
+  getQuoteStatus,
+  isQuotationSent,
+  isCustomerFollowupDue,
+  isSupplierFollowupDue,
+  isInquiryClosed,
+} from '../../../utils/sourcingWorkflowStatus';
 import { getJakartaDateBounds } from './inquiryDateRange';
 import {
   getPendingDeliverySyncSummary,
@@ -357,25 +364,16 @@ export function CrmInquiriesWorkspace({
         });
         break;
       case 'price_ready':
-        list = list.filter((i) => {
-          const stage = (i.pipeline_status || i.status || '').toLowerCase();
-          return !['won', 'lost'].includes(stage) && i.price_ready === true && !i.quote_sent_at;
-        });
+        list = list.filter((i) => !isInquiryClosed(i as any) && getQuoteStatus(i as any).key === 'ready_to_quote');
         break;
       case 'quote_sent':
-        list = list.filter((i) => {
-          const stage = (i.pipeline_status || i.status || '').toLowerCase();
-          return !['won', 'lost'].includes(stage) && (Boolean(i.quote_sent_at) || i.price_quoted === true || i.quote_status === 'sent');
-        });
+        list = list.filter((i) => !isInquiryClosed(i as any) && isQuotationSent(i as any));
         break;
       case 'needs_review':
         list = list.filter((i) => i.kunal_price_status === 'pending' && i.source_status === 'partial_received');
         break;
       case 'followup_due':
-        list = list.filter((i) => {
-          const stage = (i.pipeline_status || i.status || '').toLowerCase();
-          return !['won', 'lost'].includes(stage) && ((i.next_follow_up && new Date(i.next_follow_up).getTime() <= tomorrow) || i.quote_status === 'follow_up_due');
-        });
+        list = list.filter((i) => !isInquiryClosed(i as any) && (isCustomerFollowupDue(i as any, now) || isSupplierFollowupDue(i as any, now)));
         break;
       case 'archived':
         list = list.filter((i) => i.is_archived);

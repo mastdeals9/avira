@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { Building, Package, Calendar, DollarSign, User, AlertCircle } from 'lucide-react';
 import { CRM_INQUIRY_SELECT_FIELDS } from './inquiries/useCrmInquiries';
+import { isQuotationSent } from '../../utils/sourcingWorkflowStatus';
 
 interface Inquiry {
   id: string;
@@ -131,11 +132,18 @@ export function PipelineBoard({
     { value: 'lost', label: 'LOST' },
   ];
 
+  const getEffectivePipelineStatus = (i: Inquiry) => {
+    const raw = (i.pipeline_status || i.status || 'new').toLowerCase();
+    if (raw === 'won' || raw === 'lost' || raw === 'follow_up' || raw === 'on_hold') return raw;
+    if (raw === 'new' && isQuotationSent(i as any)) return 'in_progress';
+    return raw;
+  };
+
   const getInquiriesForStage = (stageName: string) => {
     const mappedStatus = stageToStatusMap[stageName];
-    if (mappedStatus) return inquiries.filter(i => (i.pipeline_status || i.status) === mappedStatus);
+    if (mappedStatus) return inquiries.filter(i => getEffectivePipelineStatus(i) === mappedStatus);
     const lowerStage = stageName.toLowerCase().replace(/\s+/g, '_');
-    return inquiries.filter(i => (i.pipeline_status || i.status) === lowerStage);
+    return inquiries.filter(i => getEffectivePipelineStatus(i) === lowerStage);
   };
 
   const handleDragStart = (inquiry: Inquiry) => {

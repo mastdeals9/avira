@@ -1770,6 +1770,10 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                 updateData.price_quoted = true;
                 updateData.price_quoted_date = new Date().toISOString().split('T')[0];
                 updateData.status = 'price_quoted';
+                const curPipeline = ((inq as any).pipeline_status || 'new').toLowerCase();
+                if (!['won', 'lost', 'follow_up', 'on_hold'].includes(curPipeline)) {
+                  updateData.pipeline_status = 'in_progress';
+                }
                 updateData.price_sent_at = quoteSentAt;
                 updateData.quote_status = 'sent';
                 updateData.quote_sent_at = quoteSentAt;

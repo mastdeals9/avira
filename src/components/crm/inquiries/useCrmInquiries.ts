@@ -5,6 +5,15 @@ import {
   INQUIRY_PAGE_SIZE,
   type InquiryDateRangePreset,
 } from './inquiryDateRange';
+import {
+  getQuoteStatus,
+  getOperationalStatus,
+  isQuotationSent,
+  isCustomerFollowupDue,
+  isSupplierFollowupDue,
+  isInquiryClosed,
+  hasSourcingStarted,
+} from '../../../utils/sourcingWorkflowStatus';
 
 export interface Inquiry {
   id: string;
@@ -159,9 +168,12 @@ export const CRM_INQUIRY_SELECT_FIELDS = `
 `;
 
 const KPI_SELECT_FIELDS = `
-  id, status, pipeline_status, quote_sent_at, price_quoted,
-  last_sourcing_sent_at, source_status, price_ready, kunal_price_status,
-  supplier_name, purchase_price, next_follow_up, canonical_inquiry_id
+  id, status, pipeline_status, quote_status, quote_sent_at, price_sent_at, price_quoted,
+  last_sourcing_sent_at, last_reminder_sent_at, source_status, document_status,
+  price_ready, kunal_price_status, supplier_name, purchase_price, offered_price,
+  coa_required, coa_sent, coa_sent_at, sample_required, sample_sent, sample_sent_at,
+  agency_letter_required, agency_letter_sent_at, others_required, others_sent_at,
+  next_follow_up, canonical_inquiry_id
 `;
 
 export function buildInquiryQueryKey(params: InquiryQueryParams): string {
@@ -202,29 +214,25 @@ export function isInquiryNeedsAttention(
   row: Record<string, any>,
   nowMs: number = Date.now()
 ): boolean {
-  const stage = String(row.pipeline_status || row.status || 'new').toLowerCase();
-  const isClosed = stage === 'won' || stage === 'lost';
-  if (isClosed) return false;
+  if (isInquiryClosed(row as any)) return false;
 
-  const tomorrowMs = nowMs + 86400000;
-  const isReady = row.price_ready === true;
-  const hasSupplierSent =
-    Boolean(row.last_sourcing_sent_at) ||
-    row.source_status === 'sent' ||
-    row.source_status === 'waiting_reply';
+  const opStatus = getOperationalStatus(row as any, undefined, nowMs);
   const isNeedsReview = row.kunal_price_status === 'pending' && row.source_status === 'partial_received';
 
   return (
     isNeedsReview ||
-    isReady ||
-    (Boolean(row.next_follow_up) && new Date(row.next_follow_up).getTime() <= tomorrowMs) ||
-    (!row.supplier_name && !row.purchase_price && !hasSupplierSent)
+    opStatus.key === 'ready_to_quote' ||
+    opStatus.key === 'enter_offer_price' ||
+    opStatus.key === 'coa_pending' ||
+    opStatus.key === 'required_docs_pending' ||
+    opStatus.key === 'supplier_followup_due' ||
+    opStatus.key === 'customer_followup_due' ||
+    (!row.supplier_name && !row.purchase_price && !hasSourcingStarted(row as any))
   );
 }
 
 export function computeKpiCounts(rows: Array<Record<string, any>>): InquiryKpiCounts {
   const now = Date.now();
-  const tomorrow = now + 86400000;
   let total = 0;
   let active = 0;
   let needsAttention = 0;
@@ -237,19 +245,13 @@ export function computeKpiCounts(rows: Array<Record<string, any>>): InquiryKpiCo
 
   for (const row of rows) {
     total++;
-    const stage = String(row.pipeline_status || row.status || 'new').toLowerCase();
-    const isClosed = stage === 'won' || stage === 'lost';
-    const isQuoted =
-      Boolean(row.quote_sent_at) ||
-      row.price_quoted === true ||
-      row.quote_status === 'sent' ||
-      row.quote_status === 'follow_up_due';
-    const isReady = row.price_ready === true;
-    const hasSupplierSent =
-      Boolean(row.last_sourcing_sent_at) ||
-      row.source_status === 'sent' ||
-      row.source_status === 'waiting_reply';
+    const isClosed = isInquiryClosed(row as any);
+    const isQuoted = isQuotationSent(row as any);
+    const qStatus = getQuoteStatus(row as any);
+    const isReadyToQuote = qStatus.key === 'ready_to_quote';
+    const hasSupplierSent = hasSourcingStarted(row as any);
     const genuinelyNeedsAction = isInquiryNeedsAttention(row, now);
+    const isFollowupDue = isCustomerFollowupDue(row as any, now) || isSupplierFollowupDue(row as any, now);
 
     const isLinkedDuplicate = Boolean(row.canonical_inquiry_id);
     if (isClosed) {
@@ -257,20 +259,17 @@ export function computeKpiCounts(rows: Array<Record<string, any>>): InquiryKpiCo
     } else if (!isLinkedDuplicate) {
       active++;
       if (genuinelyNeedsAction) needsAttention++;
-      if (hasSupplierSent || (!row.supplier_name && !row.purchase_price)) {
+      if (!isQuoted && (hasSupplierSent || (!row.supplier_name && !row.purchase_price))) {
         waitingIndia++;
       }
       if (isQuoted) {
         waitingCustomer++;
         quoteSent++;
       }
-      if (isReady && !isQuoted) {
+      if (isReadyToQuote) {
         priceReady++;
       }
-      if (
-        (row.next_follow_up && new Date(row.next_follow_up).getTime() <= tomorrow) ||
-        row.quote_status === 'follow_up_due'
-      ) {
+      if (isFollowupDue) {
         followupDue++;
       }
     }

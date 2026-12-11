@@ -26,6 +26,7 @@ export interface DurableInquiryTarget {
   additional_contact_emails?: string[] | null;
   customer_email?: string | null;
   supplier_name?: string | null;
+  pipeline_status?: string | null;
   source_status?: string | null;
   reminder_count?: number | null;
   last_sourcing_sent_at?: string | null;
@@ -329,12 +330,20 @@ export function buildDurableLoggingSteps(
     {
       name: 'crm_inquiry_timeline',
       run: async () => {
-        const timelineRows = allInquiries.map((inq) => {
+        for (const inq of allInquiries) {
           const inqAuthorized = isInquiryAuthorized(inq);
           const isPendingInPrice = mode === 'price' && !isInquiryQuoted(inq);
           const isInternalPrice = mode === 'price' && !inqAuthorized;
           const prevQuoteStatus = ctx.beforeWorkflowRows.find((row) => row.id === inq.id)?.quote_status || 'not_sent';
-          return {
+          const { data: existingTl } = await sb
+            .from('crm_inquiry_timeline')
+            .select('id')
+            .eq('inquiry_id', inq.id)
+            .eq('event_type', 'email_sent')
+            .eq('event_timestamp', quoteSentAt)
+            .limit(1);
+          if (existingTl && existingTl.length > 0) continue;
+          const { error } = await sb.from('crm_inquiry_timeline').insert([{
             inquiry_id: inq.id,
             event_type: 'email_sent',
             event_title: isInternalPrice
@@ -362,20 +371,27 @@ export function buildDurableLoggingSteps(
             related_email_id: activityIds[0] || null,
             performed_by: ctx.userId,
             event_timestamp: quoteSentAt,
-          };
-        });
-        const { error } = await sb.from('crm_inquiry_timeline').insert(timelineRows);
-        if (error) throw error;
+          }]);
+          if (error) throw error;
+        }
       },
     },
     {
       name: 'crm_activity_logs',
       run: async () => {
-        const activityLogRows = allInquiries.map((inq) => {
+        for (const inq of allInquiries) {
           const inqAuthorized = isInquiryAuthorized(inq);
           const isPendingInPrice = mode === 'price' && !isInquiryQuoted(inq);
           const isInternalPrice = mode === 'price' && !inqAuthorized;
-          return {
+          const { data: existingLog } = await sb
+            .from('crm_activity_logs')
+            .select('id')
+            .eq('inquiry_id', inq.id)
+            .eq('activity_type', 'email_sent')
+            .eq('activity_date', quoteSentAt)
+            .limit(1);
+          if (existingLog && existingLog.length > 0) continue;
+          const { error } = await sb.from('crm_activity_logs').insert([{
             inquiry_id: inq.id,
             activity_type: 'email_sent',
             activity_title: isInternalPrice
@@ -401,10 +417,9 @@ export function buildDurableLoggingSteps(
             activity_date: quoteSentAt,
             attachments: ctx.allAttachmentPaths.length > 0 ? ctx.allAttachmentPaths : null,
             created_by: ctx.userId,
-          };
-        });
-        const { error } = await sb.from('crm_activity_logs').insert(activityLogRows);
-        if (error) throw error;
+          }]);
+          if (error) throw error;
+        }
       },
     },
     {
@@ -468,6 +483,10 @@ export function buildDurableLoggingSteps(
               updateData.price_quoted = true;
               updateData.price_quoted_date = new Date().toISOString().split('T')[0];
               updateData.status = 'price_quoted';
+              const curPipeline = (inq.pipeline_status || 'new').toLowerCase();
+              if (!['won', 'lost', 'follow_up', 'on_hold'].includes(curPipeline)) {
+                updateData.pipeline_status = 'in_progress';
+              }
               updateData.price_sent_at = quoteSentAt;
               updateData.quote_status = 'sent';
               updateData.quote_sent_at = quoteSentAt;
