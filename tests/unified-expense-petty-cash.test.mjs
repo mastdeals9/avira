@@ -162,7 +162,8 @@ test('SQL migration 20261211100000 updates private impls only, preserves public 
 
       INSERT INTO public.finance_staff_master (id, full_name, department) VALUES
         ('11111111-1111-1111-1111-111111111111', 'Jon Aditya', 'Sales & Marketing'),
-        ('33333333-3333-3333-3333-333333333333', 'Coleen Vanessa', 'Accounts');
+        ('33333333-3333-3333-3333-333333333333', 'Coleen Vanessa', 'Accounts'),
+        ('44444444-4444-4444-4444-444444444444', 'Sandi Prasetyo', 'Office Boy');
       INSERT INTO public.bpjs_monthly_registers VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 2026, 12);
       INSERT INTO public.bpjs_monthly_register_items VALUES ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '33333333-3333-3333-3333-333333333333');
       INSERT INTO public.bank_accounts VALUES ('cccccccc-cccc-cccc-cccc-cccccccccccc', 'IDR');
@@ -185,18 +186,45 @@ test('SQL migration 20261211100000 updates private impls only, preserves public 
         'expense_for_type', 'employee', 'expense_for_staff_id', '11111111-1111-1111-1111-111111111111'
       ));
 
-      -- 4. Zero amount & missing category rejected
+      -- 4. Zero amount & missing category rejected with exact validation error (never swallowing test's own exception)
       DO $$
+      DECLARE
+        v_rejected boolean := false;
+        v_msg text;
       BEGIN
-        PERFORM public.save_finance_expense(NULL, jsonb_build_object('expense_category', 'travel', 'amount', 0));
-        RAISE EXCEPTION 'Expected zero amount rejection';
-      EXCEPTION WHEN raise_exception THEN NULL;
+        BEGIN
+          PERFORM public.save_finance_expense(NULL, jsonb_build_object('expense_category', 'travel', 'amount', 0));
+        EXCEPTION WHEN OTHERS THEN
+          GET STACKED DIAGNOSTICS v_msg = MESSAGE_TEXT;
+          IF v_msg LIKE '%Expense amount must be greater than zero%' THEN
+            v_rejected := true;
+          ELSE
+            RAISE EXCEPTION 'Unexpected zero-amount error: %', v_msg;
+          END IF;
+        END;
+        IF NOT v_rejected THEN
+          RAISE EXCEPTION 'Expected zero amount rejection';
+        END IF;
       END $$;
+
       DO $$
+      DECLARE
+        v_rejected boolean := false;
+        v_msg text;
       BEGIN
-        PERFORM public.save_finance_expense(NULL, jsonb_build_object('expense_category', '', 'amount', 1000));
-        RAISE EXCEPTION 'Expected missing category rejection';
-      EXCEPTION WHEN raise_exception THEN NULL;
+        BEGIN
+          PERFORM public.save_finance_expense(NULL, jsonb_build_object('expense_category', '', 'amount', 1000));
+        EXCEPTION WHEN OTHERS THEN
+          GET STACKED DIAGNOSTICS v_msg = MESSAGE_TEXT;
+          IF v_msg LIKE '%Expense category is required%' THEN
+            v_rejected := true;
+          ELSE
+            RAISE EXCEPTION 'Unexpected missing-category error: %', v_msg;
+          END IF;
+        END;
+        IF NOT v_rejected THEN
+          RAISE EXCEPTION 'Expected missing category rejection';
+        END IF;
       END $$;
 
       -- 5, 6, 7. Normal Finance Expense + Department + General
@@ -225,6 +253,47 @@ test('SQL migration 20261211100000 updates private impls only, preserves public 
         );
       END $$;
 
+      -- 10. Actual Petty Cash Cash Out (Employee, Department, General, Manual Paid By) & Cash In (no Expense For)
+      INSERT INTO public.petty_cash_transactions (petty_cash_book_id, transaction_type, amount, paid_by, paid_by_staff_id, paid_by_staff_name, expense_for_type, expense_for_staff_id, expense_for_department)
+        VALUES ('99999999-9999-9999-9999-999999999999', 'expense', 35000, 'cash', '44444444-4444-4444-4444-444444444444', 'Sandi Prasetyo', 'employee', '44444444-4444-4444-4444-444444444444', 'Office Boy');
+      INSERT INTO public.petty_cash_transactions (petty_cash_book_id, transaction_type, amount, paid_by, paid_by_staff_id, paid_by_staff_name, expense_for_type, expense_for_department)
+        VALUES ('99999999-9999-9999-9999-999999999999', 'expense', 40000, 'cash', NULL, 'Courier Pak Budi', 'department', 'Accounts');
+      INSERT INTO public.petty_cash_transactions (petty_cash_book_id, transaction_type, amount, paid_by, paid_by_staff_id, paid_by_staff_name, expense_for_type)
+        VALUES ('99999999-9999-9999-9999-999999999999', 'expense', 25000, 'cash', NULL, 'Manual Runner', 'general');
+      INSERT INTO public.petty_cash_transactions (petty_cash_book_id, transaction_type, amount)
+        VALUES ('99999999-9999-9999-9999-999999999999', 'withdraw', 500000);
+
+      -- 11. ON DELETE RESTRICT verified on BOTH finance_expenses (1111...) and petty_cash_transactions (4444...), while deactivation succeeds
+      DO $$
+      DECLARE
+        v_blocked boolean := false;
+      BEGIN
+        BEGIN
+          DELETE FROM public.finance_staff_master WHERE id = '11111111-1111-1111-1111-111111111111';
+        EXCEPTION WHEN restrict_violation THEN
+          v_blocked := true;
+        END;
+        IF NOT v_blocked THEN
+          RAISE EXCEPTION 'Expected ON DELETE RESTRICT for finance_expenses reference';
+        END IF;
+      END $$;
+
+      DO $$
+      DECLARE
+        v_blocked boolean := false;
+      BEGIN
+        BEGIN
+          DELETE FROM public.finance_staff_master WHERE id = '44444444-4444-4444-4444-444444444444';
+        EXCEPTION WHEN restrict_violation THEN
+          v_blocked := true;
+        END;
+        IF NOT v_blocked THEN
+          RAISE EXCEPTION 'Expected ON DELETE RESTRICT for petty_cash_transactions reference';
+        END IF;
+      END $$;
+
+      UPDATE public.finance_staff_master SET status = 'inactive' WHERE id IN ('11111111-1111-1111-1111-111111111111', '44444444-4444-4444-4444-444444444444');
+
       SELECT 'SALARY_OK=' || count(*) FROM public.finance_expenses
        WHERE expense_category = 'salary' AND payroll_period_month = 12 AND payroll_period_year = 2026
          AND bpjs_employee_deduction = 125000 AND bpjs_register_item_id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
@@ -233,10 +302,17 @@ test('SQL migration 20261211100000 updates private impls only, preserves public 
        WHERE expense_category = 'travel' AND transaction_currency = 'USD' AND exchange_rate = 16200 AND expense_for_department = 'Sales & Marketing';
       SELECT 'APPROVED_EDIT_BANK_OK=' || count(*) FROM public.finance_expenses
        WHERE bank_account_id = 'cccccccc-cccc-cccc-cccc-cccccccccccc' AND paid_by = 'bank' AND expense_for_type = 'department' AND expense_for_department = 'Sales & Marketing';
+      SELECT 'PC_EMP_OK=' || count(*) FROM public.petty_cash_transactions
+       WHERE transaction_type = 'expense' AND petty_cash_book_id = '99999999-9999-9999-9999-999999999999'
+         AND expense_for_type = 'employee' AND expense_for_staff_id = '44444444-4444-4444-4444-444444444444' AND expense_for_department = 'Office Boy';
+      SELECT 'PC_MANUAL_PAID_BY_OK=' || count(*) FROM public.petty_cash_transactions
+       WHERE transaction_type = 'expense' AND paid_by_staff_id IS NULL AND paid_by_staff_name = 'Courier Pak Budi' AND expense_for_type = 'department';
+      SELECT 'PC_CASH_IN_NO_ATTR_OK=' || count(*) FROM public.petty_cash_transactions
+       WHERE transaction_type = 'withdraw' AND expense_for_type IS NULL;
+      SELECT 'STAFF_DEACTIVATED_OK=' || count(*) FROM public.finance_staff_master WHERE status = 'inactive';
       SELECT 'LINK_CALLS=' || count(*) FROM public.rpc_call_log WHERE fn_name = 'link_bank_statement_line' AND ctx = 'on';
       SELECT 'RECALC_CALLS=' || count(*) FROM public.rpc_call_log WHERE fn_name = 'recalculate_expense_payment_state' AND ctx = 'on';
       SELECT 'ATOMIC_CTX_RESET=' || COALESCE(NULLIF(current_setting('app.expense_atomic_bank_link', true), ''), 'off');
-      -- 10. Public wrappers remain lightweight SQL wrappers
       SELECT 'SAVE_WRAPPER_LANG=' || l.lanname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang WHERE n.nspname='public' AND p.proname='save_finance_expense';
       SELECT 'EDIT_WRAPPER_LANG=' || l.lanname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang WHERE n.nspname='public' AND p.proname='edit_approved_finance_expense_atomic';
     `, ['-At']);
@@ -244,16 +320,49 @@ test('SQL migration 20261211100000 updates private impls only, preserves public 
     assert.match(out, /SALARY_OK=1/);
     assert.match(out, /USD_OK=1/);
     assert.match(out, /APPROVED_EDIT_BANK_OK=1/);
+    assert.match(out, /PC_EMP_OK=1/);
+    assert.match(out, /PC_MANUAL_PAID_BY_OK=1/);
+    assert.match(out, /PC_CASH_IN_NO_ATTR_OK=1/);
+    assert.match(out, /STAFF_DEACTIVATED_OK=2/);
     assert.match(out, /LINK_CALLS=1/);
     assert.match(out, /RECALC_CALLS=1/);
     assert.match(out, /ATOMIC_CTX_RESET=off/);
     assert.match(out, /SAVE_WRAPPER_LANG=sql/);
     assert.match(out, /EDIT_WRAPPER_LANG=sql/);
 
-    // 11. Rollback removes added columns, indexes, and constraints cleanly
+    // 12. Complete rollback restores pre-migration private impls AND removes columns, and both public wrappers still work
     execFileSync('psql', ['-h', tmpDir, '-p', port, '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', path.join(ROOT, 'supabase/migrations/20261211100000_unified_expense_for_attribution.rollback.sql')], { stdio: 'ignore' });
-    const rem = runSql("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name IN ('finance_expenses','petty_cash_transactions') AND column_name LIKE 'expense_for_%';", ['-At']).trim();
-    assert.equal(rem, '0', 'Rollback must remove all expense_for_* columns');
+    const postRollback = runSql(`
+      SELECT 'ROLLBACK_REMAINING=' || count(*) FROM information_schema.columns
+       WHERE table_schema='public' AND table_name IN ('finance_expenses','petty_cash_transactions') AND column_name LIKE 'expense_for_%';
+
+      -- Call both public wrappers AFTER rollback to confirm pre-migration salary/BPJS & approved bank-edit work
+      DO $$
+      DECLARE
+        v_sal_id uuid;
+        v_edit_id uuid;
+      BEGIN
+        v_sal_id := public.save_finance_expense(NULL, jsonb_build_object(
+          'expense_category', 'salary', 'amount', 4000000, 'description', '[Coleen Vanessa · Dec-26] Post-rollback salary',
+          'staff_id', '33333333-3333-3333-3333-333333333333'
+        ));
+        UPDATE public.finance_expenses SET approval_status = 'approved' WHERE id = v_sal_id;
+        INSERT INTO public.journal_entries (source_module, reference_id, is_posted, is_reversed, entry_date) VALUES ('expense', v_sal_id, true, false, CURRENT_DATE);
+        v_edit_id := public.edit_approved_finance_expense_atomic(
+          v_sal_id,
+          jsonb_build_object('expense_category', 'salary', 'amount', 4000000, 'description', '[Coleen Vanessa · Dec-26] Post-rollback salary', 'staff_id', '33333333-3333-3333-3333-333333333333'),
+          'dddddddd-dddd-dddd-dddd-dddddddddddd'::uuid,
+          4000000
+        );
+        IF v_edit_id IS NULL THEN RAISE EXCEPTION 'Post-rollback edit failed'; END IF;
+      END $$;
+      SELECT 'POST_ROLLBACK_SALARY_OK=' || count(*) FROM public.finance_expenses
+       WHERE description = '[Coleen Vanessa · Dec-26] Post-rollback salary'
+         AND payroll_period_month = 12 AND payroll_period_year = 2026 AND bpjs_employee_deduction = 125000
+         AND bank_account_id = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    `, ['-At']);
+    assert.match(postRollback, /ROLLBACK_REMAINING=0/);
+    assert.match(postRollback, /POST_ROLLBACK_SALARY_OK=1/);
   } finally {
     try { execFileSync('pg_ctl', ['-D', tmpDir, '-m', 'immediate', 'stop'], { stdio: 'ignore' }); } catch {}
     fs.rmSync(tmpDir, { recursive: true, force: true });
