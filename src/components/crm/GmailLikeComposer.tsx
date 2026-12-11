@@ -1785,9 +1785,6 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
               updateData.source_status = isFirstSend ? 'sent' : 'waiting_reply';
             } else if (mode === 'china') {
               const isFirstSend = !inq.source_status || inq.source_status === 'not_sent';
-              updateData.sent_to_china = true;
-              updateData.sent_to_china_at = quoteSentAt;
-              updateData.sent_to_china_by = ctx.userId;
               if (!(inq as any).last_sourcing_sent_at) {
                 updateData.last_sourcing_sent_at = quoteSentAt;
               } else {
@@ -1795,6 +1792,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                 updateData.reminder_count = ((inq as any).reminder_count ?? 0) + 1;
               }
               updateData.source_status = isFirstSend ? 'sent' : 'waiting_reply';
+              updateData.last_contact_date = quoteSentAt;
             }
             if (ctx.shouldMarkCoaSent) {
               updateData.coa_sent = true;

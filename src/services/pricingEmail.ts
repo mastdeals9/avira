@@ -46,6 +46,11 @@ export interface PricingEmailRequest {
   requiredSenderEmail?: string;
   module?: 'crm' | 'pricing';
   inquiryId?: string;
+  additionalInquiryIds?: string[];
+  quotedInquiryIds?: string[];
+  pendingInquiryIds?: string[];
+  mode?: string;
+  sendAttemptId?: string;
   threadId?: string;
   inReplyTo?: string;
   references?: string;
@@ -58,6 +63,10 @@ export interface PricingEmailResult {
   emailThreadMapId: string | null;
   senderMode: 'connected_gmail' | 'fallback' | null;
   senderEmail: string | null;
+  outboxId?: string | null;
+  outboxPersisted?: boolean;
+  deliveredButSyncPending?: boolean;
+  isCustomerDirected?: boolean;
   error?: string;
   reauthRequired?: boolean;
 }
@@ -114,6 +123,11 @@ export async function sendPricingWorkflowEmail(req: PricingEmailRequest): Promis
         senderName: req.senderName || '',
         isHtml: req.isHtml ?? true,
         inquiryId: req.inquiryId || undefined,
+        additionalInquiryIds: req.additionalInquiryIds || undefined,
+        quotedInquiryIds: req.quotedInquiryIds || undefined,
+        pendingInquiryIds: req.pendingInquiryIds || undefined,
+        mode: req.mode || (req.workflowType === 'customer_quote' ? 'price' : undefined),
+        sendAttemptId: req.sendAttemptId || undefined,
         threadId: req.threadId || undefined,
         inReplyTo: req.inReplyTo || undefined,
         references: req.references || undefined,
@@ -189,6 +203,10 @@ export async function sendPricingWorkflowEmail(req: PricingEmailRequest): Promis
     emailThreadMapId,
     senderMode,
     senderEmail,
+    outboxId: result.outboxId || null,
+    outboxPersisted: Boolean(result.outboxPersisted),
+    deliveredButSyncPending: Boolean(result.deliveredButSyncPending),
+    isCustomerDirected: typeof result.isCustomerDirected === 'boolean' ? result.isCustomerDirected : undefined,
   };
 }
 

@@ -16,6 +16,7 @@ import {
 } from '../../utils/emailFormatting';
 import { type CompanySnapshot, FALLBACK_COMPANY } from '../../types/company';
 import { sendPricingWorkflowEmail, type PricingEmailAttachment } from '../../services/pricingEmail';
+import { invalidateCrmInquiriesCache } from './inquiries/useCrmInquiries';
 import { resolveInquiryReplyContext, type ReplyContextLookupReason } from '../../utils/resolveInquiryReplyContext';
 import { DEFAULT_COMPANY_SELF_EMAILS, mergeCustomerDefaultCc } from '../../utils/gmailReplyAll';
 import {
@@ -365,6 +366,11 @@ export function KunalCustomerQuoteModal({ isOpen, onClose, inquiry, option, opti
         });
       }
 
+      const sendAttemptId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `kunal-quote-${inquiry.id}-${crypto.randomUUID()}`
+          : `kunal-quote-${inquiry.id}-${Date.now()}`;
+
       const result = await sendPricingWorkflowEmail({
         workflowType: 'customer_quote',
         requiredSenderEmail: 'sales@avira.co.id',
@@ -377,6 +383,9 @@ export function KunalCustomerQuoteModal({ isOpen, onClose, inquiry, option, opti
         isHtml: true,
         attachmentUrls: attachments,
         inquiryId: inquiry.id,
+        quotedInquiryIds: [inquiry.id],
+        mode: 'price',
+        sendAttemptId,
         threadId: replyThreadMeta.threadId,
         inReplyTo: replyThreadMeta.inReplyTo,
         references: replyThreadMeta.references,
@@ -386,61 +395,34 @@ export function KunalCustomerQuoteModal({ isOpen, onClose, inquiry, option, opti
         throw new Error(result.error || 'Failed to send quotation.');
       }
 
-      // Record threading + timeline + consistent quotation status only when recipient is authorised.
-      const recipientAuth = evaluateInquiryQuotationAuthorization(toList, {
-        ...inquiry,
-        source_email_from: linkedSourceSender?.email || null,
-        source_email_from_name: linkedSourceSender?.name || null,
-      });
-      const sentAt = new Date().toISOString();
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user && (result.messageId || result.threadId)) {
-        supabase.from('email_inquiry_links').insert({
-          gmail_message_id: result.messageId,
-          gmail_thread_id: result.threadId,
-          inquiry_id: inquiry.id,
-          link_type: recipientAuth.authorized ? 'customer_quote' : 'customer_inquiry',
-        }).then(() => {}, () => {});
-        const candidateOptions = (options && options.length > 0)
-          ? options.filter((o: any) => o.include_in_customer_quote !== false)
-          : (option ? [option] : []);
-
-        supabase.from('crm_inquiry_timeline').insert({
-          inquiry_id: inquiry.id,
-          event_type: recipientAuth.authorized ? 'quote_sent' : 'email_sent',
-          event_title: recipientAuth.authorized
-            ? 'Customer quotation sent'
-            : 'Internal email sent (quotation not marked sent)',
-          event_description: recipientAuth.authorized
-            ? `Quotation sent to ${toList.join(', ')}${attachments.length ? ` with ${attachments.length} attachment(s)` : ''}`
-            : `Internal/non-customer email sent to ${toList.join(', ')}. Quotation remains not sent.`,
-          performed_by: user.id,
-          metadata: {
-            pricing_option_ids: candidateOptions.map((o: any) => o.id).filter(Boolean),
-            makes: candidateOptions.map((o: any) => o.offered_make).filter(Boolean),
-          },
-        }).then(() => {}, () => {});
-
-        if (recipientAuth.authorized) {
-          supabase.from('crm_inquiries').update({
-            quote_status: 'sent',
-            price_sent_at: sentAt,
-            quote_sent_at: sentAt,
-            price_quoted: true,
-            price_quoted_date: sentAt.split('T')[0],
-            status: 'price_quoted',
-            last_contact_date: sentAt,
-            updated_at: sentAt,
-          }).eq('id', inquiry.id).then(() => {}, () => {});
-        } else {
-          supabase.from('crm_inquiries').update({
-            last_contact_date: sentAt,
-            updated_at: sentAt,
-          }).eq('id', inquiry.id).then(() => {}, () => {});
+      let syncPending = Boolean(result.deliveredButSyncPending);
+      if (result.outboxId) {
+        const { data: procRows, error: procErr } = await supabase.rpc(
+          'process_crm_email_delivery_outbox',
+          { p_outbox_id: result.outboxId }
+        );
+        if (procErr) {
+          syncPending = true;
+        } else if (Array.isArray(procRows) && procRows[0]?.status && procRows[0].status !== 'completed') {
+          syncPending = true;
         }
       }
 
-      showToast({ type: 'success', title: 'Quotation sent', message: `Sent to ${toList.join(', ')}.` });
+      invalidateCrmInquiriesCache('kunal-customer-quote');
+
+      if (syncPending) {
+        showToast({
+          type: 'info',
+          title: 'Quotation delivered (CRM sync pending)',
+          message: `Email sent to ${toList.join(', ')}. Status reconciliation is queued automatically.`,
+        });
+      } else {
+        showToast({
+          type: 'success',
+          title: 'Quotation sent',
+          message: `Sent to ${toList.join(', ')}.`,
+        });
+      }
       onClose();
     } catch (err: any) {
       showToast({ type: 'error', title: 'Send failed', message: err.message || 'Failed to send quotation.' });
