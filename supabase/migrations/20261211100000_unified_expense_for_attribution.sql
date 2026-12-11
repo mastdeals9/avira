@@ -9,7 +9,7 @@ BEGIN;
 -- 1. Additive columns on finance_expenses
 ALTER TABLE public.finance_expenses
   ADD COLUMN IF NOT EXISTS expense_for_type text,
-  ADD COLUMN IF NOT EXISTS expense_for_staff_id uuid REFERENCES public.finance_staff_master(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS expense_for_staff_id uuid REFERENCES public.finance_staff_master(id) ON DELETE RESTRICT,
   ADD COLUMN IF NOT EXISTS expense_for_department text;
 
 DO $$
@@ -44,7 +44,7 @@ CREATE INDEX IF NOT EXISTS idx_finance_expenses_expense_for_department
 -- 2. Additive columns on petty_cash_transactions
 ALTER TABLE public.petty_cash_transactions
   ADD COLUMN IF NOT EXISTS expense_for_type text,
-  ADD COLUMN IF NOT EXISTS expense_for_staff_id uuid REFERENCES public.finance_staff_master(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS expense_for_staff_id uuid REFERENCES public.finance_staff_master(id) ON DELETE RESTRICT,
   ADD COLUMN IF NOT EXISTS expense_for_department text;
 
 DO $$

@@ -39,6 +39,7 @@ import {
   buildExpenseForPayload,
   extractDepartmentsFromStaff,
   matchesExpenseForFilter,
+  resolvePettyCashBookForCashOut,
   type ExpenseForType,
   type StaffMasterOption,
 } from '../../utils/expenseAttribution';
@@ -214,6 +215,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
   const startDate = dateRange.startDate;
   const endDate = dateRange.endDate;
 
+  const [paidByManualMode, setPaidByManualMode] = useState(false);
   const [formData, setFormData] = useState({
     transaction_type: 'expense' as 'withdraw' | 'expense',
     transaction_date: new Date().toISOString().split('T')[0],
@@ -671,6 +673,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
 
   const openAddModal = () => {
     setEditingTransaction(null);
+    setPaidByManualMode(false);
     const defaultBookId = pettyCashBooks.length === 1 ? pettyCashBooks[0].id : '';
     setFormData({
       transaction_type: 'expense',
@@ -712,6 +715,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
       return;
     }
     setEditingTransaction(transaction);
+    setPaidByManualMode(Boolean(!transaction.paid_by_staff_id && transaction.paid_by_staff_name));
     setFormData({
       transaction_type: transaction.transaction_type,
       transaction_date: transaction.transaction_date,
@@ -795,13 +799,17 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
       }
     }
 
-    const resolvedBookId =
+    let resolvedBookId =
       formData.petty_cash_book_id ||
       (pettyCashBooks.length === 1 ? pettyCashBooks[0].id : '');
 
-    if (formData.transaction_type === 'expense' && pettyCashBooks.length > 1 && !resolvedBookId) {
-      showToast({ type: 'error', title: 'Error', message: 'Please select a Petty Cash Book' });
-      return;
+    if (formData.transaction_type === 'expense') {
+      const bookCheck = resolvePettyCashBookForCashOut(pettyCashBooks, formData.petty_cash_book_id);
+      if (!bookCheck.ok) {
+        showToast({ type: 'error', title: 'Cash Book Required', message: bookCheck.error });
+        return;
+      }
+      resolvedBookId = bookCheck.bookId;
     }
 
     try {
@@ -1911,11 +1919,15 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
               <SapRow>
                 <FloatingField
                   label="Cash Book"
-                  required={pettyCashBooks.length > 0}
+                  required
                   span={4}
                   filled={!!(formData.petty_cash_book_id || (pettyCashBooks.length === 1 && pettyCashBooks[0]?.id))}
                 >
-                  {pettyCashBooks.length === 1 ? (
+                  {pettyCashBooks.length === 0 ? (
+                    <div className="w-full h-full px-2.5 flex items-center text-[11px] text-amber-800 bg-amber-50 font-medium truncate">
+                      No active Petty Cash book configured
+                    </div>
+                  ) : pettyCashBooks.length === 1 ? (
                     <div className="w-full h-full px-2.5 flex items-center justify-between text-xs text-gray-800 bg-gray-50/70">
                       <span className="truncate font-medium">{pettyCashBooks[0].name}</span>
                       <span className="text-[10px] text-gray-500 ml-2 shrink-0">Active Book</span>
@@ -1956,35 +1968,70 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                     className={FLOAT_INPUT} placeholder="Shop, vendor, courier, or person" />
                 </FloatingField>
                 <FloatingField label="Paid By (Cash Custodian)" span={6} filled={!!(formData.paid_by_staff_id || formData.paid_by_staff_name)}>
-                  <select
-                    name="paid_by_staff_id"
-                    aria-label="Paid By"
-                    value={formData.paid_by_staff_id}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      const staff = staffRoster.find((s) => s.id === id);
-                      setFormData((prev) => ({
-                        ...prev,
-                        paid_by_staff_id: id,
-                        paid_by_staff_name: staff ? staff.full_name : prev.paid_by_staff_name,
-                      }));
-                    }}
-                    className={FLOAT_INPUT}
-                  >
-                    <option value="">
-                      {formData.paid_by_staff_name
-                        ? `Current: ${formData.paid_by_staff_name}`
-                        : '-- Select Staff Who Paid Cash --'}
-                    </option>
-                    {staffRoster
-                      .filter((s) => (s.status || 'active') === 'active' || s.id === formData.paid_by_staff_id)
-                      .map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.full_name}
-                          {s.department ? ` (${s.department})` : ''}
-                        </option>
-                      ))}
-                  </select>
+                  {paidByManualMode ? (
+                    <div className="w-full h-full flex items-center">
+                      <input
+                        name="paid_by_staff_name"
+                        aria-label="Paid By Manual Name"
+                        type="text"
+                        value={formData.paid_by_staff_name}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            paid_by_staff_id: '',
+                            paid_by_staff_name: e.target.value,
+                          }))
+                        }
+                        className={FLOAT_INPUT}
+                        placeholder="Enter custodian name"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaidByManualMode(false);
+                        }}
+                        className="px-2 text-[10px] text-blue-600 hover:text-blue-800 shrink-0 whitespace-nowrap"
+                        title="Choose from Staff Master"
+                      >
+                        Staff List
+                      </button>
+                    </div>
+                  ) : (
+                    <select
+                      name="paid_by_staff_id"
+                      aria-label="Paid By"
+                      value={formData.paid_by_staff_id}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        if (id === '__manual__') {
+                          setPaidByManualMode(true);
+                          setFormData((prev) => ({
+                            ...prev,
+                            paid_by_staff_id: '',
+                          }));
+                          return;
+                        }
+                        const staff = staffRoster.find((s) => s.id === id);
+                        setFormData((prev) => ({
+                          ...prev,
+                          paid_by_staff_id: id,
+                          paid_by_staff_name: staff ? staff.full_name : '',
+                        }));
+                      }}
+                      className={FLOAT_INPUT}
+                    >
+                      <option value="">-- Select Staff Who Paid Cash --</option>
+                      {staffRoster
+                        .filter((s) => (s.status || 'active') === 'active' || s.id === formData.paid_by_staff_id)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.full_name}
+                            {s.department ? ` (${s.department})` : ''}
+                          </option>
+                        ))}
+                      <option value="__manual__">Other / Manual name...</option>
+                    </select>
+                  )}
                 </FloatingField>
               </SapRow>
 

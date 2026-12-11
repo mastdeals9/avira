@@ -237,3 +237,29 @@ export function summarizeByExpenseFor<T extends ExpenseAttributionRecord>(
   }
   return Array.from(buckets.values()).sort((a, b) => b.totalAmount - a.totalAmount);
 }
+
+export interface ActivePettyCashBookOption {
+  id: string;
+  name: string;
+}
+
+export function resolvePettyCashBookForCashOut(
+  activeBooks: ActivePettyCashBookOption[],
+  selectedBookId: string | null | undefined
+): { ok: true; bookId: string } | { ok: false; error: string } {
+  if (!activeBooks || activeBooks.length === 0) {
+    return {
+      ok: false,
+      error:
+        'No active Petty Cash book is configured. Please configure an active Petty Cash book before recording a cash expense.',
+    };
+  }
+  if (activeBooks.length === 1) {
+    return { ok: true, bookId: activeBooks[0].id };
+  }
+  const trimmed = (selectedBookId || '').trim();
+  if (!trimmed || !activeBooks.some((b) => b.id === trimmed)) {
+    return { ok: false, error: 'Please select an active Petty Cash Book.' };
+  }
+  return { ok: true, bookId: trimmed };
+}

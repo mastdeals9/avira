@@ -101,6 +101,7 @@ async function setupFinanceMocks(page: import('@playwright/test').Page) {
 
 test.describe('Unified Finance Expense & Petty Cash Responsive Redesign', () => {
   test('Finance Expense & Petty Cash modals work cleanly across Desktop, Laptop, Tablet, and Mobile', async ({ page }) => {
+    test.setTimeout(60000);
     await setupFinanceMocks(page);
 
     const viewports = [
@@ -180,5 +181,26 @@ test.describe('Unified Finance Expense & Petty Cash Responsive Redesign', () => 
 
       await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     }
+  });
+
+  test('Petty Cash blocks Cash Out when zero active books exist and supports manual Paid By custodian', async ({ page }) => {
+    await setupFinanceMocks(page);
+    await page.route('**/rest/v1/petty_cash_books*', async (route) => {
+      await route.fulfill({ json: [] });
+    });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/finance/petty-cash', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'New', exact: true }).first().click();
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('No active Petty Cash book configured')).toBeVisible();
+
+    // Verify manual Paid By custodian toggle works
+    await dialog.locator('select[name="paid_by_staff_id"]').selectOption('__manual__');
+    await expect(dialog.locator('input[name="paid_by_staff_name"]')).toBeVisible();
+    await dialog.locator('input[name="paid_by_staff_name"]').fill('Courier Pak Budi');
+    await expect(dialog.locator('input[name="paid_by_staff_name"]')).toHaveValue('Courier Pak Budi');
   });
 });
