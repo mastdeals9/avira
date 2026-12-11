@@ -226,3 +226,37 @@ export function mergeCustomerDefaultCc(
 
   return merged;
 }
+
+/**
+ * Case-insensitive send-time recipient deduplication across To -> CC -> BCC.
+ * - Preserves classification and original ordering.
+ * - Never removes configured recipients unless the exact same email already
+ *   appears in an earlier list (To > CC > BCC) or earlier in the same list.
+ */
+export function deduplicateRecipientsAcrossLists(input: {
+  to?: string[] | null;
+  cc?: string[] | null;
+  bcc?: string[] | null;
+}): { to: string[]; cc: string[]; bcc: string[] } {
+  const seen = new Set<string>();
+
+  const dedupeList = (items?: string[] | null): string[] => {
+    const out: string[] = [];
+    for (const raw of items || []) {
+      const trimmed = (raw || '').trim();
+      if (!trimmed) continue;
+      const extracted = extractEmailAddresses(trimmed)[0] || trimmed;
+      const key = extracted.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(trimmed);
+    }
+    return out;
+  };
+
+  const to = dedupeList(input.to);
+  const cc = dedupeList(input.cc);
+  const bcc = dedupeList(input.bcc);
+
+  return { to, cc, bcc };
+}

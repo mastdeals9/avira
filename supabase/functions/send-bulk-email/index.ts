@@ -951,9 +951,25 @@ Deno.serve(async (req: Request) => {
       throw tokenErr;
     }
 
-    const recipientEmails = parseEmailRecipients(toEmails);
-    const ccRecipients = parseEmailRecipients(cc);
-    const bccRecipients = parseEmailRecipients(bcc);
+    const rawToEmails = parseEmailRecipients(toEmails);
+    const rawCcRecipients = parseEmailRecipients(cc);
+    const rawBccRecipients = parseEmailRecipients(bcc);
+    const seenRecipients = new Set<string>();
+    const dedupeRecipientGroup = (items: string[]): string[] => {
+      const out: string[] = [];
+      for (const item of items) {
+        const trimmed = item.trim();
+        if (!trimmed) continue;
+        const lower = trimmed.toLowerCase();
+        if (seenRecipients.has(lower)) continue;
+        seenRecipients.add(lower);
+        out.push(trimmed);
+      }
+      return out;
+    };
+    const recipientEmails = dedupeRecipientGroup(rawToEmails);
+    const ccRecipients = dedupeRecipientGroup(rawCcRecipients);
+    const bccRecipients = dedupeRecipientGroup(rawBccRecipients);
     const finalRecipientList = [...recipientEmails, ...ccRecipients, ...bccRecipients];
     const toField = recipientEmails.join(", ");
 
@@ -1221,15 +1237,9 @@ Deno.serve(async (req: Request) => {
 
     // Persist durable server-side delivery outbox record BEFORE returning success to the frontend
     let outboxId: string | null = null;
-    const normalizedTo = (Array.isArray(toEmails) ? toEmails : [toEmails])
-      .map((e: any) => String(e || "").trim())
-      .filter(Boolean);
-    const normalizedCc = (Array.isArray(cc) ? cc : [])
-      .map((e: any) => String(e || "").trim())
-      .filter(Boolean);
-    const normalizedBcc = (Array.isArray(bcc) ? bcc : [])
-      .map((e: any) => String(e || "").trim())
-      .filter(Boolean);
+    const normalizedTo = recipientEmails;
+    const normalizedCc = ccRecipients;
+    const normalizedBcc = bccRecipients;
     const outboxSendAttemptId = cleanAttemptId || `gmail-${result.id}`;
     const outboxMode = typeof rawMode === "string" && rawMode.trim() ? rawMode.trim() : "price";
     const outboxQuotedIds = dedupeUuidList(Array.isArray(rawQuotedInquiryIds) ? rawQuotedInquiryIds : []);

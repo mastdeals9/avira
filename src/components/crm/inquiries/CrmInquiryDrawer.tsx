@@ -43,6 +43,11 @@ import {
 import { AttachFromDocumentBankModal } from '../../documents/AttachFromDocumentBankModal';
 import { ModalCloseButton } from '../../ModalCloseButton';
 import { linkUniversalDocument } from '../../../services/documents/universalDocumentBankService';
+import {
+  classifyEmailCorrespondence,
+  deduplicateConversationEvents,
+  type EmailCorrespondenceClass,
+} from '../../../utils/crmConversationUtils';
 
 interface InquiryDetail {
   id: string;
@@ -83,6 +88,8 @@ interface TimelineEvent {
   channel: 'email' | 'whatsapp' | 'internal';
   direction: 'inbound' | 'outbound' | 'internal';
   title: string;
+  gmailMessageId?: string | null;
+  correspondenceClass?: EmailCorrespondenceClass;
   sender: string;
   recipient?: string;
   cc?: string;
@@ -365,16 +372,105 @@ export function CrmInquiryDrawer({ isOpen, onClose, inquiry, onRefresh, onOpenCu
         }
       }
 
-      // B. Fetch Email Activities (CRM logged)
-      const { data: emailActs } = await supabase
-        .from('crm_email_activities')
-        .select('*')
-        .eq('inquiry_id', inquiryId)
-        .order('sent_date', { ascending: true });
+      // B. Fetch Email Links + Inbound Inbox + CRM Email Activities for unified conversation
+      const [{ data: inqLinks }, { data: emailActs }] = await Promise.all([
+        supabase
+          .from('email_inquiry_links')
+          .select('gmail_message_id, gmail_thread_id, link_type')
+          .eq('inquiry_id', inquiryId),
+        supabase
+          .from('crm_email_activities')
+          .select('*')
+          .eq('inquiry_id', inquiryId)
+          .order('sent_date', { ascending: true }),
+      ]);
+
+      const linkTypeByMsgId = new Map<string, string>();
+      const linkedMsgIds = new Set<string>();
+      for (const l of inqLinks || []) {
+        if (l.gmail_message_id) {
+          linkedMsgIds.add(l.gmail_message_id);
+          if (l.link_type) linkTypeByMsgId.set(l.gmail_message_id, l.link_type);
+        }
+      }
+
+      const inboxSelect = 'id, message_id, thread_id, from_email, from_name, to_email, cc_email, subject, body_text, body_html, snippet, received_date, attachments';
+      const inboxQueries: PromiseLike<any[]>[] = [
+        supabase
+          .from('crm_email_inbox')
+          .select(inboxSelect)
+          .eq('converted_to_inquiry', inquiryId)
+          .then(({ data }) => data || [], () => []),
+      ];
+      if ((inquiry as any)?.source_email_id) {
+        inboxQueries.push(
+          supabase
+            .from('crm_email_inbox')
+            .select(inboxSelect)
+            .eq('id', (inquiry as any).source_email_id)
+            .then(({ data }) => data || [], () => [])
+        );
+      }
+      if (linkedMsgIds.size > 0) {
+        inboxQueries.push(
+          supabase
+            .from('crm_email_inbox')
+            .select(inboxSelect)
+            .in('message_id', Array.from(linkedMsgIds))
+            .then(({ data }) => data || [], () => [])
+        );
+      }
+      const inboxBatches = await Promise.all(inboxQueries);
+      const seenInboxIds = new Set<string>();
+      for (const batch of inboxBatches) {
+        for (const msg of batch) {
+          if (!msg?.id || seenInboxIds.has(msg.id)) continue;
+          seenInboxIds.add(msg.id);
+          const linkType = msg.message_id ? linkTypeByMsgId.get(msg.message_id) : undefined;
+          const corrClass = classifyEmailCorrespondence({
+            from: msg.from_email,
+            to: msg.to_email,
+            cc: msg.cc_email,
+            linkType,
+            customerEmail: inquiry?.contact_email,
+          });
+          events.push({
+            id: `inbox-${msg.id}`,
+            channel: 'email',
+            direction: 'inbound',
+            title: msg.subject || 'Inbound Email',
+            subject: msg.subject,
+            sender: msg.from_name ? `${msg.from_name} <${msg.from_email}>` : (msg.from_email || 'Unknown Sender'),
+            recipient: msg.to_email || '',
+            cc: msg.cc_email || undefined,
+            timestamp: msg.received_date,
+            body: msg.body_text || msg.snippet || '(No body text)',
+            bodyHtml: msg.body_html || undefined,
+            sourceType: 'crm',
+            gmailMessageId: msg.message_id || null,
+            correspondenceClass: corrClass,
+            attachments: Array.isArray(msg.attachments)
+              ? msg.attachments.map((a: any) => ({
+                  filename: a.filename || a.name || 'Attachment',
+                  size: a.size,
+                  storagePath: a.storagePath || null,
+                }))
+              : [],
+          });
+        }
+      }
 
       (emailActs || []).forEach(ea => {
         const toRecipients = Array.isArray(ea.to_email) ? ea.to_email.join(', ') : (ea.to_email || '');
         const ccRecipients = Array.isArray(ea.cc_email) ? ea.cc_email.join(', ') : (ea.cc_email || '');
+        const linkType = ea.gmail_message_id ? linkTypeByMsgId.get(ea.gmail_message_id) : undefined;
+        const corrClass = classifyEmailCorrespondence({
+          from: ea.from_email,
+          to: ea.to_email,
+          cc: ea.cc_email,
+          linkType,
+          customerEmail: inquiry?.contact_email,
+        });
         events.push({
           id: `ea-${ea.id}`,
           channel: 'email',
@@ -388,6 +484,8 @@ export function CrmInquiryDrawer({ isOpen, onClose, inquiry, onRefresh, onOpenCu
           body: ea.body || '(No body text)',
           bodyHtml: /<[a-z][\s\S]*>/i.test(ea.body || '') ? ea.body : undefined,
           sourceType: 'crm',
+          gmailMessageId: ea.gmail_message_id || null,
+          correspondenceClass: corrClass,
           attachments: (ea.attachment_urls || []).map((url: string) => ({
             filename: url.split('/').pop() || 'Attachment',
             storagePath: url,
@@ -474,9 +572,10 @@ export function CrmInquiryDrawer({ isOpen, onClose, inquiry, onRefresh, onOpenCu
         });
       });
 
-      // Sort all timeline events chronologically (oldest to newest)
-      events.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-      setTimelineEvents(events);
+      // Deduplicate email events by gmail_message_id / fallback key and sort chronologically
+      const dedupedEvents = deduplicateConversationEvents(events);
+      dedupedEvents.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+      setTimelineEvents(dedupedEvents);
 
       // 3. Fetch Documents: Direct Inquiry Documents + Auto-Surfaced Banked Library Documents
       const { data: docs } = await supabase

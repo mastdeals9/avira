@@ -43,7 +43,11 @@ import {
   type SmartReplyCandidate,
 } from '../../utils/resolveInquiryReplyContext';
 import { formatJakartaDateTime } from '../../utils/gmailInboxFormatting';
-import { DEFAULT_COMPANY_SELF_EMAILS, mergeCustomerDefaultCc } from '../../utils/gmailReplyAll';
+import {
+  DEFAULT_COMPANY_SELF_EMAILS,
+  deduplicateRecipientsAcrossLists,
+  mergeCustomerDefaultCc,
+} from '../../utils/gmailReplyAll';
 import {
   DEFAULT_SENDER_DISPLAY_NAMES,
   loadCustomerDefaultCc,
@@ -590,14 +594,18 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                 .catch(() => [] as string[]))
         : Promise.resolve([] as string[]);
 
-      const needsThreadLookup = !replyTo && (mode === 'price' || mode === 'coa');
+      const isSourcingMode = mode === 'india' || mode === 'china';
+      const needsThreadLookup =
+        !replyTo && (mode === 'price' || mode === 'coa' || mode === 'followup' || isSourcingMode);
       if (needsThreadLookup) setThreadResolving(true);
 
       const replyPromise = needsThreadLookup
         ? resolveInquiryReplyContext({
             inquiryId: inquiry.id,
             sourceEmailId: inquiry.source_email_id,
-            fallbackSubject: buildSubject(inquiry, mode, replyTo),
+            fallbackSubject: isSourcingMode
+              ? (inquiry.mail_subject || inquiry.email_subject || '')
+              : buildSubject(inquiry, mode as 'price' | 'followup' | 'coa' | 'general', replyTo),
             subjectHint: inquiry.mail_subject || inquiry.email_subject,
             contactEmail: inquiry.contact_email,
             productName: inquiry.product_name,
@@ -605,6 +613,8 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
             inquiryNumber: inquiry.inquiry_number,
             inquiryDate: inquiry.inquiry_date || inquiry.created_at,
             selfEmails: DEFAULT_COMPANY_SELF_EMAILS,
+            senderEmail: isSourcingMode ? 'kunal@avira.co.id' : 'sales@avira.co.id',
+            conversationScope: isSourcingMode ? 'sourcing' : 'customer',
           }).catch(() => null)
         : Promise.resolve(null);
 
@@ -746,21 +756,23 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
       }
 
       if (resolvedReply?.found && !threadConflictDetected) {
-        const finalTo = !defaultTo && resolvedReply.to.length > 0
-          ? resolvedReply.to
-          : parseEmailRecipients(defaultTo ?? inquiry.contact_email ?? '');
-        const baseCc = !defaultCc ? resolvedReply.cc : parseEmailRecipients(defaultCc);
-        const mergedCc = mergeCustomerDefaultCc(finalTo, baseCc, customerDefaultCc, [...DEFAULT_COMPANY_SELF_EMAILS]);
+        if (!isSourcingMode) {
+          const finalTo = !defaultTo && resolvedReply.to.length > 0
+            ? resolvedReply.to
+            : parseEmailRecipients(defaultTo ?? inquiry.contact_email ?? '');
+          const baseCc = !defaultCc ? resolvedReply.cc : parseEmailRecipients(defaultCc);
+          const mergedCc = mergeCustomerDefaultCc(finalTo, baseCc, customerDefaultCc, [...DEFAULT_COMPANY_SELF_EMAILS]);
 
-        if (resolvedReply.to.length > 0 && !defaultTo) {
-          setToEmail(resolvedReply.to.join(', '));
-        }
-        if (mergedCc.length > 0 && !defaultCc) {
-          setCcEmail(mergedCc.join(', '));
-          setShowCc(true);
-        }
-        if (resolvedReply.subject && !subjectManuallyEditedRef.current) {
-          setSubject(resolvedReply.subject);
+          if (resolvedReply.to.length > 0 && !defaultTo) {
+            setToEmail(resolvedReply.to.join(', '));
+          }
+          if (mergedCc.length > 0 && !defaultCc) {
+            setCcEmail(mergedCc.join(', '));
+            setShowCc(true);
+          }
+          if (resolvedReply.subject && !subjectManuallyEditedRef.current) {
+            setSubject(resolvedReply.subject);
+          }
         }
         setReplyThreadMeta({
           threadId: resolvedReply.threadId,
@@ -770,7 +782,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
         setReplyLookupReason('found');
         setAmbiguousCandidates([]);
 
-        // Persist smart-matched link in background so future Send Price calls use it directly
+        // Persist smart-matched link in background so future sends use it directly
         if (resolvedReply.matchedViaSearch && resolvedReply.gmailMessageId && resolvedReply.threadId) {
           supabase
             .from('email_inquiry_links')
@@ -784,7 +796,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                   inquiry_id: inquiry.id,
                   gmail_message_id: resolvedReply.gmailMessageId,
                   gmail_thread_id: resolvedReply.threadId,
-                  link_type: 'customer_inquiry',
+                  link_type: isSourcingMode ? (mode === 'india' ? 'india_rfq' : 'generic') : 'customer_inquiry',
                 }).then(() => {}, () => {});
               }
             }, () => {});
@@ -800,6 +812,9 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
             setShowCc(true);
           }
         }
+      } else if (!replyTo && isSourcingMode && resolvedReply?.reason === 'ambiguous') {
+        setReplyLookupReason('ambiguous');
+        setAmbiguousCandidates(resolvedReply.candidates || []);
       }
       return () => { cancelled = true; };
     };
@@ -1272,9 +1287,9 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                 replyTo: 'sales@avira.co.id',
                 workflowType: (mode === 'price' || mode === 'followup') ? 'customer_quote' : 'crm_bulk_email',
               }),
-          toEmails: toList,
-          cc: ccList,
-          bcc: bccList,
+          toEmails: deduplicateRecipientsAcrossLists({ to: toList, cc: ccList, bcc: bccList }).to,
+          cc: deduplicateRecipientsAcrossLists({ to: toList, cc: ccList, bcc: bccList }).cc,
+          bcc: deduplicateRecipientsAcrossLists({ to: toList, cc: ccList, bcc: bccList }).bcc,
           subject,
           body: sanitizedBody,
           isHtml: true,
