@@ -15,6 +15,8 @@ import { type CompanySnapshot, FALLBACK_COMPANY } from '../../types/company';
 import { loadSenderDisplayNames } from '../../services/sourcingRecipients';
 import { FloatingField, FLOAT_INPUT } from '../finance/FloatingField';
 import { SapRow } from '../finance/SapLayout';
+import { resolveInquiryReplyContext } from '../../utils/resolveInquiryReplyContext';
+import { DEFAULT_COMPANY_SELF_EMAILS, deduplicateRecipientsAcrossLists } from '../../utils/gmailReplyAll';
 
 export interface KunalReplyInquiry {
   id: string;
@@ -143,6 +145,7 @@ export function KunalInternalReplyModal({ isOpen, onClose, inquiry, draft, sourc
   const [body, setBody] = useState('');
   const [sending, setSending] = useState(false);
   const [userName, setUserName] = useState('');
+  const [threadMeta, setThreadMeta] = useState<{ threadId?: string; inReplyTo?: string; references?: string }>({});
 
   useEffect(() => {
     if (!isOpen) return;
@@ -151,7 +154,7 @@ export function KunalInternalReplyModal({ isOpen, onClose, inquiry, draft, sourc
       const name = displayNames.kunal;
       setUserName(name);
 
-      const [settingsResult, coResult] = await Promise.all([
+      const [settingsResult, coResult, replyCtx] = await Promise.all([
         supabase.from('app_settings').select('internal_price_reply_to, internal_price_reply_cc').maybeSingle(),
         supabase.from('company_profiles')
           .select('company_name, company_address, company_phone, company_email, company_tax_id, company_logo_url, pbf_license, cdob_certificate')
@@ -159,12 +162,29 @@ export function KunalInternalReplyModal({ isOpen, onClose, inquiry, draft, sourc
           .order('effective_from', { ascending: false })
           .limit(1)
           .maybeSingle(),
+        resolveInquiryReplyContext({
+          inquiryId: inquiry.id,
+          sourceEmailId: (inquiry as any).source_email_id || null,
+          fallbackSubject: buildSubject(inquiry),
+          subjectHint: inquiry.email_subject || null,
+          productName: inquiry.product_name,
+          inquiryNumber: inquiry.inquiry_number,
+          selfEmails: DEFAULT_COMPANY_SELF_EMAILS,
+          senderEmail: 'sales@avira.co.id',
+          conversationScope: 'customer',
+        }).catch(() => null),
       ]);
       setToEmail(settingsResult.data?.internal_price_reply_to || '');
       setCcEmail(settingsResult.data?.internal_price_reply_cc || '');
       const co = (coResult.data as CompanySnapshot | null) ?? FALLBACK_COMPANY;
 
-      setSubject(buildSubject(inquiry));
+      if (replyCtx?.found) {
+        setThreadMeta({ threadId: replyCtx.threadId, inReplyTo: replyCtx.inReplyTo, references: replyCtx.references });
+        setSubject(replyCtx.subject || buildSubject(inquiry));
+      } else {
+        setThreadMeta({});
+        setSubject(buildSubject(inquiry));
+      }
       setBody(buildBody(inquiry, draft, sourceOption, name, co, options));
     };
     init();
@@ -186,16 +206,24 @@ export function KunalInternalReplyModal({ isOpen, onClose, inquiry, draft, sourc
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error('Not authenticated');
 
-      const ccList = parseRecipients(ccEmail);
-      const bccList = parseRecipients(bccEmail);
+      const deduped = deduplicateRecipientsAcrossLists({
+        to: toList,
+        cc: parseRecipients(ccEmail),
+        bcc: parseRecipients(bccEmail),
+      });
 
       const { data: fnData, error: fnErr } = await supabase.functions.invoke('send-bulk-email', {
         body: {
           requiredSenderEmail: 'sales@avira.co.id',
           module: 'crm',
-          toEmails: toList,
-          cc: ccList,
-          bcc: bccList,
+          inquiryId: inquiry.id,
+          mode: 'generic',
+          threadId: threadMeta.threadId || undefined,
+          inReplyTo: threadMeta.inReplyTo || undefined,
+          references: threadMeta.references || undefined,
+          toEmails: deduped.to,
+          cc: deduped.cc,
+          bcc: deduped.bcc,
           subject,
           body,
           isHtml: true,

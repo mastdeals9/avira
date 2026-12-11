@@ -727,7 +727,10 @@ export function buildCustomerQuoteTable(items: CustomerQuoteRow[]): string {
 }
 
 export function buildChinaRfqSubject(items: IndiaRfqRow[]): string {
-  return buildSupplierPricingSubject(items);
+  return selectInquiryEmailSubject({
+    originalSubject: resolveOriginalInquirySubject(items),
+    generatedFallback: buildSupplierPricingSubject(items),
+  });
 }
 
 export function buildChinaRfqEmail(

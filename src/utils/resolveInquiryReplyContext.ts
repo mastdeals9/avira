@@ -386,12 +386,105 @@ export async function resolveInquiryReplyContext(params: {
         gmailMessageId = only.messageId;
         gmailThreadId = only.threadId;
       } else if (distinctThreads.size > 1) {
-        // Prefer the most recent link/activity in targetMailbox if all belong to one thread,
-        // otherwise return ambiguous candidates so user explicitly selects instead of starting a new thread.
-        const preferred = (sourcingActs || [])[0] || (sourcingLinks || [])[0] || (supplierReviews || [])[0];
-        if (preferred?.gmail_thread_id || preferred?.gmail_message_id) {
-          gmailMessageId = preferred.gmail_message_id || null;
-          gmailThreadId = preferred.gmail_thread_id || preferred.gmail_message_id || null;
+        // Multiple distinct sourcing threads exist: stop and let user select explicitly
+        const cands: SmartReplyCandidate[] = [];
+        for (const t of Array.from(distinctThreads.values()).slice(0, 5)) {
+          try {
+            const { data: fullData } = await supabase.functions.invoke('gmail-inbox-message', {
+              body: {
+                account: 'crm',
+                emailAddress: targetMailbox,
+                strictMailbox: true,
+                messageId: t.messageId || undefined,
+                threadId: t.threadId,
+                includeThread: true,
+              },
+            });
+            const m = fullData?.thread_messages?.[fullData.thread_messages.length - 1] || fullData?.message;
+            if (m) {
+              cands.push({
+                threadId: m.threadId || t.threadId,
+                messageId: m.messageId || t.messageId || t.threadId,
+                subject: m.subject || fallbackSubject,
+                replySubject: buildReplySubject(m.subject, fallbackSubject),
+                from: m.from || '',
+                date: m.date || '',
+                snippet: m.snippet || '',
+                to: extractEmailAddresses(m.to),
+                cc: extractEmailAddresses(m.cc),
+                ...buildReplyHeaders(m.rfcMessageId, m.references),
+                score: 100,
+                matchReasons: ['Linked sourcing thread'],
+              });
+            }
+          } catch {
+            // skip unreachable candidate
+          }
+        }
+        if (cands.length > 1) {
+          return {
+            found: false,
+            reason: 'ambiguous',
+            to: [],
+            cc: [],
+            subject: fallbackSubject,
+            candidates: cands,
+          };
+        } else if (cands.length === 1) {
+          gmailMessageId = cands[0].messageId;
+          gmailThreadId = cands[0].threadId;
+        }
+      } else {
+        // No sourcing thread yet: check if targetMailbox (e.g. kunal@avira.co.id) received
+        // the original inquiry by matching its exact RFC Message-ID (never copying Sales' threadId).
+        let origMsgId: string | null = null;
+        if (sourceEmailId) {
+          const { data: srcRow } = await supabase
+            .from('crm_email_inbox')
+            .select('message_id')
+            .eq('id', sourceEmailId)
+            .maybeSingle();
+          origMsgId = srcRow?.message_id || null;
+        }
+        if (!origMsgId) {
+          const { data: custLinks } = await supabase
+            .from('email_inquiry_links')
+            .select('gmail_message_id')
+            .eq('inquiry_id', inquiryId)
+            .eq('link_type', 'customer_inquiry')
+            .limit(1);
+          origMsgId = custLinks?.[0]?.gmail_message_id || null;
+        }
+        if (origMsgId) {
+          try {
+            const { data: srcMeta } = await supabase.functions.invoke('gmail-inbox-message', {
+              body: {
+                account: 'crm',
+                emailAddress: 'sales@avira.co.id',
+                strictMailbox: false,
+                messageId: origMsgId,
+                includeThread: false,
+              },
+            });
+            const rfcId = (srcMeta?.message?.rfcMessageId || '').replace(/^<|>$/g, '').trim();
+            if (rfcId) {
+              const { data: localMatch } = await supabase.functions.invoke('gmail-inbox-list', {
+                body: {
+                  account: 'crm',
+                  emailAddress: targetMailbox,
+                  query: `rfc822msgid:${rfcId}`,
+                  maxResults: 3,
+                },
+              });
+              const firstLocal = localMatch?.success && Array.isArray(localMatch.messages) ? localMatch.messages[0] : null;
+              if (firstLocal?.threadId || firstLocal?.messageId) {
+                gmailMessageId = firstLocal.messageId || null;
+                gmailThreadId = firstLocal.threadId || firstLocal.messageId || null;
+              }
+            }
+          } catch {
+            // targetMailbox may not have received the original inquiry; proceed without forcing Sales threadId
+          }
         }
       }
     } else {

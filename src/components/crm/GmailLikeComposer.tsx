@@ -504,6 +504,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
           resolveCustomerQuotationFollowUpContext({
             inquiryId: inquiry.id,
             selfEmails: DEFAULT_COMPANY_SELF_EMAILS,
+            senderEmail: 'sales@avira.co.id',
           }).catch(() => null),
         ]);
         if (cancelled) return;
@@ -596,7 +597,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
 
       const isSourcingMode = mode === 'india' || mode === 'china';
       const needsThreadLookup =
-        !replyTo && (mode === 'price' || mode === 'coa' || mode === 'followup' || isSourcingMode);
+        !replyTo && (mode === 'price' || mode === 'coa' || isSourcingMode);
       if (needsThreadLookup) setThreadResolving(true);
 
       const replyPromise = needsThreadLookup

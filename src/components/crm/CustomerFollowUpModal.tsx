@@ -8,6 +8,8 @@ import { SapRow } from '../finance/SapLayout';
 import { EmailRecipientAutocompleteInput } from './EmailRecipientAutocompleteInput';
 import { parseUniqueRecipientList } from '../../utils/emailContactAutocompleteUtils';
 import { DEFAULT_SENDER_DISPLAY_NAMES, loadSenderDisplayNames } from '../../services/sourcingRecipients';
+import { resolveCustomerQuotationFollowUpContext } from '../../utils/resolveInquiryReplyContext';
+import { DEFAULT_COMPANY_SELF_EMAILS, deduplicateRecipientsAcrossLists } from '../../utils/gmailReplyAll';
 
 interface Inquiry {
   id: string;
@@ -69,6 +71,7 @@ Regards,
 ${DEFAULT_SENDER_DISPLAY_NAMES.sales}`;
   const [notes, setNotes] = useState(defaultFollowUpBody);
   const [saving, setSaving] = useState(false);
+  const [threadMeta, setThreadMeta] = useState<{ threadId?: string; inReplyTo?: string; references?: string }>({});
 
   useEffect(() => {
     if (!isOpen) return;
@@ -81,10 +84,21 @@ ${DEFAULT_SENDER_DISPLAY_NAMES.sales}`;
           : prev
       );
     });
+    resolveCustomerQuotationFollowUpContext({
+      inquiryId: inquiry.id,
+      selfEmails: DEFAULT_COMPANY_SELF_EMAILS,
+      senderEmail: 'sales@avira.co.id',
+    })
+      .then((ctx) => {
+        if (cancelled || !ctx?.found) return;
+        setThreadMeta({ threadId: ctx.threadId, inReplyTo: ctx.inReplyTo, references: ctx.references });
+        if (ctx.subject) setSubject(ctx.subject);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [isOpen, defaultFollowUpBody]);
+  }, [isOpen, defaultFollowUpBody, inquiry.id]);
 
   if (!isOpen) return null;
 
@@ -98,13 +112,19 @@ ${DEFAULT_SENDER_DISPLAY_NAMES.sales}`;
       const now = new Date().toISOString();
 
       // 1. Send customer-facing follow up email from sales@avira.co.id if requested
-      const toEmails = parseUniqueRecipientList(recipientEmail);
+      const deduped = deduplicateRecipientsAcrossLists({ to: parseUniqueRecipientList(recipientEmail) });
+      const toEmails = deduped.to;
       if (sendEmail && toEmails.length > 0) {
         const { data: fnData, error: fnErr } = await supabase.functions.invoke('send-bulk-email', {
           body: {
             requiredSenderEmail: 'sales@avira.co.id',
             replyTo: 'sales@avira.co.id',
             workflowType: 'customer_quote',
+            inquiryId: inquiry.id,
+            mode: 'followup',
+            threadId: threadMeta.threadId || undefined,
+            inReplyTo: threadMeta.inReplyTo || undefined,
+            references: threadMeta.references || undefined,
             toEmails,
             subject,
             body: `<div style="font-family:Arial,sans-serif;font-size:13px;line-height:1.5;color:#1f2937;">

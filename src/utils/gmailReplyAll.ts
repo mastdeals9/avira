@@ -16,10 +16,19 @@ export const DEFAULT_COMPANY_SELF_EMAILS: readonly string[] = [
  */
 export function normalizeSubjectForMatch(subject: string | null | undefined): string {
   let s = (subject || '').trim().toLowerCase().replace(/\s+/g, ' ');
-  while (/^(re|fw|fwd)\s*:\s*/i.test(s)) {
-    s = s.replace(/^(re|fw|fwd)\s*:\s*/i, '').trim();
+  while (/^(re|fw|fwd)(?:\[\d+\]|\(\d+\))?\s*:\s*/i.test(s)) {
+    s = s.replace(/^(re|fw|fwd)(?:\[\d+\]|\(\d+\))?\s*:\s*/i, '').trim();
   }
   return s;
+}
+
+/**
+ * Returns true if the leading prefix indicates a forwarded message (Fwd:/FW:/Fw:)
+ * rather than a reply (Re:).
+ */
+export function isForwardedSubject(subject: string | null | undefined): boolean {
+  const s = (subject || '').trim();
+  return /^(fw|fwd)(?:\[\d+\]|\(\d+\))?\s*:/i.test(s);
 }
 
 export interface GmailCandidateHeaderCheck {
