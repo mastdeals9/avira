@@ -66,7 +66,8 @@ test('Migration 20261211180000 passes all 10 supplier & PPh23 bank allocation re
       INSERT INTO public.chart_of_accounts (id, code, name) VALUES
         ('aaaa0000-0000-0000-0000-000000002110', '2110', 'Accounts Payable'),
         ('aaaa0000-0000-0000-0000-000000002131', '2131', 'PPh 23 Payable'),
-        ('aaaa0000-0000-0000-0000-000000001101', '1101', 'BCA IDR');
+        ('aaaa0000-0000-0000-0000-000000001101', '1101', 'BCA IDR'),
+        ('aaaa0000-0000-0000-0000-000000001102', '1102', 'Petty Cash');
 
       CREATE TABLE public.bank_accounts (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), currency text, coa_id uuid, alias text, bank_name text);
       INSERT INTO public.bank_accounts VALUES
@@ -134,6 +135,14 @@ test('Migration 20261211180000 passes all 10 supplier & PPh23 bank allocation re
         finance_expense_id uuid,
         allocated_amount numeric DEFAULT 0,
         payment_kind text DEFAULT 'supplier'
+      );
+
+      CREATE TABLE public.salary_advance_applications (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        salary_expense_id uuid,
+        applied_amount numeric DEFAULT 0,
+        settlement_payment_voucher_id uuid,
+        settlement_journal_entry_id uuid
       );
 
       CREATE TABLE public.bank_statement_allocations (
@@ -245,7 +254,11 @@ test('Migration 20261211180000 passes all 10 supplier & PPh23 bank allocation re
           ('expense', 'e0000000-0000-0000-0000-000000000004', '2026-12-08', true, false, false),
           ('expense', 'e0000000-0000-0000-0000-000000000005', '2026-12-08', true, false, false),
           ('expense', 'e0000000-0000-0000-0000-000000000006', '2026-12-08', true, false, false),
-          ('expense', 'e0000000-0000-0000-0000-000000000007', '2026-12-08', true, false, false);
+          ('expense', 'e0000000-0000-0000-0000-000000000007', '2026-12-08', true, false, false),
+          ('expense', 'e0000000-0000-0000-0000-000000000009', '2026-12-08', true, false, false),
+          ('expense', 'e0000000-0000-0000-0000-000000000010', '2026-12-08', true, false, false),
+          ('expense', 'e0000000-0000-0000-0000-000000000011', '2026-12-08', true, false, false),
+          ('expense', 'e0000000-0000-0000-0000-000000000012', '2026-12-08', true, false, false);
 
         -- 1. EXP/26/416: 1,000,000 + 1,750 bank charges, stale settlement_amount = 1,000,000 -> 1,001,750 allowed
         INSERT INTO public.finance_expenses (id, voucher_number, expense_category, amount, bank_charges_amount, settlement_amount)
@@ -361,6 +374,65 @@ test('Migration 20261211180000 passes all 10 supplier & PPh23 bank allocation re
           END IF;
         END;
         IF NOT v_rejected THEN RAISE EXCEPTION 'Bank over-allocation was not rejected'; END IF;
+
+        -- 13a. Posted salary-advance settlement (via posted PV) reduces outstanding correctly
+        INSERT INTO public.finance_expenses (id, voucher_number, expense_category, amount)
+        VALUES ('e0000000-0000-0000-0000-000000000009', 'EXP/26/009', 'salary', 4000000);
+        INSERT INTO public.payment_vouchers (id, is_posted, payment_purpose)
+        VALUES ('88880000-0000-0000-0000-000000000009', true, 'salary_advance_settlement'),
+               ('88880000-0000-0000-0000-000000000099', false, 'salary_advance_settlement');
+        INSERT INTO public.salary_advance_applications (salary_expense_id, applied_amount, settlement_payment_voucher_id)
+        VALUES ('e0000000-0000-0000-0000-000000000009', 1000000, '88880000-0000-0000-0000-000000000009'),
+               -- Unposted salary advance must be excluded!
+               ('e0000000-0000-0000-0000-000000000009', 500000, '88880000-0000-0000-0000-000000000099');
+        INSERT INTO public.bank_statement_lines (id, bank_account_id, debit_amount)
+        VALUES ('b0000000-0000-0000-0000-000000000009', 'bbbb0000-0000-0000-0000-000000000001', 4000000);
+        -- Remaining = 4,000,000 - 1,000,000 = 3,000,000 (unposted 500,000 excluded)
+        v_res := private.link_bank_statement_line_impl_177862('b0000000-0000-0000-0000-000000000009', 'expense', 'e0000000-0000-0000-0000-000000000009', 'supplier', NULL);
+        IF (v_res->>'allocation_amount')::numeric <> 3000000 THEN RAISE EXCEPTION 'Salary advance PV mismatch: got %', v_res->>'allocation_amount'; END IF;
+
+        -- 13b. Salary-advance settlement through a posted, non-reversed, non-cancelled journal entry
+        INSERT INTO public.finance_expenses (id, voucher_number, expense_category, amount)
+        VALUES ('e0000000-0000-0000-0000-000000000010', 'EXP/26/010', 'salary', 3000000);
+        INSERT INTO public.journal_entries (id, source_module, entry_date, is_posted, is_reversed, is_cancelled)
+        VALUES ('99990000-0000-0000-0000-000000000010', 'salary_advance_settlement', '2026-12-08', true, false, false),
+               ('99990000-0000-0000-0000-000000000101', 'salary_advance_settlement', '2026-12-08', true, true, false);
+        INSERT INTO public.salary_advance_applications (salary_expense_id, applied_amount, settlement_journal_entry_id)
+        VALUES ('e0000000-0000-0000-0000-000000000010', 750000, '99990000-0000-0000-0000-000000000010'),
+               -- Reversed JE must be excluded
+               ('e0000000-0000-0000-0000-000000000010', 250000, '99990000-0000-0000-0000-000000000101');
+        INSERT INTO public.bank_statement_lines (id, bank_account_id, debit_amount)
+        VALUES ('b0000000-0000-0000-0000-000000000010', 'bbbb0000-0000-0000-0000-000000000001', 3000000);
+        v_res := private.link_bank_statement_line_impl_177862('b0000000-0000-0000-0000-000000000010', 'expense', 'e0000000-0000-0000-0000-000000000010', 'supplier', NULL);
+        IF (v_res->>'allocation_amount')::numeric <> 2250000 THEN RAISE EXCEPTION 'Salary advance JE mismatch: got %', v_res->>'allocation_amount'; END IF;
+
+        -- 14a. Legacy cash expense journal credit to account 1101 reduces outstanding
+        INSERT INTO public.finance_expenses (id, voucher_number, expense_category, amount)
+        VALUES ('e0000000-0000-0000-0000-000000000011', 'EXP/26/011', 'other', 1000000);
+        INSERT INTO public.journal_entries (id, source_module, reference_id, entry_date, is_posted, is_reversed, is_cancelled)
+        VALUES ('99990000-0000-0000-0000-000000000011', 'expense', 'e0000000-0000-0000-0000-000000000011', '2026-12-08', true, false, false);
+        INSERT INTO public.journal_entry_lines (journal_entry_id, account_id, credit)
+        VALUES ('99990000-0000-0000-0000-000000000011', 'aaaa0000-0000-0000-0000-000000001101', 300000);
+        INSERT INTO public.bank_statement_lines (id, bank_account_id, debit_amount)
+        VALUES ('b0000000-0000-0000-0000-000000000011', 'bbbb0000-0000-0000-0000-000000000001', 1000000);
+        v_res := private.link_bank_statement_line_impl_177862('b0000000-0000-0000-0000-000000000011', 'expense', 'e0000000-0000-0000-0000-000000000011', 'supplier', NULL);
+        IF (v_res->>'allocation_amount')::numeric <> 700000 THEN RAISE EXCEPTION 'Legacy 1101 mismatch: got %', v_res->>'allocation_amount'; END IF;
+
+        -- 14b. Legacy cash expense journal credit to account 1102 reduces outstanding & repeat does not duplicate
+        INSERT INTO public.finance_expenses (id, voucher_number, expense_category, amount)
+        VALUES ('e0000000-0000-0000-0000-000000000012', 'EXP/26/012', 'other', 800000);
+        INSERT INTO public.journal_entries (id, source_module, reference_id, entry_date, is_posted, is_reversed, is_cancelled)
+        VALUES ('99990000-0000-0000-0000-000000000012', 'expenses', 'e0000000-0000-0000-0000-000000000012', '2026-12-08', true, false, false);
+        INSERT INTO public.journal_entry_lines (journal_entry_id, account_id, credit)
+        VALUES ('99990000-0000-0000-0000-000000000012', 'aaaa0000-0000-0000-0000-000000001102', 200000);
+        INSERT INTO public.bank_statement_lines (id, bank_account_id, debit_amount)
+        VALUES ('b0000000-0000-0000-0000-000000000012', 'bbbb0000-0000-0000-0000-000000000001', 800000);
+        v_res := private.link_bank_statement_line_impl_177862('b0000000-0000-0000-0000-000000000012', 'expense', 'e0000000-0000-0000-0000-000000000012', 'supplier', NULL);
+        IF (v_res->>'allocation_amount')::numeric <> 600000 THEN RAISE EXCEPTION 'Legacy 1102 mismatch: got %', v_res->>'allocation_amount'; END IF;
+        v_res := private.link_bank_statement_line_impl_177862('b0000000-0000-0000-0000-000000000012', 'expense', 'e0000000-0000-0000-0000-000000000012', 'supplier', 600000);
+        IF v_res->>'status' <> 'already_linked' THEN RAISE EXCEPTION 'Repeat 1102 expected already_linked'; END IF;
+        SELECT count(*) INTO v_cnt FROM public.bank_statement_allocations WHERE document_id = 'e0000000-0000-0000-0000-000000000012';
+        IF v_cnt <> 1 THEN RAISE EXCEPTION 'Repeat 1102 duplicated allocation: %', v_cnt; END IF;
       END $$;
       SELECT 'ALLOC_TESTS_OK';
     `);

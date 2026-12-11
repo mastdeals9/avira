@@ -211,6 +211,33 @@ BEGIN
                 AND pv.is_posted = true
                 AND (pv.journal_entry_id = b.matched_entry_id OR pv.id = b.matched_payment_id)
            )
+      ), 0) + COALESCE((
+        -- Salary advance applications settled via posted Payment Voucher or valid posted journal
+        SELECT sum(sa.applied_amount)
+          FROM public.salary_advance_applications sa
+          LEFT JOIN public.payment_vouchers settlement ON settlement.id = sa.settlement_payment_voucher_id
+          LEFT JOIN public.journal_entries je ON je.id = sa.settlement_journal_entry_id
+         WHERE sa.salary_expense_id = p_document_id
+           AND (
+             (sa.settlement_payment_voucher_id IS NOT NULL AND settlement.is_posted = true)
+             OR (
+               sa.settlement_journal_entry_id IS NOT NULL
+               AND je.is_posted = true
+               AND NOT COALESCE(je.is_reversed, false)
+               AND NOT COALESCE(je.is_cancelled, false)
+             )
+           )
+      ), 0) + COALESCE((
+        -- Legacy cash expense payments (posted, non-reversed, non-cancelled credits to 1101 / 1102)
+        SELECT sum(jel.credit)
+          FROM public.journal_entries je
+          JOIN public.journal_entry_lines jel ON jel.journal_entry_id = je.id
+         WHERE (je.reference_id = p_document_id OR je.reference_number = 'EXP-' || p_document_id::text)
+           AND je.source_module IN ('expense', 'expenses')
+           AND je.is_posted = true
+           AND NOT COALESCE(je.is_reversed, false)
+           AND NOT COALESCE(je.is_cancelled, false)
+           AND jel.account_id IN (SELECT id FROM public.chart_of_accounts WHERE code IN ('1101', '1102'))
       ), 0);
     END IF;
   ELSE
