@@ -229,7 +229,7 @@ test('Migration 20261211180000 passes all 10 supplier & PPh23 bank allocation re
     `);
 
     const migrationSql = fs.readFileSync(
-      path.join(ROOT, 'supabase/migrations/20261211180000_fix_link_bank_statement_line_expense_payable.sql'),
+      path.join(ROOT, 'supabase/migrations/20261211182135_fix_link_bank_statement_line_expense_payable.sql'),
       'utf8'
     );
     execFileSync(psqlBin, ['-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'], {
