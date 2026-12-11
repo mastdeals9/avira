@@ -258,7 +258,9 @@ test('Migration 20261211180000 passes all 10 supplier & PPh23 bank allocation re
           ('expense', 'e0000000-0000-0000-0000-000000000009', '2026-12-08', true, false, false),
           ('expense', 'e0000000-0000-0000-0000-000000000010', '2026-12-08', true, false, false),
           ('expense', 'e0000000-0000-0000-0000-000000000011', '2026-12-08', true, false, false),
-          ('expense', 'e0000000-0000-0000-0000-000000000012', '2026-12-08', true, false, false);
+          ('expense', 'e0000000-0000-0000-0000-000000000012', '2026-12-08', true, false, false),
+          ('expense', 'e0000000-0000-0000-0000-000000000013', '2026-12-08', true, false, false),
+          ('expense', 'e0000000-0000-0000-0000-000000000014', '2026-12-08', true, false, false);
 
         -- 1. EXP/26/416: 1,000,000 + 1,750 bank charges, stale settlement_amount = 1,000,000 -> 1,001,750 allowed
         INSERT INTO public.finance_expenses (id, voucher_number, expense_category, amount, bank_charges_amount, settlement_amount)
@@ -433,6 +435,30 @@ test('Migration 20261211180000 passes all 10 supplier & PPh23 bank allocation re
         IF v_res->>'status' <> 'already_linked' THEN RAISE EXCEPTION 'Repeat 1102 expected already_linked'; END IF;
         SELECT count(*) INTO v_cnt FROM public.bank_statement_allocations WHERE document_id = 'e0000000-0000-0000-0000-000000000012';
         IF v_cnt <> 1 THEN RAISE EXCEPTION 'Repeat 1102 duplicated allocation: %', v_cnt; END IF;
+
+        -- 15a. Cancelled salary-settlement journal entry is excluded from paid amounts
+        INSERT INTO public.finance_expenses (id, voucher_number, expense_category, amount)
+        VALUES ('e0000000-0000-0000-0000-000000000013', 'EXP/26/013', 'salary', 2000000);
+        INSERT INTO public.journal_entries (id, source_module, entry_date, is_posted, is_reversed, is_cancelled)
+        VALUES ('99990000-0000-0000-0000-000000000013', 'salary_advance_settlement', '2026-12-08', true, false, true);
+        INSERT INTO public.salary_advance_applications (salary_expense_id, applied_amount, settlement_journal_entry_id)
+        VALUES ('e0000000-0000-0000-0000-000000000013', 500000, '99990000-0000-0000-0000-000000000013');
+        INSERT INTO public.bank_statement_lines (id, bank_account_id, debit_amount)
+        VALUES ('b0000000-0000-0000-0000-000000000013', 'bbbb0000-0000-0000-0000-000000000001', 2000000);
+        v_res := private.link_bank_statement_line_impl_177862('b0000000-0000-0000-0000-000000000013', 'expense', 'e0000000-0000-0000-0000-000000000013', 'supplier', NULL);
+        IF (v_res->>'allocation_amount')::numeric <> 2000000 THEN RAISE EXCEPTION 'Cancelled salary JE should be excluded, got %', v_res->>'allocation_amount'; END IF;
+
+        -- 15b. Cancelled legacy cash expense journal is excluded from paid amounts
+        INSERT INTO public.finance_expenses (id, voucher_number, expense_category, amount)
+        VALUES ('e0000000-0000-0000-0000-000000000014', 'EXP/26/014', 'other', 900000);
+        INSERT INTO public.journal_entries (id, source_module, reference_id, entry_date, is_posted, is_reversed, is_cancelled)
+        VALUES ('99990000-0000-0000-0000-000000000014', 'expense', 'e0000000-0000-0000-0000-000000000014', '2026-12-08', true, false, true);
+        INSERT INTO public.journal_entry_lines (journal_entry_id, account_id, credit)
+        VALUES ('99990000-0000-0000-0000-000000000014', 'aaaa0000-0000-0000-0000-000000001101', 400000);
+        INSERT INTO public.bank_statement_lines (id, bank_account_id, debit_amount)
+        VALUES ('b0000000-0000-0000-0000-000000000014', 'bbbb0000-0000-0000-0000-000000000001', 900000);
+        v_res := private.link_bank_statement_line_impl_177862('b0000000-0000-0000-0000-000000000014', 'expense', 'e0000000-0000-0000-0000-000000000014', 'supplier', NULL);
+        IF (v_res->>'allocation_amount')::numeric <> 900000 THEN RAISE EXCEPTION 'Cancelled legacy cash JE should be excluded, got %', v_res->>'allocation_amount'; END IF;
       END $$;
       SELECT 'ALLOC_TESTS_OK';
     `);
