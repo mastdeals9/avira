@@ -61,6 +61,13 @@ import {
   type EffectiveExpensePostingState,
   type ExpensePostingState,
 } from '../../services/expensePostingLifecycle';
+import { ExpenseForSelector } from './ExpenseForSelector';
+import {
+  buildExpenseForPayload,
+  extractDepartmentsFromStaff,
+  matchesExpenseForFilter,
+  type ExpenseForType,
+} from '../../utils/expenseAttribution';
 import {
   FINANCE_RECONCILIATION_REFRESH_EVENT,
   linkBankTransaction,
@@ -302,6 +309,10 @@ interface FinanceExpense {
   bpjs_register_item_id?: string | null;
   payroll_period_month?: number | null;
   payroll_period_year?: number | null;
+  // Universal Expense For attribution (additive, nullable)
+  expense_for_type?: ExpenseForType | null;
+  expense_for_staff_id?: string | null;
+  expense_for_department?: string | null;
   // Utility-only optional bank charges
   bank_charges_amount?: number | null;
   batches?: { batch_number: string } | null;
@@ -914,6 +925,7 @@ export function ExpenseManager({
   const [selectedUtilityId, setSelectedUtilityId] = useState<string>('');
   const [periodLabel, setPeriodLabel] = useState<string>(''); // Salary Month / Billing Month
   const [supplierFilter, setSupplierFilter] = useState<string>('all');
+  const [expenseForFilter, setExpenseForFilter] = useState<string>('all');
   // Quick Add Supplier modal
   const [showQuickAddSupplier, setShowQuickAddSupplier] = useState(false);
   const [quickAddSupplierName, setQuickAddSupplierName] = useState('');
@@ -937,6 +949,8 @@ export function ExpenseManager({
   const startDate = dateRange.startDate;
   const endDate = dateRange.endDate;
 
+  const [showTaxChargesSection, setShowTaxChargesSection] = useState(false);
+  const [showPaymentSection, setShowPaymentSection] = useState(false);
   const [formData, setFormData] = useState({
     expense_category: 'other',
     amount: 0,
@@ -986,6 +1000,9 @@ export function ExpenseManager({
     bpjs_register_item_id: null as string | null,
     payroll_period_month: null as number | null,
     payroll_period_year: null as number | null,
+    expense_for_type: '' as ExpenseForType | '',
+    expense_for_staff_id: '',
+    expense_for_department: '',
   });
 
   useEffect(() => {
@@ -2452,6 +2469,13 @@ export function ExpenseManager({
         // Staff FK (salary / overtime / welfare / advance) — the description
         // prefix stays for ledger traceability, but the FK is authoritative.
         staff_id: rules.staff === 'show' ? selectedStaffId || null : null,
+        ...buildExpenseForPayload({
+          expenseForType: formData.expense_for_type,
+          expenseForStaffId: formData.expense_for_staff_id,
+          expenseForDepartment: formData.expense_for_department,
+          staffList: staffRoster,
+          reusedStaffId: rules.staff === 'show' ? selectedStaffId || null : null,
+        }),
         payee_id:
           rules.payee === 'show' || (rules.providerTypeToggle && providerType === 'individual')
             ? formData.payee_id || null
@@ -3140,7 +3164,31 @@ export function ExpenseManager({
       bpjs_register_item_id: expense.bpjs_register_item_id || null,
       payroll_period_month: expense.payroll_period_month || null,
       payroll_period_year: expense.payroll_period_year || null,
+      expense_for_type: (expense.expense_for_type as ExpenseForType | null) || '',
+      expense_for_staff_id: expense.expense_for_staff_id || '',
+      expense_for_department: expense.expense_for_department || '',
     });
+
+    setShowTaxChargesSection(
+      Boolean(
+        Number(expense.ppn_amount || 0) > 0 ||
+          Number(expense.pph_amount || 0) > 0 ||
+          Number(expense.bank_charges_amount || 0) > 0 ||
+          Number(expense.stamp_duty_amount || 0) > 0 ||
+          expense.expense_category === 'pib_import' ||
+          expense.expense_category === 'import_broker' ||
+          expense.pph_code_id
+      )
+    );
+    setShowPaymentSection(
+      Boolean(
+        openBankLink ||
+          (effectivePaymentMethod && effectivePaymentMethod !== 'outstanding') ||
+          effectiveBankAccountId ||
+          confirmedBankLinks.length > 0 ||
+          (expense.bank_statement_lines || []).length > 0
+      )
+    );
 
     setProviderType(expense.payee_id ? 'individual' : 'corporate');
     setWorkingDays(1);
@@ -3566,7 +3614,12 @@ export function ExpenseManager({
       bpjs_register_item_id: null,
       payroll_period_month: null,
       payroll_period_year: null,
+      expense_for_type: '',
+      expense_for_staff_id: '',
+      expense_for_department: '',
     });
+    setShowTaxChargesSection(false);
+    setShowPaymentSection(false);
     setProviderType('corporate');
     setWorkingDays(1);
   };
@@ -3865,6 +3918,18 @@ export function ExpenseManager({
           }
         }
 
+        // Filter by Expense For (employee / department / general / not_recorded)
+        if (
+          expenseForFilter !== 'all' &&
+          !matchesExpenseForFilter(
+            exp,
+            expenseForFilter,
+            new Map(staffRoster.map((s) => [s.id, s]))
+          )
+        ) {
+          return false;
+        }
+
         // Filter by approval status
         if (approvalFilter === 'approved') {
           if (exp.approval_status !== 'approved') return false;
@@ -3909,6 +3974,8 @@ export function ExpenseManager({
       expenseCategories,
       categoryFilter,
       supplierFilter,
+      expenseForFilter,
+      staffRoster,
       approvalFilter,
       normalizedSearch,
     ]
@@ -4591,6 +4658,37 @@ export function ExpenseManager({
                   </button>
                 ))}
               </div>
+
+              <select
+                name="expense_for_filter"
+                aria-label="Expense For Filter"
+                value={expenseForFilter}
+                onChange={(e) => setExpenseForFilter(e.target.value)}
+                className="h-7 px-2 border border-gray-300 rounded text-xs bg-white text-gray-700 focus:outline-none focus:ring-1 focus:ring-blue-500 max-w-[190px] shrink-0"
+              >
+                <option value="all">Expense For: All</option>
+                <option value="general">General / Shared</option>
+                <option value="not_recorded">Not Recorded</option>
+                {extractDepartmentsFromStaff(staffRoster).length > 0 && (
+                  <optgroup label="Departments">
+                    {extractDepartmentsFromStaff(staffRoster).map((dept) => (
+                      <option key={`dept:${dept}`} value={`department:${dept}`}>
+                        Dept: {dept}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {staffRoster.length > 0 && (
+                  <optgroup label="Employees">
+                    {staffRoster.map((s) => (
+                      <option key={`emp:${s.id}`} value={`employee:${s.id}`}>
+                        {s.full_name}
+                        {s.department ? ` (${s.department})` : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
 
               {/* Search — receives remaining width */}
               <div className="relative flex-1 min-w-[180px]">
@@ -5486,7 +5584,7 @@ export function ExpenseManager({
           }}
           title={editingExpense ? 'Edit Expense' : 'Record New Expense'}
           subtitle={editingExpense?.voucher_number || undefined}
-          size="2xl"
+          maxWidth="max-w-[900px]"
           footer={
             <>
               <button
@@ -5881,7 +5979,14 @@ export function ExpenseManager({
                     <SapRow>
                       {rules.salaryMonth === 'show' ? (
                         <FloatingField
-                          label="Salary Month"
+                          label={
+                            formData.expense_category === 'salary'
+                              ? 'Salary Month'
+                              : formData.expense_category === 'staff_welfare' ||
+                                  formData.expense_category === 'staff_overtime'
+                                ? 'Allowance Period'
+                                : 'Activity Period'
+                          }
                           required
                           span={3}
                           filled={!!periodLabel}
@@ -6485,6 +6590,25 @@ export function ExpenseManager({
                     </div>
                   )}
 
+                  {/* ── Expense For (Universal Attribution) ── */}
+                  <div className="py-1.5 border-t border-gray-100">
+                    <ExpenseForSelector
+                      expenseForType={formData.expense_for_type}
+                      expenseForStaffId={formData.expense_for_staff_id}
+                      expenseForDepartment={formData.expense_for_department}
+                      staffList={staffRoster}
+                      reusedStaffId={rules.staff === 'show' ? selectedStaffId || null : null}
+                      onChange={(next) =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          expense_for_type: next.expense_for_type,
+                          expense_for_staff_id: next.expense_for_staff_id,
+                          expense_for_department: next.expense_for_department,
+                        }))
+                      }
+                    />
+                  </div>
+
                   {/* ── Row E: Description (full width) ── */}
                   <SapRow>
                     <FloatingField
@@ -6507,7 +6631,7 @@ export function ExpenseManager({
               );
             })()}
 
-            {/* ── Tax Section (conditional, full width) ── */}
+            {/* ── Tax Section (progressive disclosure) ── */}
             {(() => {
               const category = expenseCategories.find((c) => c.value === formData.expense_category);
               const taxCfg = selectedDocType
@@ -6525,16 +6649,71 @@ export function ExpenseManager({
                 !isPib &&
                 category.taxBehavior !== 'advance' &&
                 category.taxBehavior !== 'salary';
+              const hasAnyTaxValue =
+                Number(formData.ppn_amount || 0) > 0 ||
+                Number(formData.pph_amount || 0) > 0 ||
+                Number(formData.bank_charges_amount || 0) > 0 ||
+                Number(formData.stamp_duty_amount || 0) > 0 ||
+                !!formData.pph_code_id ||
+                isPib ||
+                !!taxCfg?.brokerItems;
+              const isTaxOpen = showTaxChargesSection || hasAnyTaxValue;
               if (
                 !category ||
                 (!supportsPpn && !supportsPph && !supportsStamp && !isPib && !taxCfg?.brokerItems)
               )
                 return null;
               return (
-                <div className="py-1 border-b">
-                  <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1">
-                    Tax
-                  </p>
+                <div className="py-1.5 border-b border-gray-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      data-testid="toggle-tax-charges-section"
+                      onClick={() => setShowTaxChargesSection((v) => !v)}
+                      className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-700 hover:text-blue-700"
+                    >
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform ${isTaxOpen ? 'rotate-180' : ''}`}
+                      />
+                      <span>Tax &amp; Charges (Optional)</span>
+                      {hasAnyTaxValue && (
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">
+                          Active
+                        </span>
+                      )}
+                    </button>
+                    {!isTaxOpen && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        {supportsPpn && (
+                          <button
+                            type="button"
+                            onClick={() => setShowTaxChargesSection(true)}
+                            className="px-2 py-0.5 rounded border border-gray-200 text-gray-600 hover:bg-gray-50"
+                          >
+                            + Add PPN
+                          </button>
+                        )}
+                        {supportsPph && (
+                          <button
+                            type="button"
+                            onClick={() => setShowTaxChargesSection(true)}
+                            className="px-2 py-0.5 rounded border border-gray-200 text-gray-600 hover:bg-gray-50"
+                          >
+                            + Add PPh
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowTaxChargesSection(true)}
+                          className="px-2 py-0.5 rounded border border-gray-200 text-gray-600 hover:bg-gray-50"
+                        >
+                          + Add Bank Charges / Stamp
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {isTaxOpen && (
+                    <div className="mt-1.5">
 
                   {/* PIB Breakdown */}
                   {isPib &&
@@ -7261,17 +7440,48 @@ export function ExpenseManager({
                         </div>
                       );
                     })()}
+                    </div>
+                  )}
                 </div>
               );
             })()}
 
-            {/* ── Bottom two-column: Payment (L) + Attachments (R) ── */}
-            <div className="grid grid-cols-2 items-start gap-x-4 pt-1">
-              {/* LEFT: Payment */}
-              <div className="space-y-2">
-                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">
-                  Payment
-                </p>
+            {/* ── Bottom two-column: Payment & Settlement (L) + Attachments (R) ── */}
+            <div className="grid grid-cols-1 md:grid-cols-2 items-start gap-3 pt-1.5">
+              {/* LEFT: Payment & Settlement (progressive disclosure) */}
+              <div className="space-y-2 border border-gray-200 rounded-md p-2.5 bg-gray-50/40">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="toggle-payment-section"
+                    onClick={() => setShowPaymentSection((v) => !v)}
+                    className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-700 hover:text-blue-700"
+                  >
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        showPaymentSection ||
+                        (formData.payment_method !== null &&
+                          formData.payment_method !== 'outstanding') ||
+                        !!formData.bank_account_id
+                          ? 'rotate-180'
+                          : ''
+                      }`}
+                    />
+                    <span>Payment &amp; Settlement</span>
+                  </button>
+                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                    {formData.payment_method === 'bank_transfer'
+                      ? 'Bank Transfer'
+                      : formData.payment_method && formData.payment_method !== 'outstanding'
+                        ? formData.payment_method
+                        : 'Outstanding / Pay Later'}
+                  </span>
+                </div>
+                {(showPaymentSection ||
+                  (formData.payment_method !== null &&
+                    formData.payment_method !== 'outstanding') ||
+                  !!formData.bank_account_id) && (
+                  <div className="space-y-2 pt-1">
 
                 <FloatingField
                   label="Method"
@@ -7613,6 +7823,8 @@ export function ExpenseManager({
                     <span className="ml-1.5 text-[9px] text-amber-600">
                       Settle via Payment Voucher
                     </span>
+                  </div>
+                )}
                   </div>
                 )}
               </div>

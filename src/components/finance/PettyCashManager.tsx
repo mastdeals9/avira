@@ -34,6 +34,14 @@ import {
   type DoProductAllocationLine,
 } from '../../utils/expenseAllocation';
 import { uploadOptimizedFile } from '../../services/storage/uploadOptimizationService';
+import { ExpenseForSelector } from './ExpenseForSelector';
+import {
+  buildExpenseForPayload,
+  extractDepartmentsFromStaff,
+  matchesExpenseForFilter,
+  type ExpenseForType,
+  type StaffMasterOption,
+} from '../../utils/expenseAttribution';
 
 interface PettyCashDocument {
   id: string;
@@ -84,6 +92,9 @@ interface PettyCashTransaction {
   bank_statement_lines?: BankTransactionLine | null;
   payment_voucher_id?: string | null;
   petty_cash_book_id?: string | null;
+  expense_for_type?: ExpenseForType | null;
+  expense_for_staff_id?: string | null;
+  expense_for_department?: string | null;
   petty_cash_books?: {
     id: string;
     name: string;
@@ -186,12 +197,15 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
   const [signedUrlCache, setSignedUrlCache] = useState<Record<string, string>>({});
   const [cashBalance, setCashBalance] = useState(0);
   const [pettyCashBooks, setPettyCashBooks] = useState<{ id: string; name: string; float_amount: number; current_balance: number }[]>([]);
+  const [staffRoster, setStaffRoster] = useState<StaffMasterOption[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState<File[]>([]);
   const [existingDocuments, setExistingDocuments] = useState<PettyCashDocument[]>([]);
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
   const [showPasteHint, setShowPasteHint] = useState(false);
   const [filterType, setFilterType] = useState<'all' | 'import' | 'sales' | 'staff' | 'operations' | 'admin' | 'assets'>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [expenseForFilter, setExpenseForFilter] = useState<string>('all');
+  const [paidByFilter, setPaidByFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   const { dateRange } = useFinance();
@@ -206,8 +220,10 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
     amount: 0,
     description: '',
     expense_category: '',
+    petty_cash_book_id: '',
     bank_account_id: '',
     paid_to: '',
+    paid_by_staff_id: '',
     paid_by_staff_name: '',
     paid_by: 'cash' as 'cash' | 'bank',
     inflow_source_type: 'account' as 'bank' | 'account',
@@ -217,12 +233,15 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
     received_by_staff_name: '',
     import_container_id: '',
     delivery_challan_id: '',
+    expense_for_type: '' as ExpenseForType | '',
+    expense_for_staff_id: '',
+    expense_for_department: '',
   });
   const [doAllocations, setDoAllocations] = useState<DoProductAllocationLine[]>([]);
 
   const loadData = useCallback(async () => {
     try {
-      const [txRes, transfersRes, containersRes, challansRes, bankRes, accountsRes, pvRes, glBalanceRes, booksRes] = await Promise.all([
+      const [txRes, transfersRes, containersRes, challansRes, bankRes, accountsRes, pvRes, glBalanceRes, booksRes, staffRes] = await Promise.all([
         supabase
           .from('petty_cash_transactions')
           .select(`
@@ -333,6 +352,10 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
           .select('id, name, float_amount, current_balance')
           .eq('is_active', true)
           .order('name'),
+        supabase
+          .from('finance_staff_master')
+          .select('id, full_name, department, status')
+          .order('full_name'),
       ]);
 
       if (txRes.error) throw txRes.error;
@@ -345,6 +368,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
 
       const loadedBooks = (booksRes?.data || []) as { id: string; name: string; float_amount: number; current_balance: number }[];
       setPettyCashBooks(loadedBooks);
+      setStaffRoster((staffRes?.data || []) as StaffMasterOption[]);
       const bookMap = new Map(loadedBooks.map(b => [b.id, b]));
 
       const rawTransactions = (txRes.data || []) as any[];
@@ -647,14 +671,17 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
 
   const openAddModal = () => {
     setEditingTransaction(null);
+    const defaultBookId = pettyCashBooks.length === 1 ? pettyCashBooks[0].id : '';
     setFormData({
       transaction_type: 'expense',
       transaction_date: new Date().toISOString().split('T')[0],
       amount: 0,
       description: '',
       expense_category: '',
+      petty_cash_book_id: defaultBookId,
       bank_account_id: '',
       paid_to: '',
+      paid_by_staff_id: '',
       paid_by_staff_name: '',
       paid_by: 'cash',
       inflow_source_type: 'account',
@@ -664,6 +691,9 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
       received_by_staff_name: '',
       import_container_id: '',
       delivery_challan_id: '',
+      expense_for_type: '',
+      expense_for_staff_id: '',
+      expense_for_department: '',
     });
     setDoAllocations([]);
     setExistingDocuments([]);
@@ -688,8 +718,12 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
       amount: transaction.amount,
       description: transaction.description,
       expense_category: transaction.expense_category || '',
+      petty_cash_book_id:
+        transaction.petty_cash_book_id ||
+        (pettyCashBooks.length === 1 ? pettyCashBooks[0].id : ''),
       bank_account_id: transaction.bank_account_id || '',
       paid_to: transaction.paid_to || '',
+      paid_by_staff_id: transaction.paid_by_staff_id || '',
       paid_by_staff_name: transaction.paid_by_staff_name || '',
       paid_by: 'cash',
       inflow_source_type: transaction.bank_account_id ? 'bank' : 'account',
@@ -699,6 +733,9 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
       received_by_staff_name: transaction.received_by_staff_name || '',
       import_container_id: transaction.import_container_id || '',
       delivery_challan_id: transaction.delivery_challan_id || '',
+      expense_for_type: (transaction.expense_for_type as ExpenseForType | null) || '',
+      expense_for_staff_id: transaction.expense_for_staff_id || '',
+      expense_for_department: transaction.expense_for_department || '',
     });
     const rawAllocs = Array.isArray(transaction.sales_order_allocations) ? transaction.sales_order_allocations : [];
     setDoAllocations(rawAllocs.filter((a) => a && (a.allocation_type === 'do_item' || !!a.delivery_challan_item_id)));
@@ -758,12 +795,40 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
       }
     }
 
+    const resolvedBookId =
+      formData.petty_cash_book_id ||
+      (pettyCashBooks.length === 1 ? pettyCashBooks[0].id : '');
+
+    if (formData.transaction_type === 'expense' && pettyCashBooks.length > 1 && !resolvedBookId) {
+      showToast({ type: 'error', title: 'Error', message: 'Please select a Petty Cash Book' });
+      return;
+    }
+
     try {
+      const expenseForPayload =
+        formData.transaction_type === 'expense'
+          ? buildExpenseForPayload({
+              expenseForType: formData.expense_for_type,
+              expenseForStaffId: formData.expense_for_staff_id,
+              expenseForDepartment: formData.expense_for_department,
+              staffList: staffRoster,
+            })
+          : {
+              expense_for_type: null,
+              expense_for_staff_id: null,
+              expense_for_department: null,
+            };
+
+      const selectedPaidByStaff = formData.paid_by_staff_id
+        ? staffRoster.find((s) => s.id === formData.paid_by_staff_id)
+        : null;
+
       const payload = {
         transaction_type: formData.transaction_type,
         transaction_date: formData.transaction_date,
         amount: formData.amount,
         description: formData.description,
+        petty_cash_book_id: resolvedBookId || null,
         expense_category: formData.transaction_type === 'expense' ? formData.expense_category : null,
         bank_account_id:
           formData.transaction_type === 'withdraw' && formData.inflow_source_type === 'bank'
@@ -778,12 +843,18 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
             ? formData.bank_statement_line_id || null
             : null,
         paid_to: formData.transaction_type === 'expense' ? formData.paid_to : null,
-        paid_by_staff_name: formData.transaction_type === 'expense' ? formData.paid_by_staff_name : null,
+        paid_by: formData.transaction_type === 'expense' ? 'cash' : null,
+        paid_by_staff_id: formData.transaction_type === 'expense' ? formData.paid_by_staff_id || null : null,
+        paid_by_staff_name:
+          formData.transaction_type === 'expense'
+            ? selectedPaidByStaff?.full_name || formData.paid_by_staff_name || null
+            : null,
         source: formData.transaction_type === 'withdraw' ? formData.source : null,
         received_by_staff_name: formData.transaction_type === 'withdraw' ? formData.received_by_staff_name : null,
         import_container_id: formData.import_container_id || null,
         delivery_challan_id: formData.delivery_challan_id || null,
         sales_order_allocations: formData.transaction_type === 'expense' ? doAllocations : [],
+        ...expenseForPayload,
       };
 
       let transactionId: string;
@@ -1210,6 +1281,25 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
       return false;
     }
 
+    if (
+      expenseForFilter !== 'all' &&
+      !matchesExpenseForFilter(
+        tx,
+        expenseForFilter,
+        new Map(staffRoster.map((s) => [s.id, s]))
+      )
+    ) {
+      return false;
+    }
+
+    if (paidByFilter !== 'all') {
+      const paidByName = (tx.paid_by_staff_name || '').trim();
+      const paidByStaffId = tx.paid_by_staff_id || '';
+      if (paidByStaffId !== paidByFilter && paidByName !== paidByFilter) {
+        return false;
+      }
+    }
+
     if (normalizedSearch) {
       const category = expenseCategories.find(c => c.value === tx.expense_category);
       const searchableValues = [
@@ -1346,6 +1436,48 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                 ))}
               </optgroup>
             ))}
+        </select>
+
+        <select name="expense_for_filter" aria-label="Expense For Filter"
+          value={expenseForFilter}
+          onChange={(e) => setExpenseForFilter(e.target.value)}
+          className="h-6 px-1.5 border border-gray-300 rounded text-[11px] bg-white"
+        >
+          <option value="all">Expense For: All</option>
+          <option value="general">General / Shared</option>
+          <option value="not_recorded">Not Recorded</option>
+          {extractDepartmentsFromStaff(staffRoster).length > 0 && (
+            <optgroup label="Departments">
+              {extractDepartmentsFromStaff(staffRoster).map((dept) => (
+                <option key={`dept:${dept}`} value={`department:${dept}`}>
+                  Dept: {dept}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {staffRoster.length > 0 && (
+            <optgroup label="Employees">
+              {staffRoster.map((s) => (
+                <option key={`emp:${s.id}`} value={`employee:${s.id}`}>
+                  {s.full_name}
+                  {s.department ? ` (${s.department})` : ''}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+
+        <select name="paid_by_filter" aria-label="Paid By Filter"
+          value={paidByFilter}
+          onChange={(e) => setPaidByFilter(e.target.value)}
+          className="h-6 px-1.5 border border-gray-300 rounded text-[11px] bg-white"
+        >
+          <option value="all">Paid By: All</option>
+          {staffRoster.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.full_name}
+            </option>
+          ))}
         </select>
 
         <div className="relative">
@@ -1720,7 +1852,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
         isOpen={modalOpen}
         onClose={closeModal}
         title={editingTransaction ? 'Edit Transaction' : 'Add Petty Cash Transaction'}
-        size="lg"
+        maxWidth="max-w-[900px]"
         footer={
           <>
             <button type="button" onClick={closeModal} className={F_BTN_SECONDARY}>
@@ -1770,8 +1902,43 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
 
           {formData.transaction_type === 'expense' && (
             <>
+              <div className="px-2.5 py-1.5 rounded bg-blue-50/70 border border-blue-200 text-[11px] text-blue-900 flex items-center justify-between gap-2">
+                <span>
+                  Petty Cash is for <strong>cash disbursements only</strong>. For direct bank-paid expenses, use <strong>Finance Expenses</strong>.
+                </span>
+              </div>
+
               <SapRow>
-                <FloatingField label="Category" required span={12} filled={!!formData.expense_category}>
+                <FloatingField
+                  label="Cash Book"
+                  required={pettyCashBooks.length > 0}
+                  span={4}
+                  filled={!!(formData.petty_cash_book_id || (pettyCashBooks.length === 1 && pettyCashBooks[0]?.id))}
+                >
+                  {pettyCashBooks.length === 1 ? (
+                    <div className="w-full h-full px-2.5 flex items-center justify-between text-xs text-gray-800 bg-gray-50/70">
+                      <span className="truncate font-medium">{pettyCashBooks[0].name}</span>
+                      <span className="text-[10px] text-gray-500 ml-2 shrink-0">Active Book</span>
+                    </div>
+                  ) : (
+                    <select
+                      name="petty_cash_book_id"
+                      aria-label="Petty Cash Book"
+                      value={formData.petty_cash_book_id}
+                      onChange={(e) => setFormData({ ...formData, petty_cash_book_id: e.target.value })}
+                      className={FLOAT_INPUT}
+                      required={pettyCashBooks.length > 1}
+                    >
+                      <option value="">-- Select Cash Book --</option>
+                      {pettyCashBooks.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </FloatingField>
+                <FloatingField label="Category" required span={8} filled={!!formData.expense_category}>
                   <ExpenseCategorySelect
                     value={formData.expense_category}
                     onChange={(expense_category) => setFormData({ ...formData, expense_category })}
@@ -1782,6 +1949,62 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                 </FloatingField>
               </SapRow>
 
+              <SapRow>
+                <FloatingField label="Paid To" span={6} filled={!!formData.paid_to}>
+                  <input name="paid_to" aria-label="Paid To" type="text" value={formData.paid_to}
+                    onChange={(e) => setFormData({ ...formData, paid_to: e.target.value })}
+                    className={FLOAT_INPUT} placeholder="Shop, vendor, courier, or person" />
+                </FloatingField>
+                <FloatingField label="Paid By (Cash Custodian)" span={6} filled={!!(formData.paid_by_staff_id || formData.paid_by_staff_name)}>
+                  <select
+                    name="paid_by_staff_id"
+                    aria-label="Paid By"
+                    value={formData.paid_by_staff_id}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      const staff = staffRoster.find((s) => s.id === id);
+                      setFormData((prev) => ({
+                        ...prev,
+                        paid_by_staff_id: id,
+                        paid_by_staff_name: staff ? staff.full_name : prev.paid_by_staff_name,
+                      }));
+                    }}
+                    className={FLOAT_INPUT}
+                  >
+                    <option value="">
+                      {formData.paid_by_staff_name
+                        ? `Current: ${formData.paid_by_staff_name}`
+                        : '-- Select Staff Who Paid Cash --'}
+                    </option>
+                    {staffRoster
+                      .filter((s) => (s.status || 'active') === 'active' || s.id === formData.paid_by_staff_id)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.full_name}
+                          {s.department ? ` (${s.department})` : ''}
+                        </option>
+                      ))}
+                  </select>
+                </FloatingField>
+              </SapRow>
+
+              <div className="py-1 border-t border-gray-100">
+                <ExpenseForSelector
+                  expenseForType={formData.expense_for_type}
+                  expenseForStaffId={formData.expense_for_staff_id}
+                  expenseForDepartment={formData.expense_for_department}
+                  staffList={staffRoster}
+                  onChange={(next) =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      expense_for_type: next.expense_for_type,
+                      expense_for_staff_id: next.expense_for_staff_id,
+                      expense_for_department: next.expense_for_department,
+                    }))
+                  }
+                />
+              </div>
+
               {selectedCategory?.requiresContainer && (
                 <p className="text-[10px] text-orange-800 bg-orange-50 border border-orange-200 rounded px-2 py-1">
                   <Package className="w-3 h-3 inline mr-1" />
@@ -1789,18 +2012,20 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                 </p>
               )}
 
-              <SapRow>
-                <FloatingField label="Container" span={12} required={!!selectedCategory?.requiresContainer} filled={!!formData.import_container_id}>
-                  <select name="import_container_id" aria-label="Import Container Id" value={formData.import_container_id}
-                    onChange={(e) => setFormData({ ...formData, import_container_id: e.target.value })}
-                    className={FLOAT_INPUT} required={selectedCategory?.requiresContainer}>
-                    <option value="">None</option>
-                    {containers.map((c) => (
-                      <option key={c.id} value={c.id}>{c.container_ref}</option>
-                    ))}
-                  </select>
-                </FloatingField>
-              </SapRow>
+              {(selectedCategory?.requiresContainer || !!formData.import_container_id) && (
+                <SapRow>
+                  <FloatingField label="Container" span={12} required={!!selectedCategory?.requiresContainer} filled={!!formData.import_container_id}>
+                    <select name="import_container_id" aria-label="Import Container Id" value={formData.import_container_id}
+                      onChange={(e) => setFormData({ ...formData, import_container_id: e.target.value })}
+                      className={FLOAT_INPUT} required={selectedCategory?.requiresContainer}>
+                      <option value="">None</option>
+                      {containers.map((c) => (
+                        <option key={c.id} value={c.id}>{c.container_ref}</option>
+                      ))}
+                    </select>
+                  </FloatingField>
+                </SapRow>
+              )}
 
               {shouldShowPettyCashDoAllocation({
                 transactionType: formData.transaction_type,
@@ -1823,19 +2048,6 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                   }}
                 />
               )}
-
-              <SapRow>
-                <FloatingField label="Paid To" span={6} filled={!!formData.paid_to}>
-                  <input name="paid_to" aria-label="Vendor/Supplier name" type="text" value={formData.paid_to}
-                    onChange={(e) => setFormData({ ...formData, paid_to: e.target.value })}
-                    className={FLOAT_INPUT} placeholder="Vendor/Supplier name" />
-                </FloatingField>
-                <FloatingField label="Paid By" span={6} filled={!!formData.paid_by_staff_name}>
-                  <input name="paid_by_staff_name" aria-label="Staff member name" type="text" value={formData.paid_by_staff_name}
-                    onChange={(e) => setFormData({ ...formData, paid_by_staff_name: e.target.value })}
-                    className={FLOAT_INPUT} placeholder="Staff member name" />
-                </FloatingField>
-              </SapRow>
             </>
           )}
 
