@@ -315,6 +315,7 @@ interface FinanceExpense {
   expense_for_department?: string | null;
   // Utility-only optional bank charges
   bank_charges_amount?: number | null;
+  settlement_amount?: number | null;
   batches?: { batch_number: string } | null;
   import_containers?: { container_ref: string } | null;
   delivery_challans?: { challan_number: string } | null;
@@ -679,6 +680,7 @@ interface BankAccount {
   account_number: string;
   alias: string | null;
   currency: string;
+  is_active?: boolean | null;
 }
 
 interface TaxCode {
@@ -949,8 +951,6 @@ export function ExpenseManager({
   const startDate = dateRange.startDate;
   const endDate = dateRange.endDate;
 
-  const [showTaxChargesSection, setShowTaxChargesSection] = useState(false);
-  const [showPaymentSection, setShowPaymentSection] = useState(false);
   const [formData, setFormData] = useState({
     expense_category: 'other',
     amount: 0,
@@ -1171,21 +1171,39 @@ export function ExpenseManager({
         // Only explicitly selected advances can be settled.
         if (calculation && !preservingHistoricalValues) {
           const pph21Code = taxCodes.find((code) => code.code.toUpperCase() === 'PPH21');
-          setFormData((previous) => ({
-            ...previous,
-            pph_amount:
-              calculation.pph21_method === 'percentage'
-                ? calculation.pph21_amount
-                : previous.pph_amount,
-            pph_code_id:
-              calculation.pph21_applicable && pph21Code ? pph21Code.id : previous.pph_code_id,
-            bpjs_employee_deduction: calculation.bpjs_amount,
-            payment_method: editingExpense
+          const activeIdrBanks = bankAccounts.filter(
+            (b) => b.is_active === true && normalizeCurrency(b.currency) === 'IDR'
+          );
+          setFormData((previous) => {
+            const nextMethod = editingExpense
               ? previous.payment_method
               : calculation.default_payment_method === 'bank_transfer'
                 ? calculation.default_payment_method
-                : previous.payment_method,
-          }));
+                : previous.payment_method;
+            const shouldDefaultBank =
+              !editingExpense &&
+              nextMethod === 'bank_transfer' &&
+              !previous.bank_account_id &&
+              activeIdrBanks.length === 1;
+            return {
+              ...previous,
+              pph_amount:
+                calculation.pph21_method === 'percentage'
+                  ? calculation.pph21_amount
+                  : previous.pph_amount,
+              pph_code_id:
+                calculation.pph21_applicable && pph21Code ? pph21Code.id : previous.pph_code_id,
+              bpjs_employee_deduction: calculation.bpjs_amount,
+              payment_method: nextMethod,
+              ...(shouldDefaultBank
+                ? {
+                    bank_account_id: activeIdrBanks[0].id,
+                    transaction_currency: 'IDR' as const,
+                    exchange_rate: 1,
+                  }
+                : {}),
+            };
+          });
         } else if (calculation && preservingHistoricalValues) {
           setFormData((previous) => ({
             ...previous,
@@ -1786,7 +1804,7 @@ export function ExpenseManager({
           .limit(500),
         supabase
           .from('bank_accounts')
-          .select('id, bank_name, account_number, alias, currency')
+          .select('id, bank_name, account_number, alias, currency, is_active')
           .order('bank_name'),
         supabase
           .from('sales_orders')
@@ -2604,13 +2622,14 @@ export function ExpenseManager({
           let allocAmt: number | undefined;
           if (selectedBankTransactionId) {
             const docPayable = calculateCanonicalCashPayable({ ...editingExpense, ...expenseData });
+            const docOutstanding = Math.max(0, docPayable - editingAlreadyAllocated);
             allocAmt =
               selectedBankAllocationAmount && selectedBankAllocationAmount > 0.01
-                ? docPayable > 0.01
-                  ? Math.min(selectedBankAllocationAmount, docPayable)
+                ? docOutstanding > 0.01
+                  ? Math.min(selectedBankAllocationAmount, docOutstanding)
                   : selectedBankAllocationAmount
-                : docPayable > 0.01
-                  ? docPayable
+                : docOutstanding > 0.01
+                  ? docOutstanding
                   : undefined;
           }
           await editApprovedFinanceExpense(
@@ -3169,27 +3188,6 @@ export function ExpenseManager({
       expense_for_department: expense.expense_for_department || '',
     });
 
-    setShowTaxChargesSection(
-      Boolean(
-        Number(expense.ppn_amount || 0) > 0 ||
-          Number(expense.pph_amount || 0) > 0 ||
-          Number(expense.bank_charges_amount || 0) > 0 ||
-          Number(expense.stamp_duty_amount || 0) > 0 ||
-          expense.expense_category === 'pib_import' ||
-          expense.expense_category === 'import_broker' ||
-          expense.pph_code_id
-      )
-    );
-    setShowPaymentSection(
-      Boolean(
-        openBankLink ||
-          (effectivePaymentMethod && effectivePaymentMethod !== 'outstanding') ||
-          effectiveBankAccountId ||
-          confirmedBankLinks.length > 0 ||
-          (expense.bank_statement_lines || []).length > 0
-      )
-    );
-
     setProviderType(expense.payee_id ? 'individual' : 'corporate');
     setWorkingDays(1);
 
@@ -3618,8 +3616,6 @@ export function ExpenseManager({
       expense_for_staff_id: '',
       expense_for_department: '',
     });
-    setShowTaxChargesSection(false);
-    setShowPaymentSection(false);
     setProviderType('corporate');
     setWorkingDays(1);
   };
@@ -4422,9 +4418,19 @@ export function ExpenseManager({
   const editingBankLines = partitionExpenseBankLinks(
     editingExpense?.bank_statement_lines || []
   ).confirmed;
-  const editingSuggestedBankLines = partitionExpenseBankLinks(
-    editingExpense?.suggested_bank_matches || editingExpense?.bank_statement_lines || []
-  ).suggested;
+  const editingAlreadyAllocated = Math.max(
+    editingBankLines.reduce(
+      (sum, line) =>
+        sum +
+        Number(
+          line.payment_kind === 'pph23'
+            ? 0
+            : (line.allocation_amount ?? line.debit_amount ?? line.credit_amount ?? 0)
+        ),
+      0
+    ),
+    Number(editingExpense?.paid_amount || 0)
+  );
 
   return (
     <div className={embeddedModalOnly ? undefined : 'flex flex-col gap-2'}>
@@ -6170,12 +6176,14 @@ export function ExpenseManager({
                                   {formatCurrency(netPayable, expenseFormCurrency)}
                                 </div>
                               </div>
-                              <div>
-                                <span className="text-amber-700 font-bold">Total Cash Outflow</span>
-                                <div className="font-mono font-bold text-purple-900">
-                                  {formatCurrency(totalCashOutflow, expenseFormCurrency)}
+                              {Math.abs(totalCashOutflow - netPayable) > 0.01 && (
+                                <div>
+                                  <span className="text-amber-700 font-bold">Total Cash Outflow</span>
+                                  <div className="font-mono font-bold text-purple-900">
+                                    {formatCurrency(totalCashOutflow, expenseFormCurrency)}
+                                  </div>
                                 </div>
-                              </div>
+                              )}
                               <div>
                                 <span className="text-amber-700 font-bold">Paid</span>
                                 <div className="font-mono font-bold text-gray-900">
@@ -6591,8 +6599,9 @@ export function ExpenseManager({
                   )}
 
                   {/* ── Expense For (Universal Attribution) ── */}
-                  <div className="py-1.5 border-t border-gray-100">
+                  <div className="py-1 border-t border-gray-100">
                     <ExpenseForSelector
+                      compact
                       expenseForType={formData.expense_for_type}
                       expenseForStaffId={formData.expense_for_staff_id}
                       expenseForDepartment={formData.expense_for_department}
@@ -6657,63 +6666,24 @@ export function ExpenseManager({
                 !!formData.pph_code_id ||
                 isPib ||
                 !!taxCfg?.brokerItems;
-              const isTaxOpen = showTaxChargesSection || hasAnyTaxValue;
               if (
                 !category ||
                 (!supportsPpn && !supportsPph && !supportsStamp && !isPib && !taxCfg?.brokerItems)
               )
                 return null;
               return (
-                <div className="py-1.5 border-b border-gray-200">
+                <div className="py-1 border-b border-gray-200">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      data-testid="toggle-tax-charges-section"
-                      onClick={() => setShowTaxChargesSection((v) => !v)}
-                      className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-700 hover:text-blue-700"
-                    >
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 transition-transform ${isTaxOpen ? 'rotate-180' : ''}`}
-                      />
-                      <span>Tax &amp; Charges (Optional)</span>
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-700">
+                      <span>Tax &amp; Charges Summary</span>
                       {hasAnyTaxValue && (
                         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">
                           Active
                         </span>
                       )}
-                    </button>
-                    {!isTaxOpen && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                        {supportsPpn && (
-                          <button
-                            type="button"
-                            onClick={() => setShowTaxChargesSection(true)}
-                            className="px-2 py-0.5 rounded border border-gray-200 text-gray-600 hover:bg-gray-50"
-                          >
-                            + Add PPN
-                          </button>
-                        )}
-                        {supportsPph && (
-                          <button
-                            type="button"
-                            onClick={() => setShowTaxChargesSection(true)}
-                            className="px-2 py-0.5 rounded border border-gray-200 text-gray-600 hover:bg-gray-50"
-                          >
-                            + Add PPh
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setShowTaxChargesSection(true)}
-                          className="px-2 py-0.5 rounded border border-gray-200 text-gray-600 hover:bg-gray-50"
-                        >
-                          + Add Bank Charges / Stamp
-                        </button>
-                      </div>
-                    )}
+                    </div>
                   </div>
-                  {isTaxOpen && (
-                    <div className="mt-1.5">
+                  <div className="mt-1">
 
                   {/* PIB Breakdown */}
                   {isPib &&
@@ -7401,14 +7371,16 @@ export function ExpenseManager({
                               </span>
                             </div>
                           )}
-                          <div className="flex flex-col justify-center px-2.5 py-1 bg-purple-50 border-l border-purple-200 min-w-[115px]">
-                            <span className="text-[9px] font-bold text-purple-700 uppercase tracking-wide">
-                              TOTAL CASH OUTFLOW
-                            </span>
-                            <span className="text-xs font-bold font-mono text-purple-900 mt-0.5">
-                              {fmt(totalCashOutflow)}
-                            </span>
-                          </div>
+                          {Math.abs(totalCashOutflow - payable) > 0.01 && (
+                            <div className="flex flex-col justify-center px-2.5 py-1 bg-purple-50 border-l border-purple-200 min-w-[115px]">
+                              <span className="text-[9px] font-bold text-purple-700 uppercase tracking-wide">
+                                TOTAL CASH OUTFLOW
+                              </span>
+                              <span className="text-xs font-bold font-mono text-purple-900 mt-0.5">
+                                {fmt(totalCashOutflow)}
+                              </span>
+                            </div>
+                          )}
                           {bc > 0 && (
                             <div className="flex flex-col justify-center px-2.5 py-1 bg-blue-50 border-l-2 border-blue-400 min-w-[110px]">
                               <span className="text-[9px] font-bold text-blue-700 uppercase tracking-wide">
@@ -7441,34 +7413,18 @@ export function ExpenseManager({
                       );
                     })()}
                     </div>
-                  )}
                 </div>
               );
             })()}
 
             {/* ── Bottom two-column: Payment & Settlement (L) + Attachments (R) ── */}
-            <div className="grid grid-cols-1 md:grid-cols-2 items-start gap-3 pt-1.5">
-              {/* LEFT: Payment & Settlement (progressive disclosure) */}
-              <div className="space-y-2 border border-gray-200 rounded-md p-2.5 bg-gray-50/40">
+            <div className="grid grid-cols-1 md:grid-cols-2 items-start gap-2.5 pt-1">
+              {/* LEFT: Payment & Settlement (always visible) */}
+              <div className="space-y-1.5 border border-gray-200 rounded-md p-2 bg-gray-50/40">
                 <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    data-testid="toggle-payment-section"
-                    onClick={() => setShowPaymentSection((v) => !v)}
-                    className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-700 hover:text-blue-700"
-                  >
-                    <ChevronDown
-                      className={`w-3.5 h-3.5 transition-transform ${
-                        showPaymentSection ||
-                        (formData.payment_method !== null &&
-                          formData.payment_method !== 'outstanding') ||
-                        !!formData.bank_account_id
-                          ? 'rotate-180'
-                          : ''
-                      }`}
-                    />
-                    <span>Payment &amp; Settlement</span>
-                  </button>
+                  <div className="text-[11px] font-semibold text-gray-700">
+                    Payment &amp; Settlement
+                  </div>
                   <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
                     {formData.payment_method === 'bank_transfer'
                       ? 'Bank Transfer'
@@ -7477,11 +7433,7 @@ export function ExpenseManager({
                         : 'Outstanding / Pay Later'}
                   </span>
                 </div>
-                {(showPaymentSection ||
-                  (formData.payment_method !== null &&
-                    formData.payment_method !== 'outstanding') ||
-                  !!formData.bank_account_id) && (
-                  <div className="space-y-2 pt-1">
+                <div className="space-y-1.5 pt-0.5">
 
                 <FloatingField
                   label="Method"
@@ -7501,11 +7453,38 @@ export function ExpenseManager({
                         payment_method: '',
                         bank_account_id: '',
                       }));
-                      setFormData((prev) => ({
-                        ...prev,
-                        payment_method: val,
-                        bank_account_id: val ? prev.bank_account_id : '',
-                      }));
+                      setFormData((prev) => {
+                        if (!val) {
+                          return {
+                            ...prev,
+                            payment_method: null,
+                            bank_account_id: '',
+                          };
+                        }
+                        if (val === 'bank_transfer' && !editingExpense) {
+                          const hasValidSelectedBank =
+                            Boolean(prev.bank_account_id) &&
+                            bankAccounts.some((b) => b.id === prev.bank_account_id);
+                          if (!hasValidSelectedBank) {
+                            const activeIdrBanks = bankAccounts.filter(
+                              (b) => b.is_active === true && normalizeCurrency(b.currency) === 'IDR'
+                            );
+                            if (activeIdrBanks.length === 1) {
+                              return {
+                                ...prev,
+                                payment_method: val,
+                                bank_account_id: activeIdrBanks[0].id,
+                                transaction_currency: 'IDR',
+                                exchange_rate: 1,
+                              };
+                            }
+                          }
+                        }
+                        return {
+                          ...prev,
+                          payment_method: val,
+                        };
+                      });
                       if (!e.target.value || e.target.value === 'outstanding') {
                         setSelectedBankTransactionId('');
                         setSelectedBankAllocationAmount(undefined);
@@ -7514,40 +7493,34 @@ export function ExpenseManager({
                     className={SAP_INPUT}
                     required
                   >
-                    <option value="outstanding">⏳ Outstanding / Pay Later (A/P 2110)</option>
-                    <option value="bank_transfer">🏦 Bank Transfer</option>
-                    <option value="check">📝 Cheque</option>
-                    <option value="giro">📋 Giro</option>
-                    <option value="other">📌 Other</option>
+                    <option value="outstanding">Outstanding / Pay Later</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                    <option value="check">Cheque</option>
+                    <option value="giro">Giro</option>
+                    <option value="other">Other</option>
                   </select>
                 </FloatingField>
                 {(formData.payment_method === null ||
                   formData.payment_method === 'outstanding') && (
-                  <p className="text-[9px] text-amber-700 -mt-1 font-medium">
-                    ⏳ Unpaid expense: Dr Expense, Cr Accounts Payable (2110). Zero bank credit
-                    until actual payment is recorded.
+                  <p className="text-[10px] text-amber-700 leading-snug">
+                    Unpaid. Record settlement later through Payment Voucher or Petty Cash.
                   </p>
                 )}
                 {formData.payment_method === 'bank_transfer' && (
-                  <p className="text-[9px] text-blue-700 -mt-1 font-medium">
-                    🏦 Bank Transfer: Expense payable is recognized to A/P 2110. Bank is credited
-                    when reconciled with bank line or payment voucher.
+                  <p className="text-[10px] text-blue-700 leading-snug">
+                    Bank payment is recorded when reconciled or settled through Payment Voucher.
                   </p>
                 )}
                 {(formData.payment_method === 'check' || formData.payment_method === 'giro') && (
-                  <p className="text-[9px] text-purple-700 -mt-1 font-medium">
-                    📝 Cheque/Giro: Recognized to A/P 2110. Settled when payment voucher is posted.
+                  <p className="text-[10px] text-purple-700 leading-snug">
+                    Settle through Payment Voucher.
                   </p>
                 )}
                 {formData.payment_method === 'other' && (
-                  <p className="text-[9px] text-gray-600 -mt-1 font-medium">
-                    📌 Other: Recognized to Accounts Payable (A/P 2110).
+                  <p className="text-[10px] text-gray-600 leading-snug">
+                    Record settlement when paid.
                   </p>
                 )}
-                <p className="text-[9px] text-gray-400 -mt-1">
-                  💡 For cash payments: record as Outstanding (A/P 2110), then record disbursement
-                  in Petty Cash Manager or Payment Voucher.
-                </p>
 
                 {formData.payment_method !== null && (
                   <FloatingField
@@ -7613,54 +7586,21 @@ export function ExpenseManager({
                   </FloatingField>
                 )}
 
-                {((formData.payment_method !== null && formData.bank_account_id) ||
-                  editingSuggestedBankLines.length > 0) && (
+                {formData.payment_method !== null && formData.bank_account_id && (
                   <BankTransactionLinkField
-                    bankAccountId={
-                      formData.bank_account_id ||
-                      editingSuggestedBankLines[0]?.bank_account_id ||
-                      ''
-                    }
+                    bankAccountId={formData.bank_account_id}
                     selectedTransactionId={selectedBankTransactionId}
                     linkedTransaction={editingBankLines[0] || null}
                     linkedTransactions={editingBankLines}
-                    suggestedTransactions={editingSuggestedBankLines}
-                    confirmDisabled={editingExpense?.approval_status !== 'approved'}
-                    confirmDisabledMessage="Approve this expense first before confirming the suggested bank match."
-                    onConfirmSuggestion={async (line) => {
-                      if (!editingExpense) return;
-                      const lineAmt = Number(line.debit_amount || line.credit_amount || 0);
-                      const cashPayable = calculateCanonicalCashPayable({
-                        ...formData,
-                        broker_items: brokerItems,
-                      });
-                      const allocAmt =
-                        cashPayable > 0.01 ? Math.min(lineAmt, cashPayable) : lineAmt;
-                      await linkBankStatementLine(
-                        line.id,
-                        'expense',
-                        editingExpense.id,
-                        'supplier',
-                        allocAmt > 0.01 ? allocAmt : undefined
-                      );
-                      await syncExpenseBankLinks([editingExpense.id]);
-                      notifyFinanceReconciliationRefresh();
-                      emitErpSync('expenses', 'updated', { entityId: editingExpense.id });
-                    }}
-                    onRejectSuggestion={async (line) => {
-                      if (!editingExpense) return;
-                      if (!confirm('Reject this suggested bank match?')) return;
-                      const lineId = (line as any).raw_line_id || line.id;
-                      await unlinkBankTransaction(lineId);
-                      await syncExpenseBankLinks([editingExpense.id]);
-                      notifyFinanceReconciliationRefresh();
-                    }}
                     currentExpenseId={editingExpense?.id}
                     documentDate={formData.expense_date}
-                    documentOutstanding={calculateCanonicalCashPayable({
-                      ...formData,
-                      broker_items: brokerItems,
-                    })}
+                    documentOutstanding={Math.max(
+                      0,
+                      calculateCanonicalCashPayable({
+                        ...formData,
+                        broker_items: brokerItems,
+                      }) - editingAlreadyAllocated
+                    )}
                     documentTotal={calculateCanonicalCashPayable({
                       ...formData,
                       broker_items: brokerItems,
@@ -7678,25 +7618,12 @@ export function ExpenseManager({
                           (line) => ((line as any).raw_line_id || line.id) === transaction.id
                         )
                       ) {
-                        const existingTotal = existingLines.reduce(
-                          (sum, line) =>
-                            sum +
-                            Number(
-                              line.payment_kind === 'pph23'
-                                ? 0
-                                : (line.allocation_amount ??
-                                    line.debit_amount ??
-                                    line.credit_amount ??
-                                    0)
-                            ),
-                          0
-                        );
                         const outstanding = Math.max(
                           0,
                           calculateCanonicalCashPayable({
                             ...formData,
                             broker_items: brokerItems,
-                          }) - existingTotal
+                          }) - editingAlreadyAllocated
                         );
                         const amount =
                           confirmedAmount !== undefined && confirmedAmount > 0.01
@@ -7817,7 +7744,7 @@ export function ExpenseManager({
                 )}
 
                 {formData.payment_method === null && formData.due_date && (
-                  <div className="p-2 bg-amber-50 border border-amber-200 rounded text-xs">
+                  <div className="p-1.5 bg-amber-50 border border-amber-200 rounded text-xs">
                     <span className="font-semibold text-amber-800">Due: </span>
                     <span className="text-amber-900">{formatDate(formData.due_date)}</span>
                     <span className="ml-1.5 text-[9px] text-amber-600">
@@ -7825,8 +7752,7 @@ export function ExpenseManager({
                     </span>
                   </div>
                 )}
-                  </div>
-                )}
+                </div>
               </div>
 
               {/* RIGHT: Attachments */}

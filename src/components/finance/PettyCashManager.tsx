@@ -1513,12 +1513,12 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
 
       {/* Desktop Table View (>= 768px) */}
       <div className="hidden md:block bg-white rounded border border-gray-200 overflow-x-auto">
-        <table className="min-w-full">
+        <table className="w-full table-auto">
           <thead className="bg-gray-50 border-b border-gray-200">
             <tr>
               <th
                 onClick={() => handleSort('transaction_date')}
-                className="px-2 py-1.5 text-left text-xs font-semibold text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                className="w-px px-1.5 py-1.5 text-left text-xs font-semibold text-gray-600 cursor-pointer hover:bg-gray-100 select-none whitespace-nowrap"
               >
                 <div className="flex items-center gap-1">
                   Date
@@ -1529,7 +1529,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
               </th>
               <th
                 onClick={() => handleSort('transaction_number')}
-                className="px-2 py-1.5 text-left text-xs font-semibold text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                className="w-px px-1 py-1.5 text-left text-xs font-semibold text-gray-600 cursor-pointer hover:bg-gray-100 select-none whitespace-nowrap"
               >
                 <div className="flex items-center gap-1">
                   Number
@@ -1538,13 +1538,13 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                   )}
                 </div>
               </th>
-              <th className="px-2 py-1.5 text-left text-xs font-semibold text-gray-600">Type</th>
-              <th className="px-2 py-1.5 text-left text-xs font-semibold text-gray-600">Category</th>
-              <th className="px-2 py-1.5 text-left text-xs font-semibold text-gray-600">Description</th>
-              <th className="px-2 py-1.5 text-left text-xs font-semibold text-gray-600">Linked To</th>
+              <th className="w-px px-1 py-1.5 text-left text-xs font-semibold text-gray-600 whitespace-nowrap">Type</th>
+              <th className="px-1.5 py-1.5 text-left text-xs font-semibold text-gray-600">Category</th>
+              <th className="w-full px-2 py-1.5 text-left text-xs font-semibold text-gray-600">Description</th>
+              <th className="w-px px-1.5 py-1.5 text-left text-xs font-semibold text-gray-600 whitespace-nowrap">Linked To</th>
               <th
                 onClick={() => handleSort('amount')}
-                className="px-2 py-1.5 text-right text-xs font-semibold text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                className="w-px px-1.5 py-1.5 text-right text-xs font-semibold text-gray-600 cursor-pointer hover:bg-gray-100 select-none whitespace-nowrap"
               >
                 <div className="flex items-center justify-end gap-1">
                   Amount
@@ -1553,8 +1553,8 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                   )}
                 </div>
               </th>
-              <th className="px-2 py-1.5 text-center text-xs font-semibold text-gray-600">Approval</th>
-              {canManage && <th className="px-2 py-1.5 text-center text-xs font-semibold text-gray-600">Actions</th>}
+              <th className="w-px px-1 py-1.5 text-center text-xs font-semibold text-gray-600 whitespace-nowrap">Approval</th>
+              {canManage && <th className="w-px px-1 py-1.5 text-center text-xs font-semibold text-gray-600 whitespace-nowrap">Actions</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -1584,23 +1584,23 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                         : ''
                     }`}
                   >
-                    <td className="px-2 py-1.5 whitespace-nowrap text-sm text-gray-900">
+                    <td className="w-px px-1.5 py-1.5 whitespace-nowrap text-xs text-gray-900">
                       {formatDate(tx.transaction_date)}
                     </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap">
-                      <div className="flex items-center gap-2">
-                        <span className={`text-sm font-medium ${tx.fund_transfer_id ? 'text-indigo-600 underline decoration-dotted underline-offset-2' : 'text-blue-600'}`}>
+                    <td className="w-px px-1 py-1.5 whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                        <span className={`text-[10px] leading-tight font-medium ${tx.fund_transfer_id ? 'text-indigo-600 underline decoration-dotted underline-offset-2' : 'text-blue-600'}`}>
                           {tx.transaction_number}
                         </span>
                         {tx.voucher_number && (
-                          <span className="text-xs text-gray-500 bg-gray-100 px-2 py-1 rounded">
+                          <span className="text-[9px] leading-tight text-gray-500 bg-gray-100 px-1 py-0.5 rounded">
                             {tx.voucher_number}
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap">
-                      <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium ${
+                    <td className="w-px px-1 py-1.5 whitespace-nowrap">
+                      <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] leading-tight font-medium ${
                         tx.transaction_type === 'withdraw'
                           ? 'bg-blue-100 text-blue-800'
                           : tx.payment_voucher_id
@@ -1609,86 +1609,86 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                       }`}>
                         {tx.fund_transfer_id ? (
                           <>
-                            <ArrowDownCircle className={`h-3 w-3 ${tx.transaction_type === 'withdraw' ? '' : 'rotate-180'}`} />
+                            <ArrowDownCircle className={`h-2.5 w-2.5 ${tx.transaction_type === 'withdraw' ? '' : 'rotate-180'}`} />
                             Contra {tx.transaction_type === 'withdraw' ? 'Inflow' : 'Outflow'}
                           </>
                         ) : tx.payment_voucher_id ? (
                           <>
-                            <ArrowUpCircle className="h-3 w-3" />
+                            <ArrowUpCircle className="h-2.5 w-2.5" />
                             {tx.expense_category === null ? 'Staff Advance' : 'Voucher Outflow'}
                           </>
                         ) : tx.transaction_type === 'withdraw' ? (
                           <>
-                            <ArrowDownCircle className="h-3 w-3" />
+                            <ArrowDownCircle className="h-2.5 w-2.5" />
                             Cash In
                           </>
                         ) : (
                           <>
-                            <ArrowUpCircle className="h-3 w-3" />
+                            <ArrowUpCircle className="h-2.5 w-2.5" />
                             Expense
                           </>
                         )}
                       </span>
                     </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap">
+                    <td className="px-1.5 py-1.5 whitespace-normal break-words">
                       {categoryInfo ? (
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm text-gray-900">{categoryInfo.label}</span>
-                        </div>
+                        <span className="block max-w-[150px] text-xs leading-tight text-gray-900 line-clamp-2">
+                          {categoryInfo.label}
+                        </span>
                       ) : tx.payment_voucher_id ? (
-                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 line-clamp-2">
                           {tx.expense_category ? tx.expense_category : 'Balance Sheet (Advance)'}
                         </span>
                       ) : null}
                     </td>
-                    <td className="px-2 py-1.5 text-sm text-gray-600">
-                      <div className="max-w-xs truncate">
+                    <td className="w-full min-w-[160px] px-2 py-1.5 text-xs text-gray-700">
+                      <div className="line-clamp-2 whitespace-normal break-words leading-snug">
                         {tx.description}
-                        {tx.paid_to && <div className="text-xs text-gray-500">To: {tx.paid_to}</div>}
                       </div>
+                      {tx.paid_to && <div className="text-[10px] text-gray-500 leading-tight mt-0.5">To: {tx.paid_to}</div>}
                     </td>
-                    <td className="px-2 py-1.5 text-sm">
-                      <div className="space-y-1">
+                    <td className="w-px px-1.5 py-1.5 whitespace-nowrap text-[11px]">
+                      <div className="space-y-0.5">
                         {tx.import_containers && (
                           <div className="flex items-center gap-1 text-purple-600">
-                            <Package className="h-3 w-3" />
-                            <span className="text-xs">{tx.import_containers.container_ref}</span>
+                            <Package className="h-2.5 w-2.5 shrink-0" />
+                            <span className="text-[10px] leading-tight">{tx.import_containers.container_ref}</span>
                           </div>
                         )}
                         {tx.delivery_challans && (
                           <div className="flex items-center gap-1 text-green-600">
-                            <Truck className="h-3 w-3" />
-                            <span className="text-xs">{tx.delivery_challans.challan_number}</span>
+                            <Truck className="h-2.5 w-2.5 shrink-0" />
+                            <span className="text-[10px] leading-tight">{tx.delivery_challans.challan_number}</span>
                           </div>
                         )}
                         {tx.source && (
                           <div className={`flex items-center gap-1 ${tx.fund_transfer_id ? 'text-indigo-600' : tx.payment_voucher_id ? 'text-amber-700' : 'text-gray-600'}`}>
-                            {tx.fund_transfer_id ? <ArrowDownCircle className="h-3 w-3" /> : <Building2 className="h-3 w-3" />}
-                            <span className="text-xs">{tx.source}</span>
+                            {tx.fund_transfer_id ? <ArrowDownCircle className="h-2.5 w-2.5 shrink-0" /> : <Building2 className="h-2.5 w-2.5 shrink-0" />}
+                            <span className="text-[10px] leading-tight">{tx.source}</span>
                           </div>
                         )}
                         {tx.petty_cash_books?.name && (
                           <div className="flex items-center gap-1 text-teal-700 font-medium">
-                            <Building2 className="h-3 w-3" />
-                            <span className="text-xs">Book: {tx.petty_cash_books.name}</span>
+                            <Building2 className="h-2.5 w-2.5 shrink-0" />
+                            <span className="text-[10px] leading-tight">Book: {tx.petty_cash_books.name}</span>
                           </div>
                         )}
                         {tx.bank_statement_line_id && (
                           <div className="flex items-center gap-1 text-green-700">
-                            <CheckCircle className="h-3 w-3" />
-                            <span className="text-xs">Bank transaction linked</span>
+                            <CheckCircle className="h-2.5 w-2.5 shrink-0" />
+                            <span className="text-[10px] leading-tight">Bank transaction linked</span>
                           </div>
                         )}
                       </div>
                     </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap text-right">
-                      <span className={`text-sm font-medium ${
+                    <td className="w-px px-1.5 py-1.5 whitespace-nowrap text-right">
+                      <span className={`text-xs font-medium ${
                         tx.transaction_type === 'withdraw' ? 'text-blue-600' : 'text-red-600'
                       }`}>
                         {tx.transaction_type === 'withdraw' ? '+' : '-'} {formatCurrency(tx.amount, 'IDR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
                       </span>
                     </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap text-center">
+                    <td className="w-px px-1 py-1.5 whitespace-nowrap text-center">
                       {tx.fund_transfer_id ? (
                         <FinanceBadge status={tx.fund_transfer_status === 'posted' ? 'posted' : tx.fund_transfer_status === 'pending' ? 'pending' : tx.fund_transfer_status === 'reversed' ? 'reversed' : 'cancelled'}>
                           {tx.fund_transfer_status === 'posted' ? <CheckCircle className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
@@ -1702,8 +1702,8 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                         <FinanceBadge status="pending"><Clock className="h-3 w-3" />Pending</FinanceBadge>
                       )}
                     </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap text-right text-sm">
-                      <div className="flex items-center justify-end gap-2">
+                    <td className="w-px px-1 py-1.5 whitespace-nowrap text-right text-xs">
+                      <div className="flex items-center justify-end gap-1">
                         <FinanceActionButton
                           action="view"
                           label={tx.fund_transfer_id ? 'Open Contra Voucher' : 'View Details'}

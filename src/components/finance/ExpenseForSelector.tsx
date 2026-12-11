@@ -29,6 +29,7 @@ export function ExpenseForSelector({
   onChange,
   reusedStaffId,
   disabled = false,
+  compact = false,
 }: ExpenseForSelectorProps) {
   const [staffSearch, setStaffSearch] = useState('');
 
@@ -99,11 +100,42 @@ export function ExpenseForSelector({
   };
 
   return (
-    <div className="min-w-0 space-y-1.5" data-testid="expense-for-selector">
-      <div className="flex items-center justify-between gap-2">
-        <label className="block text-[11px] font-medium text-gray-600">
-          Expense For <span className="text-gray-400 font-normal">(Optional)</span>
-        </label>
+    <div className={`min-w-0 ${compact ? 'space-y-1' : 'space-y-1.5'}`} data-testid="expense-for-selector">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <label className="block text-[11px] font-medium text-gray-600 whitespace-nowrap">
+            Expense For <span className="text-gray-400 font-normal">(Optional)</span>
+          </label>
+          {compact && (
+            <div className="inline-flex items-center rounded border border-gray-300 bg-gray-50 p-0.5 gap-0.5">
+              {(
+                [
+                  { id: 'employee', label: 'Employee' },
+                  { id: 'department', label: 'Department' },
+                  { id: 'general', label: 'General / Shared' },
+                ] as const
+              ).map((opt) => {
+                const active = expenseForType === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    data-testid={`expense-for-type-${opt.id}`}
+                    onClick={() => handleTypeSelect(opt.id)}
+                    className={`h-6 px-2 text-[11px] font-medium rounded-sm transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'text-gray-700 hover:bg-white'
+                    } ${disabled ? 'opacity-60 cursor-not-allowed' : ''}`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
         {expenseForType && !disabled && (
           <button
             type="button"
@@ -117,33 +149,35 @@ export function ExpenseForSelector({
         )}
       </div>
 
-      <div className="grid grid-cols-3 gap-1.5">
-        {(
-          [
-            { id: 'employee', label: 'Employee' },
-            { id: 'department', label: 'Department' },
-            { id: 'general', label: 'General / Shared' },
-          ] as const
-        ).map((opt) => {
-          const active = expenseForType === opt.id;
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              disabled={disabled}
-              data-testid={`expense-for-type-${opt.id}`}
-              onClick={() => handleTypeSelect(opt.id)}
-              className={`h-8 px-2 text-xs font-medium rounded border transition-colors truncate ${
-                active
-                  ? 'bg-blue-600 text-white border-blue-600'
-                  : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-              } ${disabled ? 'opacity-60 cursor-not-allowed' : ''}`}
-            >
-              {opt.label}
-            </button>
-          );
-        })}
-      </div>
+      {!compact && (
+        <div className="grid grid-cols-3 gap-1.5">
+          {(
+            [
+              { id: 'employee', label: 'Employee' },
+              { id: 'department', label: 'Department' },
+              { id: 'general', label: 'General / Shared' },
+            ] as const
+          ).map((opt) => {
+            const active = expenseForType === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={disabled}
+                data-testid={`expense-for-type-${opt.id}`}
+                onClick={() => handleTypeSelect(opt.id)}
+                className={`h-8 px-2 text-xs font-medium rounded border transition-colors truncate ${
+                  active
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                } ${disabled ? 'opacity-60 cursor-not-allowed' : ''}`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {expenseForType === 'employee' && (
         <div className="space-y-1">
