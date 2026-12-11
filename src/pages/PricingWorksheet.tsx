@@ -4,6 +4,14 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import { invalidateCrmInquiriesCache } from '../components/crm/inquiries/useCrmInquiries';
 import { canSeeInternalPricing } from '../utils/permissions';
+import {
+  type PricingRowStatus,
+  isTerminalPricingStatus,
+  isCompletedOrTerminalPricingStatus,
+  resolveTerminalCrmOutcome,
+  resolvePricingRowStatus,
+} from '../utils/pricingWorksheetStatus';
+export type { PricingRowStatus };
 import { loadMakeSuggestions } from '../services/makeSuggestions';
 import { runSapjGmailAgent, fetchHistoricalReconciliation, resyncHistoricalDocuments, type AgentScanSummary } from '../services/kunalIndiaPrice';
 import { showToast } from '../components/ToastNotification';
@@ -92,14 +100,6 @@ export const MANUAL_DOC_TYPES = [
   'Price List',
   'Other',
 ] as const;
-
-export type PricingRowStatus =
-  | 'Needs Review'
-  | 'Price Received'
-  | 'Ready to Quote'
-  | 'Waiting Supplier'
-  | 'Completed'
-  | 'Archived';
 
 import { isProductMatch } from '../services/sourceReplyParser';
 export { isProductMatch };
@@ -266,6 +266,11 @@ interface CrmInquiryItem {
   document_status: string;
   kunal_price_status: string;
   quote_status: string;
+  pipeline_status: string | null;
+  status: string | null;
+  price_quoted: boolean | null;
+  quote_sent_at: string | null;
+  price_ready: boolean | null;
   purchase_price: number | null;
   offered_price: number | null;
   purchase_price_currency: string | null;
@@ -780,7 +785,11 @@ export function PricingWorksheet() {
         .eq('id', targetRow.aiReviewId);
     }
 
-    const nextStatus: PricingRowStatus = (targetRow.quotePrice && targetRow.quotePrice > 0) ? 'Completed' : 'Needs Review';
+    const nextStatus: PricingRowStatus = isTerminalPricingStatus(targetRow.status)
+      ? targetRow.status
+      : (targetRow.quotePrice && targetRow.quotePrice > 0)
+        ? 'Completed'
+        : 'Needs Review';
     updateRow(rowId, {
       status: nextStatus,
       actionReason: null,
@@ -851,6 +860,15 @@ export function PricingWorksheet() {
       calcBreakdown = calc.calcBreakdown;
     }
 
+    const matchedTerminal = matchedInquiry ? resolveTerminalCrmOutcome(matchedInquiry) : null;
+    const nextCorrectionStatus: PricingRowStatus =
+      matchedTerminal ??
+      (isTerminalPricingStatus(targetRow.status) && (!correction.inquiryId || correction.inquiryId === targetRow.inquiryId)
+        ? targetRow.status
+        : isQuoteReady
+          ? 'Completed'
+          : 'Needs Review');
+
     const patch: Partial<UnifiedPricingRow> = {
       ...correction,
       quotePrice: effectiveQuotePrice,
@@ -865,8 +883,8 @@ export function PricingWorksheet() {
       customerName: matchedInquiry?.company_name || targetRow.customerName,
       productName: correction.productName || targetRow.productName,
       needsManualLink: false,
-      actionReason: isQuoteReady ? null : 'Pending quoted price',
-      status: isQuoteReady ? 'Completed' : 'Needs Review',
+      actionReason: matchedTerminal ? null : (isQuoteReady ? null : 'Pending quoted price'),
+      status: nextCorrectionStatus,
     };
 
     updateRow(rowId, patch);
@@ -983,7 +1001,8 @@ export function PricingWorksheet() {
         .select(`
           id, inquiry_number, aceerp_no, company_name, product_name, specification,
           quantity, supplier_name, requested_make, source_status, document_status, kunal_price_status,
-          quote_status, purchase_price, offered_price, purchase_price_currency,
+          quote_status, pipeline_status, status, price_quoted, quote_sent_at, price_ready,
+          purchase_price, offered_price, purchase_price_currency,
           offered_price_currency, remarks, kunal_pricing_requested_at, inquiry_date, created_at,
           canonical_inquiry_id, duplicate_match_status, duplicate_match_reason
         `)
@@ -1238,42 +1257,18 @@ export function PricingWorksheet() {
           calcResult.quotePrice = actualQuotedPrice;
         }
 
-        // REQUIREMENT #4: Fix Completed Status.
-        // COMPLETED must mean there is an actual completed quotation state (actual quote exists and is saved/sent).
-        // If supplier price exists but customer quote missing -> Ready to Quote
-        // If supplier price missing -> Waiting Supplier
-        // If quote_status = 'sent' or entered but quote price is missing -> Needs Review (data inconsistency)
-        const hasCommittedQuote = isParentQuoteCommitted;
-        const hasDraftQuoteOnly = !hasCommittedQuote && actualQuotedPrice !== null && actualQuotedPrice > 0;
-        const isQuoteSent = inq.quote_status === 'sent';
-        const isQuoteEntered = inq.kunal_price_status === 'entered';
-        const hasSupplierPrice = sourcePrice !== null && sourcePrice > 0;
-
-        let status: PricingRowStatus = 'Waiting Supplier';
-        let actionReason: string | null = null;
-
-        if ((inq as any).canonical_inquiry_id) {
-          status = 'Archived';
-          actionReason = (inq as any).duplicate_match_reason || 'Linked duplicate (managed on canonical inquiry)';
-        } else if (hasCommittedQuote) {
-          status = 'Completed';
-        } else {
-          if (hasDraftQuoteOnly) {
-            status = 'Needs Review';
-            actionReason = 'Draft quote not committed to CRM Price Ready — click Save';
-          } else if (isQuoteSent) {
-            status = 'Needs Review';
-            actionReason = 'Quote marked sent but price missing';
-          } else if (isQuoteEntered) {
-            status = 'Needs Review';
-            actionReason = 'Status entered but quote price missing';
-          } else if (hasSupplierPrice) {
-            status = 'Ready to Quote';
-            actionReason = 'Ready to quote';
-          } else {
-            status = 'Waiting Supplier';
-          }
-        }
+        // Resolve row status using terminal CRM outcome (Won/Lost) BEFORE draft/readiness/supplier checks.
+        const { status, actionReason } = resolvePricingRowStatus({
+          canonical_inquiry_id: (inq as any).canonical_inquiry_id,
+          duplicate_match_reason: (inq as any).duplicate_match_reason,
+          pipeline_status: inq.pipeline_status,
+          status: inq.status,
+          quote_status: inq.quote_status,
+          kunal_price_status: inq.kunal_price_status,
+          isParentQuoteCommitted: isParentQuoteCommitted,
+          actualQuotedPrice,
+          sourcePrice,
+        });
 
         const docs = docsMap[inq.id] || [];
 
@@ -1599,7 +1594,7 @@ export function PricingWorksheet() {
             }
 
             const isPendingReview = rev.action_status === 'pending_review' || rev.action_status === 'needs_manual_link';
-            if (isPendingReview && targetRow.status !== 'Completed') {
+            if (isPendingReview && !isCompletedOrTerminalPricingStatus(targetRow.status)) {
               targetRow.status = 'Needs Review';
               if (raw.needsManualLink) {
                 targetRow.needsManualLink = true;
@@ -1730,7 +1725,7 @@ export function PricingWorksheet() {
       const completedInqIds = Array.from(
         new Set(
           unifiedRows
-            .filter(r => r.status === 'Completed' && r.inquiryId)
+            .filter(r => isCompletedOrTerminalPricingStatus(r.status) && r.inquiryId)
             .map(r => r.inquiryId as string)
         )
       );
@@ -2149,7 +2144,7 @@ export function PricingWorksheet() {
       total: rows.length,
     };
     for (const r of rows) {
-      if (r.status === 'Completed') {
+      if (isCompletedOrTerminalPricingStatus(r.status)) {
         c.completed++;
       } else if (r.status === 'Waiting Supplier') {
         c.waitingSupplier++;
@@ -2186,6 +2181,8 @@ export function PricingWorksheet() {
         if (r.status !== 'Needs Review' && r.status !== 'Price Received' && r.status !== 'Ready to Quote') {
           return false;
         }
+      } else if (statusFilter === 'Completed') {
+        if (!isCompletedOrTerminalPricingStatus(r.status)) return false;
       } else if (statusFilter !== 'all' && r.status !== statusFilter) {
         return false;
       }
@@ -2801,9 +2798,11 @@ export function PricingWorksheet() {
       if (row.id.startsWith('review-')) {
         setRows(prev => prev.filter(r => r.id !== row.id));
       } else {
-        // Linked inquiry row: remove from Need Action by reverting to Waiting Supplier or Completed
+        // Linked inquiry row: remove from Need Action by preserving terminal Won/Lost or reverting to Waiting Supplier / Completed
         let nextStatus: PricingRowStatus = 'Waiting Supplier';
-        if (row.quotePrice && row.quotePrice > 0) {
+        if (isTerminalPricingStatus(row.status)) {
+          nextStatus = row.status;
+        } else if (row.quotePrice && row.quotePrice > 0) {
           nextStatus = 'Completed';
         }
         updateRow(row.id, {
@@ -3213,7 +3212,9 @@ export function PricingWorksheet() {
       //   - if supplier price exists, it remains in 'Needs Review' (so it stays in 'NEED ACTION NOW' ready for quote)
       //   - if no supplier price exists, it remains in 'Waiting Supplier'.
       let nextStatus: PricingRowStatus;
-      if (isQuoteEntered) {
+      if (isTerminalPricingStatus(row.status)) {
+        nextStatus = row.status;
+      } else if (isQuoteEntered) {
         nextStatus = 'Completed';
       } else if (row.sourcePrice && row.sourcePrice > 0) {
         nextStatus = 'Needs Review';
@@ -3224,7 +3225,7 @@ export function PricingWorksheet() {
         quotePrice: committedQuotePrice,
         status: nextStatus,
         needsManualLink: false,
-        actionReason: isQuoteEntered ? null : 'Pending quoted price',
+        actionReason: isTerminalPricingStatus(nextStatus) ? null : (isQuoteEntered ? null : 'Pending quoted price'),
       });
       showToast({ type: 'success', title: 'Saved', message: `Pricing saved for ${row.inquiryNumber}.` });
     } catch (err: any) {
@@ -4102,6 +4103,10 @@ export function PricingWorksheet() {
                                     ? 'bg-blue-100 text-blue-800'
                                     : row.status === 'Ready to Quote'
                                     ? 'bg-indigo-100 text-indigo-800'
+                                    : row.status === 'Won'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : row.status === 'Lost'
+                                    ? 'bg-rose-100 text-rose-800'
                                     : row.status === 'Completed'
                                     ? 'bg-green-100 text-green-800'
                                     : 'bg-gray-100 text-gray-600'
