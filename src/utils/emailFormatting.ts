@@ -220,6 +220,7 @@ export interface CustomerQuoteOptionInput {
   is_selected?: boolean | null;
   is_accepted?: boolean | null;
   specification?: string | null;
+  moq?: string | null;
   packing?: string | null;
   lead_time?: string | null;
 }
@@ -394,12 +395,52 @@ export function partitionConsolidatedInquiries<T extends CustomerQuoteInquiryInp
   return { quotedItems, pendingItems };
 }
 
+const PLACEHOLDER_VALUE_RE = /^(?:-|–|—|--|n\/a|na|to be confirmed|tbc|blank|none|null)$/i;
+
+export function hasGenuineOptionalValue(value?: string | null): boolean {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return false;
+  return !PLACEHOLDER_VALUE_RE.test(trimmed);
+}
+
 export function formatCustomerQuantity(quantity?: string | null): string {
   const trimmed = (quantity || '').trim();
-  if (!trimmed || trimmed === '-' || trimmed === '--' || trimmed === '—') {
-    return 'To be confirmed';
+  if (!hasGenuineOptionalValue(trimmed)) {
+    return '';
   }
   return trimmed;
+}
+
+const MOQ_ONLY_TEXT_RE = /^\s*(?:moq\s*[:\-]?\s*)?\d+(?:[.,]\d+)?\s*(?:kg|kgs|g|gm|gms|mt|ton|tons|l|ltr|ml|pcs|drum|drums)?\s*moq\s*$|^\s*moq\b/i;
+
+/**
+ * Normalizes commercial terms for a customer quotation option:
+ * - Never renders an MOQ-only string under Packing.
+ * - If packing holds an explicit MOQ string (legacy misplaced entry) and moq is empty
+ *   or equals the old hardcoded '500 kg' default, surfaces that explicit MOQ under `moq`.
+ */
+export function normalizeCustomerOptionCommercialTerms(opt: Pick<CustomerQuoteOptionInput, 'moq' | 'packing' | 'lead_time'>): {
+  moq: string;
+  packing: string;
+  leadTime: string;
+} {
+  const rawMoq = (opt.moq || '').trim();
+  const rawPacking = (opt.packing || '').trim();
+  const rawLeadTime = (opt.lead_time || '').trim();
+
+  const packingIsMoqOnly = Boolean(rawPacking && MOQ_ONLY_TEXT_RE.test(rawPacking));
+  let resolvedMoq = hasGenuineOptionalValue(rawMoq) ? rawMoq : '';
+  let resolvedPacking = packingIsMoqOnly ? '' : (hasGenuineOptionalValue(rawPacking) ? rawPacking : '');
+
+  if (packingIsMoqOnly && (!resolvedMoq || resolvedMoq.toLowerCase() === '500 kg')) {
+    resolvedMoq = rawPacking;
+  }
+
+  return {
+    moq: resolvedMoq,
+    packing: resolvedPacking,
+    leadTime: hasGenuineOptionalValue(rawLeadTime) ? rawLeadTime : '',
+  };
 }
 
 export function isPreloadedQuoteOptionsComplete(
@@ -412,6 +453,7 @@ export function isPreloadedQuoteOptionsComplete(
     if (!Array.isArray(arr) || arr.length === 0) return false;
     return arr.every(
       (opt) =>
+        Object.prototype.hasOwnProperty.call(opt, 'moq') &&
         Object.prototype.hasOwnProperty.call(opt, 'packing') &&
         Object.prototype.hasOwnProperty.call(opt, 'lead_time')
     );
@@ -441,6 +483,7 @@ export function mergePreloadedAndRpcQuoteOptions(
       map[inqId][existingIdx] = {
         ...map[inqId][existingIdx],
         ...row,
+        moq: row.moq ?? map[inqId][existingIdx].moq ?? null,
         packing: row.packing ?? map[inqId][existingIdx].packing ?? null,
         lead_time: row.lead_time ?? map[inqId][existingIdx].lead_time ?? null,
       };
@@ -454,7 +497,10 @@ export function mergePreloadedAndRpcQuoteOptions(
 
 /**
  * Generates the customer-facing grouped HTML quotation table:
- * Inquiry No. | Product Name | Specification | Quantity | Make | Price
+ * Inquiry No. | Product Name | Specification | Quantity | Make | MOQ | Packing | Lead Time | Price
+ *
+ * Strictly hides any optional column if ANY included row lacks a genuine value,
+ * and never emits placeholder text in optional columns.
  *
  * Strictly excludes internal notes, supplier remarks, landed costs, and margins.
  * Groups visually by inquiry & product while rendering each approved manufacturer
@@ -475,6 +521,7 @@ export function buildCustomerQuotationTableHtml(
     specification: string;
     quantity: string;
     make: string;
+    moq: string;
     packing: string;
     leadTime: string;
     priceLabel: string;
@@ -493,14 +540,17 @@ export function buildCustomerQuotationTableHtml(
           opt.selling_currency || inq.offered_price_currency,
           inq.quantity
         );
+        const specVal = (opt.specification || inq.specification || '').trim();
+        const terms = normalizeCustomerOptionCommercialTerms(opt);
         renderedRows.push({
           inquiryNumber: inq.inquiry_number || '-',
           productName: inq.product_name || '-',
-          specification: (opt.specification || inq.specification || '').trim() || '-',
+          specification: hasGenuineOptionalValue(specVal) ? specVal : '',
           quantity: formatCustomerQuantity(inq.quantity),
           make: makeLabel,
-          packing: (opt.packing || '').trim(),
-          leadTime: (opt.lead_time || '').trim(),
+          moq: terms.moq,
+          packing: terms.packing,
+          leadTime: terms.leadTime,
           priceLabel,
         });
       }
@@ -511,12 +561,14 @@ export function buildCustomerQuotationTableHtml(
         inq.offered_price_currency,
         inq.quantity
       );
+      const specVal = (inq.specification || '').trim();
       renderedRows.push({
         inquiryNumber: inq.inquiry_number || '-',
         productName: inq.product_name || '-',
-        specification: inq.specification?.trim() || '-',
+        specification: hasGenuineOptionalValue(specVal) ? specVal : '',
         quantity: formatCustomerQuantity(inq.quantity),
         make: makeLabel,
+        moq: '',
         packing: '',
         leadTime: '',
         priceLabel,
@@ -524,32 +576,38 @@ export function buildCustomerQuotationTableHtml(
     }
   }
 
-  const hasAnyPacking = renderedRows.some((r) => r.packing.length > 0);
-  const hasAnyLeadTime = renderedRows.some((r) => r.leadTime.length > 0);
+  // Strict hide-empty rule: if ANY included row lacks a genuine value for an optional column, hide that entire column.
+  const showSpec = renderedRows.length > 0 && renderedRows.every((r) => hasGenuineOptionalValue(r.specification));
+  const showQty = renderedRows.length > 0 && renderedRows.every((r) => hasGenuineOptionalValue(r.quantity));
+  const showMoq = renderedRows.length > 0 && renderedRows.every((r) => hasGenuineOptionalValue(r.moq));
+  const showPacking = renderedRows.length > 0 && renderedRows.every((r) => hasGenuineOptionalValue(r.packing));
+  const showLeadTime = renderedRows.length > 0 && renderedRows.every((r) => hasGenuineOptionalValue(r.leadTime));
 
   const tableRows = renderedRows.map((row, rowIndex) => {
     const background = rowIndex % 2 === 0 ? '#ffffff' : '#f8fafc';
     return `<tr style="background:${background};">
       <td style="${cellBase}white-space:nowrap;font-weight:600;">${escapeHtml(row.inquiryNumber)}</td>
       <td style="${cellBase}font-weight:600;">${escapeHtml(row.productName)}</td>
-      <td style="${cellBase}">${escapeHtml(row.specification)}</td>
-      <td style="${cellBase}white-space:nowrap;">${escapeHtml(row.quantity)}</td>
+      ${showSpec ? `<td style="${cellBase}">${escapeHtml(row.specification)}</td>` : ''}
+      ${showQty ? `<td style="${cellBase}white-space:nowrap;">${escapeHtml(row.quantity)}</td>` : ''}
       <td style="${cellBase}">${escapeHtml(row.make)}</td>
-      ${hasAnyPacking ? `<td style="${cellBase}">${escapeHtml(row.packing)}</td>` : ''}
-      ${hasAnyLeadTime ? `<td style="${cellBase}white-space:nowrap;">${escapeHtml(row.leadTime)}</td>` : ''}
+      ${showMoq ? `<td style="${cellBase}white-space:nowrap;">${escapeHtml(row.moq)}</td>` : ''}
+      ${showPacking ? `<td style="${cellBase}">${escapeHtml(row.packing)}</td>` : ''}
+      ${showLeadTime ? `<td style="${cellBase}white-space:nowrap;">${escapeHtml(row.leadTime)}</td>` : ''}
       <td style="${cellBase}font-weight:600;white-space:nowrap;">${escapeHtml(row.priceLabel)}</td>
     </tr>`;
   });
 
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;width:100%;max-width:860px;font-family:Arial,Helvetica,sans-serif;font-size:13px;mso-table-lspace:0pt;mso-table-rspace:0pt;">
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;width:100%;max-width:960px;font-family:Arial,Helvetica,sans-serif;font-size:13px;mso-table-lspace:0pt;mso-table-rspace:0pt;">
     <thead><tr>
       <th style="${headerStyle}">Inquiry No.</th>
       <th style="${headerStyle}">Product Name</th>
-      <th style="${headerStyle}">Specification</th>
-      <th style="${headerStyle}">Quantity</th>
+      ${showSpec ? `<th style="${headerStyle}">Specification</th>` : ''}
+      ${showQty ? `<th style="${headerStyle}">Quantity</th>` : ''}
       <th style="${headerStyle}">Make</th>
-      ${hasAnyPacking ? `<th style="${headerStyle}">Packing</th>` : ''}
-      ${hasAnyLeadTime ? `<th style="${headerStyle}">Lead Time</th>` : ''}
+      ${showMoq ? `<th style="${headerStyle}">MOQ</th>` : ''}
+      ${showPacking ? `<th style="${headerStyle}">Packing</th>` : ''}
+      ${showLeadTime ? `<th style="${headerStyle}">Lead Time</th>` : ''}
       <th style="${headerStyle}">Price</th>
     </tr></thead>
     <tbody>${tableRows.join('')}</tbody>
@@ -570,6 +628,9 @@ export function buildPendingItemsTableHtml(
   const cellBase =
     'padding:9px 12px;border:1px solid #d1d5db;color:#1f2937;font-size:13px;vertical-align:top;';
 
+  const showPendingSpec = pendingItems.every((inq) => hasGenuineOptionalValue(inq.specification));
+  const showPendingQty = pendingItems.every((inq) => hasGenuineOptionalValue(inq.quantity));
+
   const tableRows = pendingItems.map((inq, idx) => {
     const background = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
     const allOpts = optionsByInquiryId[inq.id] || [];
@@ -577,8 +638,8 @@ export function buildPendingItemsTableHtml(
     return `<tr style="background:${background};">
       <td style="${cellBase}white-space:nowrap;font-weight:600;">${escapeHtml(inq.inquiry_number || '-')}</td>
       <td style="${cellBase}font-weight:600;">${escapeHtml(inq.product_name || '-')}</td>
-      <td style="${cellBase}">${escapeHtml(inq.specification?.trim() || '-')}</td>
-      <td style="${cellBase}white-space:nowrap;">${escapeHtml(formatCustomerQuantity(inq.quantity))}</td>
+      ${showPendingSpec ? `<td style="${cellBase}">${escapeHtml((inq.specification || '').trim())}</td>` : ''}
+      ${showPendingQty ? `<td style="${cellBase}white-space:nowrap;">${escapeHtml(formatCustomerQuantity(inq.quantity))}</td>` : ''}
       <td style="${cellBase}">${escapeHtml(makeLabel)}</td>
       <td style="${cellBase}font-weight:600;color:#b45309;white-space:nowrap;">Pending</td>
     </tr>`;
@@ -588,8 +649,8 @@ export function buildPendingItemsTableHtml(
     <thead><tr>
       <th style="${headerStyle}">Inquiry No.</th>
       <th style="${headerStyle}">Product Name</th>
-      <th style="${headerStyle}">Specification</th>
-      <th style="${headerStyle}">Quantity</th>
+      ${showPendingSpec ? `<th style="${headerStyle}">Specification</th>` : ''}
+      ${showPendingQty ? `<th style="${headerStyle}">Quantity</th>` : ''}
       <th style="${headerStyle}">Make</th>
       <th style="${headerStyle}">Status</th>
     </tr></thead>

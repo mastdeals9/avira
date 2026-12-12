@@ -1288,7 +1288,7 @@ export function PricingWorksheet() {
           sourcePrice,
           sourceCurrency,
           unit: 'KG',
-          moq: selectedOpt?.moq || '500 kg',
+          moq: selectedOpt?.moq || '',
           packing: selectedOpt?.packing || '',
           availability: (selectedOpt?.availability as any) || 'available',
           leadTime: selectedOpt?.lead_time || DEFAULT_CUSTOMER_LEAD_TIME,
@@ -4451,7 +4451,20 @@ export function PricingWorksheet() {
                                                   />
                                                 </div>
                                               </div>
-                                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 items-center mt-2">
+                                              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 items-center mt-2">
+                                                {/* Supplier MOQ */}
+                                                <div>
+                                                  <span className="text-[10px] text-gray-500 block mb-0.5">MOQ</span>
+                                                  <input
+                                                    type="text"
+                                                    aria-label="MOQ"
+                                                    value={opt.moq ?? ''}
+                                                    onChange={(e) => handleUpdateOption(row.id, optIdx, { moq: e.target.value })}
+                                                    placeholder="e.g. 200KG MOQ"
+                                                    className="w-full px-2 py-1 text-xs border border-gray-300 rounded focus:ring-1 focus:ring-blue-500"
+                                                  />
+                                                </div>
+
                                                 {/* Supplier Packing */}
                                                 <div>
                                                   <span className="text-[10px] text-gray-500 block mb-0.5">Packing (Supplier)</span>
@@ -4571,6 +4584,15 @@ export function PricingWorksheet() {
                                           <option value="partial">Partial</option>
                                           <option value="na">Not Available</option>
                                         </select>
+                                      </FloatingField>
+                                      <FloatingField label="MOQ" span={2} filled={!!row.moq}>
+                                        <input
+                                          aria-label="MOQ"
+                                          value={row.moq}
+                                          onChange={e => updateRow(row.id, { moq: e.target.value })}
+                                          placeholder="e.g. 200KG MOQ"
+                                          className={FLOAT_INPUT}
+                                        />
                                       </FloatingField>
                                       <FloatingField label="Packing" span={3} filled={!!row.packing}>
                                         <input

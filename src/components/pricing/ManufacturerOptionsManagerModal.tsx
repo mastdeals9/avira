@@ -45,6 +45,8 @@ export interface CanonicalManufacturerOption {
   include_in_customer_quote: boolean;
   is_accepted: boolean;
   specification: string;
+  moq: string;
+  packing: string;
   lead_time: string;
   remark: string;
   isNew?: boolean;
@@ -172,6 +174,8 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
           include_in_customer_quote: d.include_in_customer_quote !== false,
           is_accepted: false,
           specification: d.specification || '',
+          moq: d.moq || '',
+          packing: d.packing || '',
           lead_time: d.lead_time || '',
           remark: '',
         }));
@@ -191,7 +195,7 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
         supabase
           .from('crm_inquiry_pricing_options')
           .select(
-            'id, inquiry_id, source_type, offered_make, supplier, source_price, source_currency, landed_cost_usd, suggested_quote_usd, selling_price, selling_currency, margin_pct, is_selected, include_in_customer_quote, is_accepted, specification, lead_time, remark'
+            'id, inquiry_id, source_type, offered_make, supplier, source_price, source_currency, landed_cost_usd, suggested_quote_usd, selling_price, selling_currency, margin_pct, is_selected, include_in_customer_quote, is_accepted, specification, moq, packing, lead_time, remark'
           )
           .eq('inquiry_id', inquiryId)
           .order('is_selected', { ascending: false })
@@ -230,6 +234,8 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
           include_in_customer_quote: d.include_in_customer_quote !== false,
           is_accepted: Boolean(d.is_accepted),
           specification: d.specification || '',
+          moq: d.moq || '',
+          packing: d.packing || '',
           lead_time: d.lead_time || '',
           remark: d.remark || '',
         };
@@ -348,6 +354,8 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
         include_in_customer_quote: true,
         is_accepted: false,
         specification: specification || '',
+        moq: '',
+        packing: '',
         lead_time: '2–3 months',
         remark: '',
         isNew: true,
@@ -427,6 +435,9 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
           is_selected: opt.is_selected,
           include_in_customer_quote: opt.include_in_customer_quote,
           specification: opt.specification || specification || null,
+          moq: opt.moq?.trim() || null,
+          packing: opt.packing?.trim() || null,
+          lead_time: opt.lead_time?.trim() || null,
           updated_at: now,
         };
 
@@ -829,6 +840,26 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
                           }}
                           placeholder="Not quoted"
                           className="w-full px-2 py-1 text-xs border border-blue-400 rounded bg-white font-mono font-bold text-blue-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-medium text-gray-600 mb-0.5">MOQ</label>
+                        <input
+                          type="text"
+                          value={opt.moq}
+                          onChange={(e) => updateOption(opt.id, { moq: e.target.value })}
+                          placeholder="e.g. 200KG MOQ"
+                          className="w-full px-2 py-1 text-xs border border-gray-300 rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-medium text-gray-600 mb-0.5">Packing</label>
+                        <input
+                          type="text"
+                          value={opt.packing}
+                          onChange={(e) => updateOption(opt.id, { packing: e.target.value })}
+                          placeholder="e.g. 25 kg HDPE drum"
+                          className="w-full px-2 py-1 text-xs border border-gray-300 rounded bg-white"
                         />
                       </div>
                     </div>
