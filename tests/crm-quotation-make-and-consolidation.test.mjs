@@ -282,9 +282,16 @@ test('Scenarios G-L: Source wiring ensures individual status updates, pending qu
     'Timeline/activity log records customer was informed product is pending'
   );
   assert.ok(
-    composerSrc.includes("pendingSet.has(inq.id) ? 'customer_inquiry' : 'customer_quote'"),
-    'Scenario J: Pending items keep customer_inquiry thread link for future follow-up in same thread'
+    composerSrc.includes("const inqAuthorized = isInquiryAuthorized(inq);") &&
+      composerSrc.includes("const inqQuoted = isInquiryQuoted(inq);") &&
+      composerSrc.includes("!pendingSet.has(inqItem.id)") &&
+      composerSrc.includes("inqAuthorized && inqQuoted ? 'customer_quote' : 'customer_inquiry'"),
+    'Scenario J: Price link_type requires both isInquiryAuthorized(inq) and isInquiryQuoted(inq) (pending or unauthorized stays customer_inquiry)'
   );
+  const derivePriceLinkType = (authorized, quoted) => (authorized && quoted ? 'customer_quote' : 'customer_inquiry');
+  assert.equal(derivePriceLinkType(true, false), 'customer_inquiry', 'Pending inquiry remains customer_inquiry');
+  assert.equal(derivePriceLinkType(true, true), 'customer_quote', 'Authorized quoted inquiry becomes customer_quote');
+  assert.equal(derivePriceLinkType(false, true), 'customer_inquiry', 'Unauthorized inquiry is not linked as customer_quote');
 
   // G: Thread conflict requires explicit choice
   assert.ok(
