@@ -76,3 +76,92 @@ export function deduplicateConversationEvents<
 
   return out;
 }
+
+export interface VerifiedThreadTarget {
+  threadId: string;
+  messageId?: string;
+  correspondenceClass: 'customer' | 'supplier';
+  mailbox: 'sales@avira.co.id' | 'kunal@avira.co.id';
+}
+
+/**
+ * Builds deduplicated, mailbox-scoped Gmail thread targets from verified
+ * email_inquiry_links, source inbox records, and optional AI review evidence.
+ * Strictly separates customer correspondence (sales@avira.co.id) from
+ * supplier sourcing correspondence (kunal@avira.co.id).
+ */
+export function buildVerifiedThreadTargets(params: {
+  links?: Array<{
+    gmail_message_id?: string | null;
+    gmail_thread_id?: string | null;
+    link_type?: string | null;
+  }>;
+  supplierThreadOrMsgIds?: ReadonlySet<string>;
+  sourceInbox?: { message_id?: string | null; thread_id?: string | null } | null;
+  reviewEvidence?: { messageId?: string | null; threadId?: string | null } | null;
+}): VerifiedThreadTarget[] {
+  const byThreadKey = new Map<string, VerifiedThreadTarget>();
+  const supplierIds = params.supplierThreadOrMsgIds ?? new Set<string>();
+
+  const register = (
+    threadId: string | null | undefined,
+    messageId: string | null | undefined,
+    correspondenceClass: 'customer' | 'supplier'
+  ) => {
+    const tId = (threadId || messageId || '').trim();
+    if (!tId) return;
+    const key = `${correspondenceClass}:${tId}`;
+    if (byThreadKey.has(key)) return;
+    byThreadKey.set(key, {
+      threadId: tId,
+      messageId: messageId || undefined,
+      correspondenceClass,
+      mailbox: correspondenceClass === 'supplier' ? 'kunal@avira.co.id' : 'sales@avira.co.id',
+    });
+  };
+
+  if (params.sourceInbox?.thread_id || params.sourceInbox?.message_id) {
+    register(params.sourceInbox.thread_id, params.sourceInbox.message_id, 'customer');
+  }
+
+  for (const l of params.links || []) {
+    const lt = String(l.link_type || '').toLowerCase();
+    const isSupplier =
+      lt === 'source_reply' ||
+      lt === 'india_rfq' ||
+      (l.gmail_thread_id && supplierIds.has(l.gmail_thread_id)) ||
+      (l.gmail_message_id && supplierIds.has(l.gmail_message_id));
+    if (isSupplier) {
+      register(l.gmail_thread_id, l.gmail_message_id, 'supplier');
+    } else if (lt === 'customer_inquiry' || lt === 'customer_quote' || lt === 'generic') {
+      register(l.gmail_thread_id, l.gmail_message_id, 'customer');
+    }
+  }
+
+  if (params.reviewEvidence?.threadId || params.reviewEvidence?.messageId) {
+    register(params.reviewEvidence.threadId, params.reviewEvidence.messageId, 'supplier');
+  }
+
+  return Array.from(byThreadKey.values());
+}
+
+/**
+ * Groups conversation events by Gmail thread ID (preserving newest-first or input order).
+ */
+export function groupConversationEventsByThread<
+  T extends { gmailThreadId?: string | null; correspondenceClass?: EmailCorrespondenceClass }
+>(events: T[]): Array<{ threadId: string; correspondenceClass: EmailCorrespondenceClass; events: T[] }> {
+  const groups = new Map<string, { threadId: string; correspondenceClass: EmailCorrespondenceClass; events: T[] }>();
+  for (const ev of events) {
+    const tId = (ev.gmailThreadId || 'unthreaded').trim();
+    const corr = ev.correspondenceClass || 'customer';
+    const key = `${corr}:${tId}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.events.push(ev);
+    } else {
+      groups.set(key, { threadId: tId, correspondenceClass: corr, events: [ev] });
+    }
+  }
+  return Array.from(groups.values());
+}

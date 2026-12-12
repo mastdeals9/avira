@@ -53,6 +53,12 @@ import {
   isQuotationSent,
   isInquiryPriceReady,
 } from '../../utils/sourcingWorkflowStatus';
+import {
+  buildVerifiedThreadTargets,
+  classifyEmailCorrespondence,
+  deduplicateConversationEvents,
+  type EmailCorrespondenceClass,
+} from '../../utils/crmConversationUtils';
 import { uploadOptimizedFile } from '../../services/storage/uploadOptimizationService';
 import { isInquiryQuotationReady, partitionConsolidatedInquiries, type CustomerQuoteOptionInput } from '../../utils/emailFormatting';
 import { fetchConsolidatedSiblingInquiries } from '../../utils/consolidatedQuotation';
@@ -176,6 +182,9 @@ interface InquiryContextEvent {
   title: string;
   description?: string;
   eventAt: string;
+  correspondenceClass?: EmailCorrespondenceClass;
+  gmailMessageId?: string | null;
+  gmailThreadId?: string | null;
 }
 
 interface ColumnFilter {
@@ -703,18 +712,104 @@ return (
 
       const scopedEmailQuery = supabase
         .from('crm_email_activities')
-        .select('id, inquiry_id, email_type, subject, from_email, to_email, sent_date, created_at')
+        .select('id, inquiry_id, email_type, subject, from_email, to_email, cc_email, sent_date, created_at, gmail_message_id, gmail_thread_id')
         .eq('inquiry_id', inquiry.id)
         .order('sent_date', { ascending: false })
         .limit(40);
 
-      const [{ data: activities, error: activitiesError }, { data: emails, error: emailsError }] = await Promise.all([
+      const scopedLinksQuery = supabase
+        .from('email_inquiry_links')
+        .select('gmail_message_id, gmail_thread_id, link_type')
+        .eq('inquiry_id', inquiry.id)
+        .limit(20);
+
+      const scopedReviewsQuery = supabase
+        .from('kunal_ai_email_reviews')
+        .select('gmail_message_id, gmail_thread_id')
+        .eq('matched_inquiry_id', inquiry.id)
+        .limit(10);
+
+      const sourceInboxQuery = inquiry.source_email_id
+        ? supabase
+            .from('crm_email_inbox')
+            .select('message_id, thread_id')
+            .eq('id', inquiry.source_email_id)
+            .maybeSingle()
+        : Promise.resolve({ data: null });
+
+      const [
+        { data: activities, error: activitiesError },
+        { data: emails, error: emailsError },
+        { data: inqLinks },
+        { data: supplierReviews },
+        { data: sourceInbox },
+      ] = await Promise.all([
         scopedActivitiesPromise,
         scopedEmailQuery,
+        scopedLinksQuery,
+        scopedReviewsQuery,
+        sourceInboxQuery,
       ]);
 
       if (activitiesError) throw activitiesError;
       if (emailsError) throw emailsError;
+
+      const supplierIds = new Set<string>();
+      for (const r of supplierReviews || []) {
+        if (r.gmail_message_id) supplierIds.add(r.gmail_message_id);
+        if (r.gmail_thread_id) supplierIds.add(r.gmail_thread_id);
+      }
+
+      const linkTypeByMsgId = new Map<string, string>();
+      for (const l of inqLinks || []) {
+        if (l.gmail_message_id && l.link_type) {
+          linkTypeByMsgId.set(l.gmail_message_id, l.link_type);
+        }
+      }
+
+      // Fetch verified Gmail conversations (mailbox-scoped, lazy-loaded only when timeline opens)
+      const verifiedTargets = buildVerifiedThreadTargets({
+        links: inqLinks || [],
+        supplierThreadOrMsgIds: supplierIds,
+        sourceInbox,
+      }).slice(0, 4);
+
+      const gmailThreadEvents: InquiryContextEvent[] = [];
+      await Promise.all(
+        verifiedTargets.map(async (target) => {
+          try {
+            const { data: threadData } = await supabase.functions.invoke('gmail-inbox-message', {
+              body: {
+                account: 'crm',
+                emailAddress: target.mailbox,
+                strictMailbox: true,
+                threadId: target.threadId,
+                messageId: target.messageId,
+                includeThread: true,
+              },
+            });
+            const msgs = Array.isArray(threadData?.thread_messages) && threadData.thread_messages.length > 0
+              ? threadData.thread_messages
+              : threadData?.message
+                ? [threadData.message]
+                : [];
+            for (const gm of msgs) {
+              gmailThreadEvents.push({
+                id: `gmail-${target.correspondenceClass}-${gm.messageId || gm.threadId}`,
+                source: 'email',
+                title: gm.subject || 'Gmail Message',
+                description: `${gm.from || 'Unknown'}${gm.snippet ? ` — ${gm.snippet}` : ''}`,
+                eventAt: gm.date || inquiry.inquiry_date || new Date().toISOString(),
+                correspondenceClass: target.correspondenceClass,
+                gmailMessageId: gm.messageId || null,
+                gmailThreadId: gm.threadId || target.threadId,
+              });
+            }
+          } catch {
+            // Keep activity-log fallback if live Gmail fetch is temporarily unavailable
+          }
+        })
+      );
 
       const activityEvents: InquiryContextEvent[] = (activities || []).map((activity: any) => {
         const appointmentTypes = ['meeting', 'video_call', 'phone_call'];
@@ -731,13 +826,34 @@ return (
         };
       });
 
-      const emailEvents: InquiryContextEvent[] = (emails || []).map((email: any) => ({
-        id: `email-${email.id}`,
-        source: 'email',
-        title: `${email.email_type === 'received' ? 'Email received' : 'Email sent'}${email.subject ? `: ${email.subject}` : ''}`,
-        description: Array.isArray(email.to_email) ? `To: ${email.to_email.join(', ')}` : undefined,
-        eventAt: email.sent_date || email.created_at,
-      }));
+      const emailActivityEvents: InquiryContextEvent[] = (emails || []).map((email: any) => {
+        const linkType = email.gmail_message_id ? linkTypeByMsgId.get(email.gmail_message_id) : undefined;
+        const corrClass = classifyEmailCorrespondence({
+          from: email.from_email,
+          to: email.to_email,
+          cc: email.cc_email,
+          linkType,
+          customerEmail: inquiry.contact_email,
+        });
+        return {
+          id: `email-${email.id}`,
+          source: 'email',
+          title: `${email.email_type === 'received' ? 'Email received' : 'Email sent'}${email.subject ? `: ${email.subject}` : ''}`,
+          description: Array.isArray(email.to_email) ? `To: ${email.to_email.join(', ')}` : undefined,
+          eventAt: email.sent_date || email.created_at,
+          correspondenceClass: corrClass,
+          gmailMessageId: email.gmail_message_id || null,
+          gmailThreadId: email.gmail_thread_id || null,
+        };
+      });
+
+      const dedupedEmails = deduplicateConversationEvents(
+        [...gmailThreadEvents, ...emailActivityEvents].map((ev) => ({
+          ...ev,
+          timestamp: ev.eventAt,
+          subject: ev.title,
+        }))
+      );
 
       const requirementEvents: InquiryContextEvent[] = [
         inquiry.price_sent_at ? { id: `${inquiry.id}-price`, source: 'requirement', title: 'Price sent', eventAt: inquiry.price_sent_at } : null,
@@ -746,7 +862,7 @@ return (
         inquiry.agency_letter_sent_at ? { id: `${inquiry.id}-agency`, source: 'requirement', title: 'Agency letter sent', eventAt: inquiry.agency_letter_sent_at } : null,
       ].filter(Boolean) as InquiryContextEvent[];
 
-      const mergedEvents = [...activityEvents, ...emailEvents, ...requirementEvents]
+      const mergedEvents = [...activityEvents, ...dedupedEmails, ...requirementEvents]
         .filter((event) => !!event.eventAt)
         .sort((a, b) => new Date(b.eventAt).getTime() - new Date(a.eventAt).getTime());
 
@@ -2919,7 +3035,22 @@ return (
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <p className="text-[12px] font-medium text-gray-800 truncate">{event.title}</p>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {event.source === 'email' && event.correspondenceClass && (
+                              <span
+                                className={`px-1.5 py-0.2 rounded text-[9px] font-semibold uppercase shrink-0 ${
+                                  event.correspondenceClass === 'customer'
+                                    ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                    : event.correspondenceClass === 'supplier'
+                                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                      : 'bg-gray-100 text-gray-700 border border-gray-200'
+                                }`}
+                              >
+                                {event.correspondenceClass}
+                              </span>
+                            )}
+                            <p className="text-[12px] font-medium text-gray-800 truncate">{event.title}</p>
+                          </div>
                           <span className="text-[10px] text-gray-500 flex items-center gap-1 shrink-0">
                             <Clock className="w-2.5 h-2.5" />
                             {new Date(event.eventAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}

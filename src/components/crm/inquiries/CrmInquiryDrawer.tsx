@@ -44,6 +44,7 @@ import { AttachFromDocumentBankModal } from '../../documents/AttachFromDocumentB
 import { ModalCloseButton } from '../../ModalCloseButton';
 import { linkUniversalDocument } from '../../../services/documents/universalDocumentBankService';
 import {
+  buildVerifiedThreadTargets,
   classifyEmailCorrespondence,
   deduplicateConversationEvents,
   type EmailCorrespondenceClass,
@@ -329,51 +330,10 @@ export function CrmInquiryDrawer({ isOpen, onClose, inquiry, onRefresh, onOpenCu
       // 2. Fetch Unified Timeline Events (Email + WhatsApp + Internal)
       const events: TimelineEvent[] = [];
 
-      // A. Check if linked Gmail thread exists via review or external id
+      // A. Fetch Email Links + CRM Email Activities + Source Inbox first so we load
+      // verified Gmail threads for both customer (sales@avira.co.id) and supplier (kunal@avira.co.id).
       let hasLoadedGmailThread = false;
-      const tId = rev?.evidence?.threadId;
-      const mId = rev?.evidence?.messageId;
-      if (tId || mId) {
-        try {
-          const { data: threadData } = await supabase.functions.invoke('gmail-inbox-message', {
-            body: {
-              threadId: tId || undefined,
-              messageId: mId || undefined,
-              includeThread: true,
-            },
-          });
-          if (threadData?.success && Array.isArray(threadData.thread_messages) && threadData.thread_messages.length > 0) {
-            hasLoadedGmailThread = true;
-            threadData.thread_messages.forEach((gm: any) => {
-              const isOutbound = (gm.from || '').toLowerCase().includes('sapharmajaya') || (gm.from || '').toLowerCase().includes('avira');
-              events.push({
-                id: `gmail-${gm.messageId}`,
-                channel: 'email',
-                direction: isOutbound ? 'outbound' : 'inbound',
-                title: gm.subject || 'Gmail Message',
-                subject: gm.subject,
-                sender: gm.from || 'Gmail User',
-                recipient: gm.to || '',
-                cc: gm.cc || undefined,
-                timestamp: gm.date || new Date().toISOString(),
-                body: gm.body || gm.bodyText || gm.snippet || '',
-                bodyHtml: gm.bodyHtml,
-                sourceType: 'gmail',
-                attachments: (gm.attachments || []).map((a: any) => ({
-                  filename: a.filename,
-                  size: a.size,
-                  storagePath: a.storagePath || null,
-                })),
-              });
-            });
-          }
-        } catch (threadErr) {
-          console.warn('Could not load Gmail thread from edge function:', threadErr);
-        }
-      }
-
-      // B. Fetch Email Links + Inbound Inbox + CRM Email Activities for unified conversation
-      const [{ data: inqLinks }, { data: emailActs }] = await Promise.all([
+      const [{ data: inqLinks }, { data: emailActs }, { data: supplierReviewRows }] = await Promise.all([
         supabase
           .from('email_inquiry_links')
           .select('gmail_message_id, gmail_thread_id, link_type')
@@ -383,7 +343,75 @@ export function CrmInquiryDrawer({ isOpen, onClose, inquiry, onRefresh, onOpenCu
           .select('*')
           .eq('inquiry_id', inquiryId)
           .order('sent_date', { ascending: true }),
+        supabase
+          .from('kunal_ai_email_reviews')
+          .select('gmail_message_id, gmail_thread_id')
+          .eq('matched_inquiry_id', inquiryId),
       ]);
+
+      const supplierIds = new Set<string>();
+      for (const sr of supplierReviewRows || []) {
+        if (sr.gmail_message_id) supplierIds.add(sr.gmail_message_id);
+        if (sr.gmail_thread_id) supplierIds.add(sr.gmail_thread_id);
+      }
+
+      const verifiedTargets = buildVerifiedThreadTargets({
+        links: inqLinks || [],
+        supplierThreadOrMsgIds: supplierIds,
+        reviewEvidence: rev?.evidence ? { threadId: rev.evidence.threadId, messageId: rev.evidence.messageId } : null,
+      }).slice(0, 6);
+
+      await Promise.all(
+        verifiedTargets.map(async (target) => {
+          try {
+            const { data: threadData } = await supabase.functions.invoke('gmail-inbox-message', {
+              body: {
+                account: 'crm',
+                emailAddress: target.mailbox,
+                strictMailbox: true,
+                threadId: target.threadId,
+                messageId: target.messageId,
+                includeThread: true,
+              },
+            });
+            const msgs =
+              threadData?.success && Array.isArray(threadData.thread_messages) && threadData.thread_messages.length > 0
+                ? threadData.thread_messages
+                : threadData?.success && threadData.message
+                  ? [threadData.message]
+                  : [];
+            if (msgs.length > 0) {
+              hasLoadedGmailThread = true;
+              msgs.forEach((gm: any) => {
+                const isOutbound = (gm.from || '').toLowerCase().includes('sapharmajaya') || (gm.from || '').toLowerCase().includes('avira');
+                events.push({
+                  id: `gmail-${target.correspondenceClass}-${gm.messageId}`,
+                  channel: 'email',
+                  direction: isOutbound ? 'outbound' : 'inbound',
+                  title: gm.subject || 'Gmail Message',
+                  subject: gm.subject,
+                  sender: gm.from || 'Gmail User',
+                  recipient: gm.to || '',
+                  cc: gm.cc || undefined,
+                  timestamp: gm.date || new Date().toISOString(),
+                  body: gm.body || gm.bodyText || gm.snippet || '',
+                  bodyHtml: gm.bodyHtml,
+                  sourceType: 'gmail',
+                  gmailMessageId: gm.messageId || null,
+                  correspondenceClass: target.correspondenceClass,
+                  attachments: (gm.attachments || []).map((a: any) => ({
+                    filename: a.filename,
+                    size: a.size,
+                    storagePath: a.storagePath || null,
+                  })),
+                });
+              });
+            }
+          } catch (threadErr) {
+            console.warn('Could not load Gmail thread from edge function:', threadErr);
+          }
+        })
+      );
 
       const linkTypeByMsgId = new Map<string, string>();
       const linkedMsgIds = new Set<string>();

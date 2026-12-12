@@ -2,7 +2,7 @@ import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import type ReactQuillType from 'react-quill';
 import { supabase } from '../../lib/supabase';
 import { isInternalGroupEmail } from '../../utils/duplicateQuoteDetection';
-import { Send, Paperclip, X, ChevronDown, Loader, Minimize2, Maximize2, AlertCircle, FileText, Check } from 'lucide-react';
+import { Send, Paperclip, X, ChevronDown, ChevronRight, Loader, Minimize2, Maximize2, AlertCircle, FileText, Check, ExternalLink, Mail } from 'lucide-react';
 const ReactQuill = lazy(async () => {
   await import('react-quill/dist/quill.snow.css');
   return import('react-quill');
@@ -40,6 +40,7 @@ import {
   resolveCustomerQuotationFollowUpContext,
   isAutomatedSystemAddress,
   type ReplyContextLookupReason,
+  type ResolvedThreadMessage,
   type SmartReplyCandidate,
 } from '../../utils/resolveInquiryReplyContext';
 import { formatJakartaDateTime } from '../../utils/gmailInboxFormatting';
@@ -47,6 +48,7 @@ import {
   DEFAULT_COMPANY_SELF_EMAILS,
   deduplicateRecipientsAcrossLists,
   mergeCustomerDefaultCc,
+  normalizeReplySubject,
 } from '../../utils/gmailReplyAll';
 import {
   DEFAULT_SENDER_DISPLAY_NAMES,
@@ -231,12 +233,18 @@ const quillFormats = ['bold', 'italic', 'underline', 'list', 'bullet', 'link'];
 function logEmailHtmlEvidence(_label: string, _html: string, _extra?: Record<string, unknown>) {
 }
 
-function buildSubject(inquiry: Inquiry, _mode: 'price' | 'followup' | 'coa' | 'general', replyTo?: GmailLikeComposerProps['replyTo']): string {
+function buildSubject(inquiry: Inquiry, mode: 'price' | 'followup' | 'coa' | 'general', replyTo?: GmailLikeComposerProps['replyTo']): string {
   if (replyTo?.subject) {
-    return replyTo.subject.startsWith('Re:') ? replyTo.subject : `Re: ${replyTo.subject}`;
+    return normalizeReplySubject(replyTo.subject) || `${inquiry.product_name} – ${inquiry.inquiry_number}`;
   }
-  const baseSubject = inquiry.mail_subject || inquiry.email_subject || `${inquiry.product_name} - ${inquiry.inquiry_number}`;
-  return `Re: ${baseSubject}`;
+  const companyPart = inquiry.company_name ? `${inquiry.company_name} – ` : '';
+  if (mode === 'price') {
+    return `Quotation – ${companyPart}${inquiry.product_name} – ${inquiry.inquiry_number}`;
+  }
+  if (mode === 'coa') {
+    return `COA – ${companyPart}${inquiry.product_name} – ${inquiry.inquiry_number}`;
+  }
+  return `${inquiry.product_name} – ${inquiry.inquiry_number}`;
 }
 
 
@@ -351,6 +359,11 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
   const [followupResolutionError, setFollowupResolutionError] = useState<string | null>(null);
   const [confirmUnthreadedSend, setConfirmUnthreadedSend] = useState(false);
   const [ambiguousCandidates, setAmbiguousCandidates] = useState<SmartReplyCandidate[]>([]);
+  const [conversationMessages, setConversationMessages] = useState<ResolvedThreadMessage[]>([]);
+  const [conversationSubject, setConversationSubject] = useState<string>('');
+  const [conversationMailbox, setConversationMailbox] = useState<string>('');
+  const [expandedMsgIds, setExpandedMsgIds] = useState<Set<string>>(new Set());
+  const [conversationPanelOpen, setConversationPanelOpen] = useState(true);
   const [cachedDefaultCc, setCachedDefaultCc] = useState<string[]>(() => cachedDefaultCcList?.data ?? []);
 
   // CRM docs panel
@@ -365,8 +378,12 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const htmlPreviewRef = useRef<HTMLDivElement>(null);
+  const toManuallyEditedRef = useRef(false);
+  const ccManuallyEditedRef = useRef(false);
+  const bccManuallyEditedRef = useRef(false);
   const subjectManuallyEditedRef = useRef(false);
   const bodyManuallyEditedRef = useRef(false);
+  const initGenRef = useRef(0);
   const perfStartRef = useRef<number>(openedAtPerfMs ?? performance.now());
 
   const supplierInquiriesKey = allInquiries
@@ -401,23 +418,29 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
 
   useEffect(() => {
     if (!isOpen) return;
+    let cancelled = false;
+    const gen = ++initGenRef.current;
     loadTemplates();
     setToEmail(defaultTo ?? inquiry.contact_email ?? '');
     setCcEmail(defaultCc ?? '');
     setBccEmail(defaultBcc ?? '');
     setShowCc(Boolean(defaultCc));
     setShowBcc(Boolean(defaultBcc));
-    setReplyThreadMeta({
-      threadId: replyTo?.threadId || undefined,
-      inReplyTo: replyTo?.inReplyTo || undefined,
-      references: replyTo?.references || undefined,
-    });
     setSelectedCrmDocs(new Set());
     setAttachments([]);
     setSendAttempt(null);
     setLastDelivery(null);
     pendingLoggingContextRef.current = null;
+    toManuallyEditedRef.current = false;
+    ccManuallyEditedRef.current = false;
+    bccManuallyEditedRef.current = false;
     subjectManuallyEditedRef.current = false;
+    setConfirmUnthreadedSend(false);
+    setConversationMessages([]);
+    setConversationSubject('');
+    setConversationMailbox(mode === 'india' || mode === 'china' ? 'kunal@avira.co.id' : 'sales@avira.co.id');
+    setExpandedMsgIds(new Set());
+    setConversationPanelOpen(true);
 
     if (mode === 'india') {
       setSubject(buildIndiaRfqSubject(allInquiries));
@@ -427,8 +450,12 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
       setSubject(buildSubject(inquiry, mode, replyTo));
     }
 
-    setReplyThreadMeta({});
-    setReplyLookupReason(null);
+    setReplyThreadMeta({
+      threadId: replyTo?.threadId || undefined,
+      inReplyTo: replyTo?.inReplyTo || undefined,
+      references: replyTo?.references || undefined,
+    });
+    setReplyLookupReason(replyTo?.threadId ? 'found' : null);
     setAmbiguousCandidates([]);
 
     const loadApprovedQuoteOptions = async (): Promise<Record<string, CustomerQuoteOptionInput[]>> => {
@@ -698,7 +725,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
         docsPromise,
       ]);
 
-      if (!cancelled) {
+      if (!cancelled && gen === initGenRef.current) {
         if (resolvedReply?.sourceSenderEmail && !resolvedSourceSenders[inquiry.id]) {
           resolvedSourceSenders[inquiry.id] = {
             email: resolvedReply.sourceSenderEmail,
@@ -706,12 +733,12 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
           };
         }
         setLinkedSourceSendersByInquiryId(resolvedSourceSenders);
-        if (!resolvedReply?.found && !defaultTo && !inquiry.contact_email && resolvedSourceSenders[inquiry.id]?.email) {
+        if (!resolvedReply?.found && !defaultTo && !toManuallyEditedRef.current && !inquiry.contact_email && resolvedSourceSenders[inquiry.id]?.email) {
           setToEmail(resolvedSourceSenders[inquiry.id].email);
         }
       }
 
-      if (cancelled) return;
+      if (cancelled || gen !== initGenRef.current) return;
       if (needsThreadLookup) setThreadResolving(false);
       recordPerf('threadResolvedMs');
       recordPerf('sendEnabledMs');
@@ -764,10 +791,10 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
           const baseCc = !defaultCc ? resolvedReply.cc : parseEmailRecipients(defaultCc);
           const mergedCc = mergeCustomerDefaultCc(finalTo, baseCc, customerDefaultCc, [...DEFAULT_COMPANY_SELF_EMAILS]);
 
-          if (resolvedReply.to.length > 0 && !defaultTo) {
+          if (resolvedReply.to.length > 0 && !defaultTo && !toManuallyEditedRef.current) {
             setToEmail(resolvedReply.to.join(', '));
           }
-          if (mergedCc.length > 0 && !defaultCc) {
+          if (mergedCc.length > 0 && !defaultCc && !ccManuallyEditedRef.current) {
             setCcEmail(mergedCc.join(', '));
             setShowCc(true);
           }
@@ -782,30 +809,17 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
         });
         setReplyLookupReason('found');
         setAmbiguousCandidates([]);
-
-        // Persist smart-matched link in background so future sends use it directly
-        if (resolvedReply.matchedViaSearch && resolvedReply.gmailMessageId && resolvedReply.threadId) {
-          supabase
-            .from('email_inquiry_links')
-            .select('id')
-            .eq('inquiry_id', inquiry.id)
-            .eq('gmail_message_id', resolvedReply.gmailMessageId)
-            .limit(1)
-            .then(({ data: existingLinks }) => {
-              if (!existingLinks || existingLinks.length === 0) {
-                supabase.from('email_inquiry_links').insert({
-                  inquiry_id: inquiry.id,
-                  gmail_message_id: resolvedReply.gmailMessageId,
-                  gmail_thread_id: resolvedReply.threadId,
-                  link_type: isSourcingMode ? (mode === 'india' ? 'india_rfq' : 'generic') : 'customer_inquiry',
-                }).then(() => {}, () => {});
-              }
-            }, () => {});
+        const msgs = resolvedReply.threadMessages || [];
+        setConversationMessages(msgs);
+        setConversationSubject(resolvedReply.conversationSubject || resolvedReply.subject || '');
+        if (resolvedReply.mailbox) setConversationMailbox(resolvedReply.mailbox);
+        if (msgs.length > 0) {
+          setExpandedMsgIds(new Set([msgs[msgs.length - 1].messageId]));
         }
       } else if (!replyTo && (mode === 'price' || mode === 'followup' || mode === 'coa')) {
         setReplyLookupReason(resolvedReply?.reason || 'not_found');
         setAmbiguousCandidates(resolvedReply?.candidates || []);
-        if (customerDefaultCc.length > 0 && !defaultCc) {
+        if (customerDefaultCc.length > 0 && !defaultCc && !ccManuallyEditedRef.current) {
           const manualTo = parseEmailRecipients(defaultTo ?? inquiry.contact_email ?? '');
           const mergedManualCc = mergeCustomerDefaultCc(manualTo, [], customerDefaultCc, [...DEFAULT_COMPANY_SELF_EMAILS]);
           if (mergedManualCc.length > 0) {
@@ -817,10 +831,10 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
         setReplyLookupReason('ambiguous');
         setAmbiguousCandidates(resolvedReply.candidates || []);
       }
-      return () => { cancelled = true; };
     };
 
     initialiseComposer();
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, inquiry.id, supplierInquiriesKey, mode]);
 
@@ -2167,13 +2181,144 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
               </div>
             )}
 
-            {/* Sender identity indicator (non-editable) */}
-            <div className="flex items-center justify-between px-4 py-1.5 bg-gray-50/80 border-b border-gray-100 text-xs">
-              <span className="text-gray-500 font-medium">From:</span>
-              <span className="font-mono text-gray-700 bg-white border border-gray-200 px-2 py-0.5 rounded select-none text-[11px]">
-                Sending from: {displaySenderName} &lt;{displaySender}&gt;
-              </span>
+            {/* Sender identity & Gmail conversation status bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 bg-gray-50/80 border-b border-gray-100 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="text-gray-500 font-medium">From:</span>
+                <span className="font-mono text-gray-700 bg-white border border-gray-200 px-2 py-0.5 rounded select-none text-[11px]">
+                  {displaySenderName} &lt;{displaySender}&gt;
+                </span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
+                  Gmail connection verified
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                {threadResolving && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                    <Loader className="w-3 h-3 animate-spin" /> Finding original conversation…
+                  </span>
+                )}
+                {!threadResolving && replyLookupReason === 'found' && replyThreadMeta.threadId && (
+                  <>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium">
+                      <Check className="w-3 h-3" /> Verified Gmail conversation ({conversationMailbox || displaySender})
+                    </span>
+                    <a
+                      href={`https://mail.google.com/mail/u/0/#all/${replyThreadMeta.threadId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-blue-600 hover:underline font-medium"
+                    >
+                      Open in Gmail <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </>
+                )}
+                {!threadResolving && replyLookupReason === 'ambiguous' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium">
+                    Suggested conversation — confirmation required
+                  </span>
+                )}
+                {!threadResolving && replyLookupReason === 'not_found' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-medium">
+                    New unthreaded email
+                  </span>
+                )}
+                {!threadResolving && replyLookupReason === 'lookup_error' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-medium">
+                    Gmail lookup failed
+                  </span>
+                )}
+              </div>
             </div>
+
+            {/* Gmail-like Conversation Panel (actual retrieved Gmail messages, oldest to newest) */}
+            {conversationMessages.length > 0 && (
+              <div className="border-b border-gray-200 bg-slate-50/70">
+                <button
+                  type="button"
+                  onClick={() => setConversationPanelOpen(o => !o)}
+                  className="w-full flex items-center justify-between px-4 py-2 text-xs hover:bg-slate-100/80 transition"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {conversationPanelOpen ? <ChevronDown className="w-3.5 h-3.5 text-gray-500 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-gray-500 shrink-0" />}
+                    <Mail className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                    <span className="font-semibold text-gray-800 truncate">
+                      {conversationSubject || conversationMessages[0]?.subject || subject}
+                    </span>
+                    <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-white border border-gray-200 text-gray-600 shrink-0">
+                      {conversationMessages.length} message{conversationMessages.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-gray-500 shrink-0 ml-2">
+                    {conversationPanelOpen ? 'Hide thread' : 'Show thread'}
+                  </span>
+                </button>
+                {conversationPanelOpen && (
+                  <div className="px-4 pb-2.5 space-y-1.5 max-h-56 overflow-y-auto">
+                    {conversationMessages.map((msg) => {
+                      const isExpanded = expandedMsgIds.has(msg.messageId);
+                      const toggleExpand = () => {
+                        setExpandedMsgIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(msg.messageId)) next.delete(msg.messageId);
+                          else next.add(msg.messageId);
+                          return next;
+                        });
+                      };
+                      return (
+                        <div key={msg.messageId} className="bg-white border border-gray-200 rounded-md overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={toggleExpand}
+                            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-gray-50 text-xs"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <span className="font-semibold text-gray-900 truncate block">{msg.from || 'Unknown'}</span>
+                              {!isExpanded && (
+                                <span className="text-[11px] text-gray-500 truncate block">{msg.snippet || msg.body}</span>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-gray-500 shrink-0">
+                              {msg.date ? formatJakartaDateTime(msg.date) : ''}
+                            </span>
+                          </button>
+                          {isExpanded && (
+                            <div className="px-3 pb-2.5 pt-1 border-t border-gray-100 text-xs space-y-1.5">
+                              <div className="text-[11px] text-gray-600 space-y-0.5">
+                                <div><span className="font-medium text-gray-500">From:</span> {msg.from || '—'}</div>
+                                <div><span className="font-medium text-gray-500">To:</span> {msg.to || '—'}</div>
+                                {msg.cc && <div><span className="font-medium text-gray-500">Cc:</span> {msg.cc}</div>}
+                                <div><span className="font-medium text-gray-500">Date:</span> {msg.date ? formatJakartaDateTime(msg.date) : '—'}</div>
+                              </div>
+                              {msg.bodyHtml ? (
+                                <div
+                                  className="text-xs text-gray-800 max-h-40 overflow-y-auto prose prose-sm max-w-none"
+                                  dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(msg.bodyHtml, { ADD_ATTR: ['target'] }) }}
+                                />
+                              ) : (
+                                <pre className="text-xs text-gray-800 whitespace-pre-wrap font-sans max-h-40 overflow-y-auto">
+                                  {msg.body || msg.snippet || '(Empty message)'}
+                                </pre>
+                              )}
+                              {msg.attachments && msg.attachments.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-gray-100">
+                                  {msg.attachments.map((att, idx) => (
+                                    <span key={`${msg.messageId}-att-${idx}`} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-gray-100 text-[10px] text-gray-700">
+                                      <Paperclip className="w-2.5 h-2.5" />
+                                      {att.filename}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Blocking error when original customer quotation thread cannot be verified for Follow-up */}
             {mode === 'followup' && followupResolutionError && (
@@ -2197,15 +2342,31 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                       : 'Original Gmail conversation could not be found. Sending as a new email (not threaded) — please verify To and CC recipients.'}
                   </span>
                 </div>
-                <label className="flex items-center gap-2 pl-6 text-[11px] font-medium text-amber-950 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={confirmUnthreadedSend}
-                    onChange={(e) => setConfirmUnthreadedSend(e.target.checked)}
-                    className="rounded border-amber-400 text-amber-700"
-                  />
-                  <span>I understand — send as a new unthreaded email</span>
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
+                  <label className="flex items-center gap-2 text-[11px] font-medium text-amber-950 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={confirmUnthreadedSend}
+                      onChange={(e) => setConfirmUnthreadedSend(e.target.checked)}
+                      className="rounded border-amber-400 text-amber-700"
+                    />
+                    <span>I understand — send as a new unthreaded email</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplyThreadMeta({});
+                      setConversationMessages([]);
+                      setConversationSubject('');
+                      setReplyLookupReason('not_found');
+                      setAmbiguousCandidates([]);
+                      setConfirmUnthreadedSend(true);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-medium bg-white border border-amber-400 text-amber-900 rounded hover:bg-amber-100 shrink-0 cursor-pointer"
+                  >
+                    Send as New Email
+                  </button>
+                </div>
                 {replyLookupReason === 'ambiguous' && ambiguousCandidates.length > 0 && (
                   <div className="space-y-1.5 pl-6 max-h-40 overflow-y-auto">
                     {ambiguousCandidates.map((cand) => (
@@ -2214,7 +2375,10 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                         className="flex items-start justify-between gap-2 p-2 bg-white border border-amber-300 rounded"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="font-semibold text-gray-900 truncate">{cand.subject}</div>
+                          <div className="font-semibold text-gray-900 truncate">
+                            {cand.subject}
+                            {cand.messageCount && cand.messageCount > 1 ? ` (${cand.messageCount} msgs)` : ''}
+                          </div>
                           <div className="text-[11px] text-gray-600 truncate">
                             {cand.from} · {formatJakartaDateTime(cand.date)}
                           </div>
@@ -2230,17 +2394,24 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                           onClick={async () => {
                             const finalTo = cand.to.length > 0 ? cand.to : parseEmailRecipients(inquiry.contact_email ?? '');
                             const mergedCc = mergeCustomerDefaultCc(finalTo, cand.cc, cachedDefaultCc, [...DEFAULT_COMPANY_SELF_EMAILS]);
-                            if (finalTo.length > 0) setToEmail(finalTo.join(', '));
-                            if (mergedCc.length > 0) {
+                            if (finalTo.length > 0 && !toManuallyEditedRef.current) setToEmail(finalTo.join(', '));
+                            if (mergedCc.length > 0 && !ccManuallyEditedRef.current) {
                               setCcEmail(mergedCc.join(', '));
                               setShowCc(true);
                             }
-                            if (cand.replySubject) setSubject(cand.replySubject);
+                            if (cand.replySubject && !subjectManuallyEditedRef.current) setSubject(cand.replySubject);
                             setReplyThreadMeta({
                               threadId: cand.threadId,
                               inReplyTo: cand.inReplyTo,
                               references: cand.references,
                             });
+                            const candMsgs = cand.threadMessages || [];
+                            setConversationMessages(candMsgs);
+                            setConversationSubject(cand.subject || '');
+                            if (cand.mailbox) setConversationMailbox(cand.mailbox);
+                            if (candMsgs.length > 0) {
+                              setExpandedMsgIds(new Set([candMsgs[candMsgs.length - 1].messageId]));
+                            }
                             setReplyLookupReason('found');
                             setConfirmUnthreadedSend(false);
                             setAmbiguousCandidates([]);
@@ -2354,7 +2525,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                     <Check className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
                     <div className="space-y-0.5">
                       <div className="font-semibold text-emerald-900">
-                        Email delivered via Gmail — {formatJakartaDateTime(lastDelivery.sentAt)}
+                        Accepted by Gmail — {formatJakartaDateTime(lastDelivery.sentAt)}
                       </div>
                       <div className="text-[11px] text-emerald-800 flex flex-wrap gap-x-3 gap-y-0.5">
                         <span><strong>To:</strong> {lastDelivery.to.join(', ')}</span>
@@ -2365,9 +2536,20 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                           <span><strong>BCC:</strong> {lastDelivery.bcc.join(', ')}</span>
                         )}
                       </div>
-                      <div className="text-[11px] text-emerald-700 flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
+                      <div className="text-[11px] text-emerald-700 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono">
                         <span>Inquiry: {lastDelivery.inquiryNumbers.join(', ')}</span>
                         <span>Message ID: {lastDelivery.messageId || 'sent'}</span>
+                        {lastDelivery.threadId && <span>Thread ID: {lastDelivery.threadId}</span>}
+                        {(lastDelivery.threadId || lastDelivery.messageId) && (
+                          <a
+                            href={`https://mail.google.com/mail/u/0/#all/${lastDelivery.threadId || lastDelivery.messageId}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-sans text-blue-700 hover:underline font-medium"
+                          >
+                            Open in Gmail <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2382,7 +2564,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                 {lastDelivery.failedLoggingSteps.length > 0 && (
                   <div className="ml-6 p-2 rounded bg-amber-50 border border-amber-300 text-amber-900 flex items-center justify-between gap-2">
                     <span className="text-[11px]">
-                      <strong>Delivered</strong>, but CRM logging failed for:{' '}
+                      <strong>Delivery/reconciliation pending</strong> — Gmail accepted the message, but CRM logging needs sync for:{' '}
                       <span className="font-mono">{lastDelivery.failedLoggingSteps.join(', ')}</span>.
                       Retry logging without resending the email.
                     </span>
@@ -2407,7 +2589,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                   name="to_email"
                   ariaLabel="Recipients"
                   value={toEmail}
-                  onChange={setToEmail}
+                  onChange={(val) => { toManuallyEditedRef.current = true; setToEmail(val); }}
                   placeholder="Recipients (name, company, or email)"
                 />
                 <div className="flex gap-2 ml-2 shrink-0">
@@ -2422,7 +2604,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                     name="cc_email"
                     ariaLabel="Cc (comma-separated)"
                     value={ccEmail}
-                    onChange={setCcEmail}
+                    onChange={(val) => { ccManuallyEditedRef.current = true; setCcEmail(val); }}
                     placeholder="Cc (name, company, or email)"
                   />
                 </div>
@@ -2434,7 +2616,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                     name="bcc_email"
                     ariaLabel="Bcc (comma-separated)"
                     value={bccEmail}
-                    onChange={setBccEmail}
+                    onChange={(val) => { bccManuallyEditedRef.current = true; setBccEmail(val); }}
                     placeholder="Bcc (name, company, or email)"
                   />
                 </div>

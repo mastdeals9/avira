@@ -173,15 +173,26 @@ export function computeGmailReplyAllRecipients(input: ReplyAllInput): ReplyAllRe
 }
 
 /**
+ * Normalizes a reply subject so it has at most one leading "Re: " prefix.
+ */
+export function normalizeReplySubject(subject: string | null | undefined): string {
+  let s = (subject || '').trim().replace(/\s+/g, ' ');
+  if (!s) return '';
+  while (/^re(?:\[\d+\]|\(\d+\))?\s*:\s*/i.test(s)) {
+    s = s.replace(/^re(?:\[\d+\]|\(\d+\))?\s*:\s*/i, '').trim();
+  }
+  return s ? `Re: ${s}` : '';
+}
+
+/**
  * Preserves the original email subject with a single Re: prefix when replying.
  */
 export function buildReplySubject(
   originalSubject: string | null | undefined,
   fallbackSubject: string
 ): string {
-  const clean = (originalSubject || '').trim();
-  if (!clean) return fallbackSubject;
-  return /^re\s*:/i.test(clean) ? clean : `Re: ${clean}`;
+  const normalized = normalizeReplySubject(originalSubject);
+  return normalized || fallbackSubject;
 }
 
 /**

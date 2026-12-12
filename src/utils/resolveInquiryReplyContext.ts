@@ -15,6 +15,28 @@ export type ReplyContextLookupReason =
   | 'ambiguous'
   | 'lookup_error';
 
+export interface ResolvedThreadMessage {
+  messageId: string;
+  threadId: string;
+  subject: string;
+  from: string;
+  to: string;
+  cc?: string;
+  date: string;
+  snippet?: string;
+  body: string;
+  bodyHtml?: string;
+  rfcMessageId?: string;
+  references?: string;
+  attachments?: Array<{
+    attachmentId?: string;
+    filename: string;
+    mimeType?: string;
+    size?: number;
+    storagePath?: string | null;
+  }>;
+}
+
 export interface SmartReplyCandidate {
   threadId: string;
   messageId: string;
@@ -29,6 +51,10 @@ export interface SmartReplyCandidate {
   references?: string;
   score: number;
   matchReasons: string[];
+  hasStrongEvidence?: boolean;
+  messageCount?: number;
+  mailbox?: string;
+  threadMessages?: ResolvedThreadMessage[];
 }
 
 export interface ResolvedInquiryReplyContext {
@@ -45,6 +71,11 @@ export interface ResolvedInquiryReplyContext {
   sourceSenderEmail?: string | null;
   sourceSenderName?: string | null;
   matchedViaSearch?: boolean;
+  matchConfidence?: 'verified' | 'suggested' | 'none' | 'error';
+  mailbox?: string;
+  conversationSubject?: string;
+  messageCount?: number;
+  threadMessages?: ResolvedThreadMessage[];
   candidates?: SmartReplyCandidate[];
 }
 
@@ -103,12 +134,17 @@ export function scoreCustomerConversationCandidate(
     inquiryNumber?: string | null;
     selfEmails?: readonly string[];
   }
-): { score: number; reasons: string[] } {
+): { score: number; reasons: string[]; hasStrongEvidence: boolean } {
   if (isBounceOrNotificationMessage(candidate)) {
-    return { score: -9999, reasons: ['Excluded automated/bounce notification'] };
+    return { score: -9999, reasons: ['Excluded automated/bounce notification'], hasStrongEvidence: false };
+  }
+  const rawSubj = (candidate.subject || '').trim();
+  if (/^(pricing request|india rfq|china rfq)\b/i.test(rawSubj)) {
+    return { score: -9999, reasons: ['Excluded internal sourcing RFQ'], hasStrongEvidence: false };
   }
   let score = 0;
   const reasons: string[] = [];
+  let hasStrongEvidence = false;
 
   const selfSet = new Set(
     (criteria.selfEmails && criteria.selfEmails.length > 0
@@ -150,6 +186,7 @@ export function scoreCustomerConversationCandidate(
   if (prodNorm.length >= 3) {
     if (haystack.includes(prodNorm)) {
       score += 35;
+      hasStrongEvidence = true;
       reasons.push(`Product match (${criteria.productName})`);
     } else {
       const prodTokens = tokenizeSignificant(prodNorm);
@@ -158,6 +195,9 @@ export function scoreCustomerConversationCandidate(
         if (hits.length > 0) {
           const pts = Math.round((hits.length / prodTokens.length) * 30);
           score += pts;
+          if (hits.length >= 2 && hits.length / prodTokens.length >= 0.6) {
+            hasStrongEvidence = true;
+          }
           reasons.push(`Product keywords (${hits.join(', ')})`);
         }
       }
@@ -180,6 +220,7 @@ export function scoreCustomerConversationCandidate(
   const inqNum = (criteria.inquiryNumber || '').trim().toLowerCase();
   if (inqNum && haystack.includes(inqNum)) {
     score += 30;
+    hasStrongEvidence = true;
     reasons.push(`Inquiry # (${criteria.inquiryNumber})`);
   }
 
@@ -187,8 +228,9 @@ export function scoreCustomerConversationCandidate(
   const hintNorm = normalizeSubjectForMatch(criteria.subjectHint);
   const candSubjNorm = normalizeSubjectForMatch(candidate.subject);
   if (hintNorm && candSubjNorm) {
-    if (candSubjNorm === hintNorm || candSubjNorm.includes(hintNorm) || hintNorm.includes(candSubjNorm)) {
+    if (candSubjNorm === hintNorm || (hintNorm.length >= 10 && candSubjNorm.includes(hintNorm)) || (candSubjNorm.length >= 10 && hintNorm.includes(candSubjNorm))) {
       score += 20;
+      hasStrongEvidence = true;
       reasons.push('Subject match');
     } else {
       const hintTokens = tokenizeSignificant(hintNorm);
@@ -208,7 +250,7 @@ export function scoreCustomerConversationCandidate(
     }
   }
 
-  return { score, reasons };
+  return { score, reasons, hasStrongEvidence };
 }
 
 /**
@@ -536,10 +578,35 @@ export async function resolveInquiryReplyContext(params: {
     };
   }
 
-  // Fetch live Gmail headers (Reply-To, To, CC, Message-ID, References)
+  // Fetch live Gmail headers (Reply-To, To, CC, Message-ID, References) & full thread messages
   let liveMsg: any = null;
+  let liveThreadMessages: ResolvedThreadMessage[] = [];
   let lookupReason: ReplyContextLookupReason = 'not_found';
   let ambiguousCandidates: SmartReplyCandidate[] = [];
+
+  const toResolvedThreadMessage = (gm: any): ResolvedThreadMessage => ({
+    messageId: gm.messageId || gm.id || '',
+    threadId: gm.threadId || gmailThreadId || '',
+    subject: gm.subject || '(No Subject)',
+    from: gm.from || '',
+    to: gm.to || '',
+    cc: gm.cc || undefined,
+    date: gm.date || '',
+    snippet: gm.snippet || '',
+    body: gm.body || gm.bodyText || gm.snippet || '',
+    bodyHtml: gm.bodyHtml || undefined,
+    rfcMessageId: gm.rfcMessageId || undefined,
+    references: gm.references || undefined,
+    attachments: Array.isArray(gm.attachments)
+      ? gm.attachments.map((a: any) => ({
+          attachmentId: a.attachmentId,
+          filename: a.filename || a.name || 'Attachment',
+          mimeType: a.mimeType,
+          size: a.size,
+          storagePath: a.storagePath || null,
+        }))
+      : [],
+  });
 
   if (gmailMessageId || gmailThreadId) {
     try {
@@ -557,10 +624,30 @@ export async function resolveInquiryReplyContext(params: {
       if (invokeError) {
         lookupReason = 'lookup_error';
       } else if (msgData?.success) {
-        if (Array.isArray(msgData.thread_messages) && msgData.thread_messages.length > 0) {
-          liveMsg = pickCustomerMessageFromThread(msgData.thread_messages, selfList);
-        } else if (msgData.message) {
-          liveMsg = msgData.message;
+        const rawThreadMsgs: any[] =
+          Array.isArray(msgData.thread_messages) && msgData.thread_messages.length > 0
+            ? msgData.thread_messages
+            : msgData.message
+              ? [msgData.message]
+              : [];
+        if (rawThreadMsgs.length > 0) {
+          const picked =
+            conversationScope === 'customer'
+              ? pickCustomerMessageFromThread(rawThreadMsgs, selfList)
+              : rawThreadMsgs[rawThreadMsgs.length - 1];
+          const pickedSubject = (picked?.subject || '').trim();
+          const pickedFrom = extractEmailAddresses(picked?.from)[0]?.toLowerCase() || '';
+          const isInternalSourcingMsg =
+            conversationScope === 'customer' &&
+            (/^(pricing request|india rfq|china rfq)\b/i.test(pickedSubject) ||
+              pickedFrom === 'kunal@avira.co.id');
+          if (!isInternalSourcingMsg) {
+            liveMsg = picked;
+            liveThreadMessages = rawThreadMsgs.map(toResolvedThreadMessage);
+          } else {
+            gmailMessageId = null;
+            gmailThreadId = null;
+          }
         }
       }
     } catch (err) {
@@ -627,7 +714,7 @@ export async function resolveInquiryReplyContext(params: {
           );
           return { msg: m, ...s };
         })
-        .filter((x) => x.score >= 30)
+        .filter((x) => x.hasStrongEvidence && x.score >= 45)
         .sort((a, b) => b.score - a.score)
         .slice(0, 5);
 
@@ -681,40 +768,16 @@ export async function resolveInquiryReplyContext(params: {
           references: hdrs.references,
           score: item.score,
           matchReasons: item.reasons,
+          hasStrongEvidence: item.hasStrongEvidence,
+          messageCount: threadMsgs.length,
+          mailbox: targetMailbox,
+          threadMessages: threadMsgs.map(toResolvedThreadMessage),
         });
       }
 
-      if (resolvedThreads.length === 1) {
-        const only = resolvedThreads[0];
-        return {
-          found: true,
-          reason: 'found',
-          to: only.to,
-          cc: only.cc,
-          subject: only.replySubject,
-          threadId: only.threadId,
-          inReplyTo: only.inReplyTo,
-          references: only.references,
-          gmailMessageId: only.messageId,
-          matchedViaSearch: true,
-        };
-      } else if (resolvedThreads.length > 1) {
-        const top = resolvedThreads[0];
-        const second = resolvedThreads[1];
-        if (top.score >= 60 && top.score - second.score >= 25) {
-          return {
-            found: true,
-            reason: 'found',
-            to: top.to,
-            cc: top.cc,
-            subject: top.replySubject,
-            threadId: top.threadId,
-            inReplyTo: top.inReplyTo,
-            references: top.references,
-            gmailMessageId: top.messageId,
-            matchedViaSearch: true,
-          };
-        }
+      // Smart search results are suggestions only — never auto-select or auto-persist
+      // an unverified conversation (even when only 1 candidate is returned).
+      if (resolvedThreads.length > 0) {
         lookupReason = 'ambiguous';
         ambiguousCandidates = resolvedThreads;
       }
@@ -731,6 +794,13 @@ export async function resolveInquiryReplyContext(params: {
       to: [],
       cc: [],
       subject: fallbackSubject,
+      mailbox: targetMailbox,
+      matchConfidence:
+        ambiguousCandidates.length > 0
+          ? 'suggested'
+          : lookupReason === 'lookup_error'
+            ? 'error'
+            : 'none',
       candidates: ambiguousCandidates.length > 0 ? ambiguousCandidates : undefined,
     };
   }
@@ -752,7 +822,8 @@ export async function resolveInquiryReplyContext(params: {
   });
 
   const headers = buildReplyHeaders(rfcMessageId, existingRefs);
-  const subject = buildReplySubject(liveMsg?.subject || inboxRow?.subject, fallbackSubject);
+  const rawConvSubject = liveMsg?.subject || inboxRow?.subject || '';
+  const subject = buildReplySubject(rawConvSubject, fallbackSubject);
 
   const sourceSenderEmail =
     extractEmailAddresses(inboxRow?.from_email || liveMsg?.from || '')[0]?.toLowerCase() || null;
@@ -771,6 +842,11 @@ export async function resolveInquiryReplyContext(params: {
     gmailMessageId: liveMsg?.messageId || gmailMessageId || undefined,
     sourceSenderEmail,
     sourceSenderName,
+    matchConfidence: 'verified',
+    mailbox: targetMailbox,
+    conversationSubject: rawConvSubject || subject,
+    messageCount: liveThreadMessages.length,
+    threadMessages: liveThreadMessages,
   };
 }
 
