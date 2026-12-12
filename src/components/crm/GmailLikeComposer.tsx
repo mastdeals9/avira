@@ -30,6 +30,8 @@ import {
   buildIndiaRfqSubject,
   buildChinaRfqEmail,
   buildChinaRfqSubject,
+  isPreloadedQuoteOptionsComplete,
+  mergePreloadedAndRpcQuoteOptions,
   type CustomerQuoteOptionInput,
 } from '../../utils/emailFormatting';
 import { analyzeConsolidatedThreadConsistency } from '../../utils/consolidatedQuotation';
@@ -382,6 +384,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
   const ccManuallyEditedRef = useRef(false);
   const bccManuallyEditedRef = useRef(false);
   const subjectManuallyEditedRef = useRef(false);
+  const generatedFallbackSubjectRef = useRef('');
   const bodyManuallyEditedRef = useRef(false);
   const initGenRef = useRef(0);
   const perfStartRef = useRef<number>(openedAtPerfMs ?? performance.now());
@@ -443,11 +446,17 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
     setConversationPanelOpen(true);
 
     if (mode === 'india') {
-      setSubject(buildIndiaRfqSubject(allInquiries));
+      const s = buildIndiaRfqSubject(allInquiries);
+      generatedFallbackSubjectRef.current = s;
+      setSubject(s);
     } else if (mode === 'china') {
-      setSubject(buildChinaRfqSubject(allInquiries));
+      const s = buildChinaRfqSubject(allInquiries);
+      generatedFallbackSubjectRef.current = s;
+      setSubject(s);
     } else {
-      setSubject(buildSubject(inquiry, mode, replyTo));
+      const s = buildSubject(inquiry, mode, replyTo);
+      generatedFallbackSubjectRef.current = s;
+      setSubject(s);
     }
 
     setReplyThreadMeta({
@@ -468,10 +477,9 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
         setQuoteOptionsSummary(null);
         return {};
       }
-      // If InquiryTableExcel already passed options for all inquiry IDs, avoid a redundant RPC roundtrip
+      // Avoid RPC roundtrip only when preloaded options exist for every inquiry AND include packing + lead_time
       const preloaded = initialOptionsMap || {};
-      const allPreloaded = ids.every(id => Array.isArray(preloaded[id]) && preloaded[id].length > 0);
-      if (allPreloaded) {
+      if (isPreloadedQuoteOptionsComplete(ids, preloaded)) {
         const savedCount = Object.values(preloaded).reduce((acc, arr) => acc + arr.length, 0);
         const includedCount = Object.values(preloaded).reduce(
           (acc, arr) => acc + arr.filter(r => r.include_in_customer_quote !== false && r.selling_price != null && Number(r.selling_price) > 0).length,
@@ -485,20 +493,15 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
       const { data } = await supabase.rpc('get_approved_customer_quote_options', {
         p_inquiry_ids: ids,
       });
-      const map: Record<string, CustomerQuoteOptionInput[]> = { ...preloaded };
+      const map = mergePreloadedAndRpcQuoteOptions(preloaded, (data || []) as any[]);
       let savedCount = 0;
       let includedCount = 0;
-      for (const row of (data || []) as any[]) {
-        if (!row.inquiry_id) continue;
-        savedCount += 1;
-        if (row.include_in_customer_quote !== false && row.selling_price != null && Number(row.selling_price) > 0) {
-          includedCount += 1;
-        }
-        if (!map[row.inquiry_id] || !preloaded[row.inquiry_id]?.length) {
-          if (!map[row.inquiry_id] || map[row.inquiry_id] === preloaded[row.inquiry_id]) {
-            map[row.inquiry_id] = [];
+      for (const arr of Object.values(map)) {
+        for (const row of arr) {
+          savedCount += 1;
+          if (row.include_in_customer_quote !== false && row.selling_price != null && Number(row.selling_price) > 0) {
+            includedCount += 1;
           }
-          map[row.inquiry_id].push(row);
         }
       }
       setQuoteOptionsSummary(savedCount > 0 ? { saved: savedCount, included: includedCount } : null);
@@ -513,7 +516,6 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
     };
 
     const initialiseComposer = async () => {
-      let cancelled = false;
       perfStartRef.current = openedAtPerfMs ?? performance.now();
       bodyManuallyEditedRef.current = false;
       setFollowupResolutionError(null);
@@ -1305,7 +1307,13 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
           toEmails: deduplicateRecipientsAcrossLists({ to: toList, cc: ccList, bcc: bccList }).to,
           cc: deduplicateRecipientsAcrossLists({ to: toList, cc: ccList, bcc: bccList }).cc,
           bcc: deduplicateRecipientsAcrossLists({ to: toList, cc: ccList, bcc: bccList }).bcc,
-          subject,
+          subject:
+            (replyThreadMeta.threadId || replyTo?.threadId) &&
+            !subjectManuallyEditedRef.current &&
+            subject === generatedFallbackSubjectRef.current &&
+            conversationSubject
+              ? normalizeReplySubject(conversationSubject) || subject
+              : subject,
           body: sanitizedBody,
           isHtml: true,
           inquiryId: inquiry.id,
@@ -1341,7 +1349,13 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
             ccList,
             bccList,
             finalRecipientList,
-            subject,
+            subject:
+            (replyThreadMeta.threadId || replyTo?.threadId) &&
+            !subjectManuallyEditedRef.current &&
+            subject === generatedFallbackSubjectRef.current &&
+            conversationSubject
+              ? normalizeReplySubject(conversationSubject) || subject
+              : subject,
             body,
             allAttachmentPaths: [
               ...uploadedFiles.map(f => f.storagePath),

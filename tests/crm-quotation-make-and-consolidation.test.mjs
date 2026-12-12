@@ -163,7 +163,7 @@ test('Scenarios D-F: Consolidated 10-product inquiry produces two tables for par
   const htmlD = fmt.buildConsolidatedQuotationTablesHtml(items10, optsMap);
   const tableMatches = htmlD.match(/<table\b/g) || [];
   assert.equal(tableMatches.length, 2, 'Scenario D: should render exactly two tables (Quoted + Pending)');
-  assert.ok(htmlD.includes('Quoted Price'), 'Scenario D: Table A should include Quoted Price column');
+  assert.ok(htmlD.includes('>Price</th>'), 'Scenario D: Table A should include Price column');
   assert.ok(htmlD.includes('Status'), 'Scenario D: Table B should include Status column');
   assert.ok(htmlD.includes('Pending'), 'Scenario D: Table B rows should show Pending');
   assert.ok(

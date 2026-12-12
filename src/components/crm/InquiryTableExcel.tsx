@@ -304,6 +304,8 @@ export function InquiryTableExcel({
         supplier: string | null;
         selling_price: number | null;
         selling_currency: string | null;
+        packing?: string | null;
+        lead_time?: string | null;
         include_in_customer_quote: boolean | null;
         is_selected: boolean | null;
         source_price?: number | null;
@@ -617,7 +619,7 @@ return () => {
       const { data } = canSeePPrice
         ? await supabase
             .from('crm_inquiry_pricing_options')
-            .select('id, inquiry_id, offered_make, supplier, selling_price, selling_currency, include_in_customer_quote, is_selected, source_price, landed_cost_usd, is_accepted')
+            .select('id, inquiry_id, offered_make, supplier, selling_price, selling_currency, packing, lead_time, include_in_customer_quote, is_selected, source_price, landed_cost_usd, is_accepted')
             .in('inquiry_id', ids)
         : await supabase.rpc('get_inquiry_alternative_sources', { p_inquiry_ids: ids });
       if (cancelled || !Array.isArray(data)) return;

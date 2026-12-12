@@ -394,9 +394,67 @@ export function partitionConsolidatedInquiries<T extends CustomerQuoteInquiryInp
   return { quotedItems, pendingItems };
 }
 
+export function formatCustomerQuantity(quantity?: string | null): string {
+  const trimmed = (quantity || '').trim();
+  if (!trimmed || trimmed === '-' || trimmed === '--' || trimmed === '—') {
+    return 'To be confirmed';
+  }
+  return trimmed;
+}
+
+export function isPreloadedQuoteOptionsComplete(
+  inquiryIds: string[],
+  preloaded: Record<string, CustomerQuoteOptionInput[]> = {}
+): boolean {
+  if (inquiryIds.length === 0) return true;
+  return inquiryIds.every((id) => {
+    const arr = preloaded[id];
+    if (!Array.isArray(arr) || arr.length === 0) return false;
+    return arr.every(
+      (opt) =>
+        Object.prototype.hasOwnProperty.call(opt, 'packing') &&
+        Object.prototype.hasOwnProperty.call(opt, 'lead_time')
+    );
+  });
+}
+
+export function mergePreloadedAndRpcQuoteOptions(
+  preloaded: Record<string, CustomerQuoteOptionInput[]> = {},
+  rpcRows: Array<CustomerQuoteOptionInput & { inquiry_id?: string | null }> = []
+): Record<string, CustomerQuoteOptionInput[]> {
+  const map: Record<string, CustomerQuoteOptionInput[]> = {};
+
+  for (const [inqId, opts] of Object.entries(preloaded)) {
+    if (Array.isArray(opts)) {
+      map[inqId] = opts.map((o) => ({ ...o }));
+    }
+  }
+
+  for (const row of rpcRows) {
+    const inqId = row.inquiry_id;
+    if (!inqId) continue;
+    if (!map[inqId]) map[inqId] = [];
+    const existingIdx = row.id
+      ? map[inqId].findIndex((o) => o.id && o.id === row.id)
+      : -1;
+    if (existingIdx >= 0) {
+      map[inqId][existingIdx] = {
+        ...map[inqId][existingIdx],
+        ...row,
+        packing: row.packing ?? map[inqId][existingIdx].packing ?? null,
+        lead_time: row.lead_time ?? map[inqId][existingIdx].lead_time ?? null,
+      };
+    } else {
+      map[inqId].push({ ...row });
+    }
+  }
+
+  return map;
+}
+
 /**
  * Generates the customer-facing grouped HTML quotation table:
- * Inquiry No. | Product Name | Specification | Quantity | Make | Quoted Price
+ * Inquiry No. | Product Name | Specification | Quantity | Make | Price
  *
  * Strictly excludes internal notes, supplier remarks, landed costs, and margins.
  * Groups visually by inquiry & product while rendering each approved manufacturer
@@ -439,7 +497,7 @@ export function buildCustomerQuotationTableHtml(
           inquiryNumber: inq.inquiry_number || '-',
           productName: inq.product_name || '-',
           specification: (opt.specification || inq.specification || '').trim() || '-',
-          quantity: inq.quantity?.trim() || '-',
+          quantity: formatCustomerQuantity(inq.quantity),
           make: makeLabel,
           packing: (opt.packing || '').trim(),
           leadTime: (opt.lead_time || '').trim(),
@@ -457,7 +515,7 @@ export function buildCustomerQuotationTableHtml(
         inquiryNumber: inq.inquiry_number || '-',
         productName: inq.product_name || '-',
         specification: inq.specification?.trim() || '-',
-        quantity: inq.quantity?.trim() || '-',
+        quantity: formatCustomerQuantity(inq.quantity),
         make: makeLabel,
         packing: '',
         leadTime: '',
@@ -492,7 +550,7 @@ export function buildCustomerQuotationTableHtml(
       <th style="${headerStyle}">Make</th>
       ${hasAnyPacking ? `<th style="${headerStyle}">Packing</th>` : ''}
       ${hasAnyLeadTime ? `<th style="${headerStyle}">Lead Time</th>` : ''}
-      <th style="${headerStyle}">Quoted Price</th>
+      <th style="${headerStyle}">Price</th>
     </tr></thead>
     <tbody>${tableRows.join('')}</tbody>
   </table>`;
@@ -520,7 +578,7 @@ export function buildPendingItemsTableHtml(
       <td style="${cellBase}white-space:nowrap;font-weight:600;">${escapeHtml(inq.inquiry_number || '-')}</td>
       <td style="${cellBase}font-weight:600;">${escapeHtml(inq.product_name || '-')}</td>
       <td style="${cellBase}">${escapeHtml(inq.specification?.trim() || '-')}</td>
-      <td style="${cellBase}white-space:nowrap;">${escapeHtml(inq.quantity?.trim() || '-')}</td>
+      <td style="${cellBase}white-space:nowrap;">${escapeHtml(formatCustomerQuantity(inq.quantity))}</td>
       <td style="${cellBase}">${escapeHtml(makeLabel)}</td>
       <td style="${cellBase}font-weight:600;color:#b45309;white-space:nowrap;">Pending</td>
     </tr>`;
