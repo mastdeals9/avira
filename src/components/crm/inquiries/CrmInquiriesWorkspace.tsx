@@ -16,6 +16,7 @@ import {
   isCustomerFollowupDue,
   isSupplierFollowupDue,
   isInquiryClosed,
+  isInquiryPriceReady,
 } from '../../../utils/sourcingWorkflowStatus';
 import { getJakartaDateBounds } from './inquiryDateRange';
 import {
@@ -364,7 +365,7 @@ export function CrmInquiriesWorkspace({
         });
         break;
       case 'price_ready':
-        list = list.filter((i) => !isInquiryClosed(i as any) && getQuoteStatus(i as any).key === 'ready_to_quote');
+        list = list.filter((i) => isInquiryPriceReady(i as any));
         break;
       case 'quote_sent':
         list = list.filter((i) => !isInquiryClosed(i as any) && isQuotationSent(i as any));

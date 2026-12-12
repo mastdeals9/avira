@@ -205,7 +205,7 @@ test('9 & 10. UI, KPIs, Pipeline, Outbox migration, and Post-Delivery logging ar
   assert.equal(tableSrc.includes('Price + COA Complete'), false);
   assert.equal(tableSrc.includes('Not prepared'), false);
   assert.equal(tableSrc.includes('aggregateParentQuoteStatus'), true);
-  assert.equal(kpiSrc.includes('getQuoteStatus(row as any)'), true);
+  assert.equal(kpiSrc.includes('isInquiryPriceReady(row as any)'), true);
   assert.equal(kpiSrc.includes('isCustomerFollowupDue'), true);
   assert.equal(pipelineSrc.includes('isQuotationSent'), true);
   assert.equal(postDeliverySrc.includes("updateData.pipeline_status = 'in_progress'"), true);

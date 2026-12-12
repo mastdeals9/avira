@@ -6,12 +6,12 @@ import {
   type InquiryDateRangePreset,
 } from './inquiryDateRange';
 import {
-  getQuoteStatus,
   getOperationalStatus,
   isQuotationSent,
   isCustomerFollowupDue,
   isSupplierFollowupDue,
   isInquiryClosed,
+  isInquiryPriceReady,
   hasSourcingStarted,
 } from '../../../utils/sourcingWorkflowStatus';
 
@@ -173,7 +173,7 @@ const KPI_SELECT_FIELDS = `
   price_ready, kunal_price_status, supplier_name, purchase_price, offered_price,
   coa_required, coa_sent, coa_sent_at, sample_required, sample_sent, sample_sent_at,
   agency_letter_required, agency_letter_sent_at, others_required, others_sent_at,
-  next_follow_up, canonical_inquiry_id
+  next_follow_up, canonical_inquiry_id, is_archived
 `;
 
 export function buildInquiryQueryKey(params: InquiryQueryParams): string {
@@ -247,8 +247,7 @@ export function computeKpiCounts(rows: Array<Record<string, any>>): InquiryKpiCo
     total++;
     const isClosed = isInquiryClosed(row as any);
     const isQuoted = isQuotationSent(row as any);
-    const qStatus = getQuoteStatus(row as any);
-    const isReadyToQuote = qStatus.key === 'ready_to_quote';
+    const isPriceReady = isInquiryPriceReady(row as any);
     const hasSupplierSent = hasSourcingStarted(row as any);
     const genuinelyNeedsAction = isInquiryNeedsAttention(row, now);
     const isFollowupDue = isCustomerFollowupDue(row as any, now) || isSupplierFollowupDue(row as any, now);
@@ -266,7 +265,7 @@ export function computeKpiCounts(rows: Array<Record<string, any>>): InquiryKpiCo
         waitingCustomer++;
         quoteSent++;
       }
-      if (isReadyToQuote) {
+      if (isPriceReady) {
         priceReady++;
       }
       if (isFollowupDue) {
@@ -318,11 +317,14 @@ function applyStatusFilter(query: any, statusFilter: string) {
       return query.in('pipeline_status', ['won', 'lost']);
     case 'price_ready':
       return query
-        .not('pipeline_status', 'in', '(won,lost)')
+        .not('pipeline_status', 'in', '(won,lost,deal_won,deal_lost,quoted,quote_sent,price_submitted)')
+        .or('status.is.null,status.not.in.(won,lost,deal_won,deal_lost,price_quoted)')
         .is('canonical_inquiry_id', null)
         .eq('price_ready', true)
         .is('quote_sent_at', null)
-        .or('quote_status.is.null,quote_status.eq.not_sent');
+        .is('price_sent_at', null)
+        .or('price_quoted.is.null,price_quoted.eq.false')
+        .or('quote_status.is.null,quote_status.eq.not_sent,quote_status.eq.draft');
     case 'quote_sent':
     case 'waiting_customer':
       return query
@@ -406,6 +408,10 @@ export function resetInquiriesCacheForTesting(): void {
   lastError = null;
 }
 
+export function getCachedKpiCounts(): InquiryKpiCounts {
+  return activeKpiCounts;
+}
+
 /**
  * Authoritative inquiry fetcher with full server-side filtering, sorting,
  * pagination, per-filter-key caching, single-flight deduplication, and stale-response protection.
@@ -441,7 +447,19 @@ export async function fetchInquiries(options?: Partial<InquiryQueryParams> & { f
 
   const existingInFlight = inFlightRequests.get(queryKey);
   if (existingInFlight) {
-    return existingInFlight;
+    const reuseSeq = ++latestRequestSeq;
+    const rows = await existingInFlight;
+    if (reuseSeq === latestRequestSeq) {
+      const reused = queryCache.get(queryKey);
+      if (reused) {
+        activeRows = reused.rows;
+        activeTotalCount = reused.totalCount;
+        activeKpiCounts = reused.kpiCounts;
+        lastError = null;
+        notifySubscribers();
+      }
+    }
+    return queryCache.get(queryKey)?.rows ?? rows;
   }
 
   const mySeq = ++latestRequestSeq;

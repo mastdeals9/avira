@@ -51,6 +51,7 @@ import {
   isSupplierFollowupDue,
   calculateSourcingAging,
   isQuotationSent,
+  isInquiryPriceReady,
 } from '../../utils/sourcingWorkflowStatus';
 import { uploadOptimizedFile } from '../../services/storage/uploadOptimizationService';
 import { isInquiryQuotationReady, partitionConsolidatedInquiries, type CustomerQuoteOptionInput } from '../../utils/emailFormatting';
@@ -3788,7 +3789,7 @@ return (
                             Duplicate of {inquiries.find(i => i.id === inquiry.canonical_inquiry_id)?.inquiry_number || 'Canonical'}
                           </button>
                         ) : (
-                          inquiry.price_ready && !isQuotationSent(inquiry) && (
+                          isInquiryPriceReady(inquiry as any) && (
                             <span className="text-[10px] font-semibold text-red-600 whitespace-nowrap leading-tight" title="Final price ready — quote can be sent to customer">
                               Price Ready
                             </span>

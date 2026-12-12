@@ -104,19 +104,38 @@ function toPositiveNumber(val: number | string | null | undefined): number | nul
 }
 
 export function isClosedWon(inq: Pick<InquiryStatusInput, 'pipeline_status' | 'status' | 'quote_status'>): boolean {
-  const stage = (inq.pipeline_status || inq.status || '').toLowerCase();
+  const stage = (inq.pipeline_status || '').toLowerCase();
+  const status = (inq.status || '').toLowerCase();
   const qStatus = (inq.quote_status || '').toLowerCase();
-  return stage === 'won' || stage === 'deal_won' || qStatus === 'won';
+  return stage === 'won' || stage === 'deal_won' || status === 'won' || status === 'deal_won' || qStatus === 'won';
 }
 
 export function isClosedLost(inq: Pick<InquiryStatusInput, 'pipeline_status' | 'status' | 'quote_status'>): boolean {
-  const stage = (inq.pipeline_status || inq.status || '').toLowerCase();
+  const stage = (inq.pipeline_status || '').toLowerCase();
+  const status = (inq.status || '').toLowerCase();
   const qStatus = (inq.quote_status || '').toLowerCase();
-  return stage === 'lost' || stage === 'deal_lost' || qStatus === 'lost';
+  return stage === 'lost' || stage === 'deal_lost' || status === 'lost' || status === 'deal_lost' || qStatus === 'lost';
 }
 
 export function isInquiryClosed(inq: Pick<InquiryStatusInput, 'pipeline_status' | 'status' | 'quote_status'>): boolean {
   return isClosedWon(inq) || isClosedLost(inq);
+}
+
+/**
+ * Canonical CRM **Price Ready** business predicate:
+ * true when pricing is ready, the inquiry is not archived/closed/linked-duplicate,
+ * and no customer quotation has been sent yet.
+ * Does NOT require mandatory documents (COA, sample, etc.) to be complete.
+ */
+export function isInquiryPriceReady(
+  inq: InquiryStatusInput & { canonical_inquiry_id?: string | null }
+): boolean {
+  if (inq.price_ready !== true) return false;
+  if (inq.is_archived === true) return false;
+  if (inq.canonical_inquiry_id) return false;
+  if (isInquiryClosed(inq)) return false;
+  if (isQuotationSent(inq)) return false;
+  return true;
 }
 
 /** Returns true when a customer quotation has been successfully sent (persisted). */
