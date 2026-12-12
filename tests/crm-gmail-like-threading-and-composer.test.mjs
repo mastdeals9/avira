@@ -431,3 +431,140 @@ test('12. Legacy unverified customer_inquiry link (created_by=null) with unrelat
   assert.equal(confirmedRes.threadId, jakartaThreadId);
   assert.equal(confirmedRes.matchConfidence, 'verified');
 });
+
+test('13. INQ-26-0159 full-history saved mail_subject search finds older Sales thread, preserves Re: subject & headers, and ignores Jakarta catch-up', async () => {
+  const queriesSeen = [];
+  const origThreadId = 'thread-orig-0159';
+  const origMsg = {
+    messageId: 'msg-orig-0159',
+    threadId: origThreadId,
+    rfcMessageId: '<orig-0159@mbf.co.id>',
+    references: '<root-0159@mbf.co.id>',
+    subject: 'Re: Sourcing - Project Percepatan Diversifikasi BB API ( Relaksasi Regulasi BPOM )',
+    from: 'Adam Setiono <adam.setiono@mbf.co.id>',
+    to: 'sales@avira.co.id',
+    cc: 'shely.pransischa@mbf.co.id',
+    date: '2026-12-04T06:30:00Z', // Older than 7 days
+    snippet: 'Dear Avira team, please share quotation for our diversification project.',
+    body: 'Dear Avira team, please share quotation for our diversification project.',
+  };
+  const jakartaMsg = {
+    messageId: '1a262b35287b63e6',
+    threadId: '1a25f6bf562b84b2',
+    subject: 'Re: Silaturahmi & Brief Catch-Up in Jakarta (Dec 16–17) – PT Avira Parama Farma',
+    from: 'Adam Setiono <adam.setiono@mbf.co.id>',
+    to: 'sales@avira.co.id',
+    date: new Date().toISOString(),
+    snippet: 'Brief catch-up in Jakarta Dec 16-17',
+    body: 'Brief catch-up in Jakarta Dec 16-17',
+  };
+
+  const mockSupabase = {
+    from(table) {
+      const builder = {
+        select() { return builder; },
+        eq() { return builder; },
+        in() { return builder; },
+        ilike() { return builder; },
+        order() { return builder; },
+        limit() { return builder; },
+        maybeSingle() { return Promise.resolve({ data: null, error: null }); },
+        then(resolve) { return Promise.resolve({ data: [], error: null }).then(resolve); },
+      };
+      return builder;
+    },
+    functions: {
+      async invoke(fnName, { body }) {
+        if (fnName === 'gmail-inbox-list') {
+          queriesSeen.push(body.query);
+          // Older 2026-12-04 thread is only matched when NOT restricted to newer_than:7d
+          if (body.query.includes('subject:"Sourcing - Project Percepatan Diversifikasi BB API ( Relaksasi Regulasi BPOM )"') && !body.query.includes('newer_than:7d')) {
+            return { data: { success: true, messages: [origMsg] }, error: null };
+          }
+          if (body.query.includes('newer_than:7d')) {
+            return { data: { success: true, messages: [jakartaMsg] }, error: null };
+          }
+          return { data: { success: true, messages: [] }, error: null };
+        }
+        if (fnName === 'gmail-inbox-message') {
+          const tId = body.threadId || body.messageId;
+          if (tId === origThreadId || tId === 'msg-orig-0159') {
+            return { data: { success: true, message: origMsg, thread_messages: [origMsg] }, error: null };
+          }
+          if (tId === jakartaMsg.threadId || tId === jakartaMsg.messageId) {
+            return { data: { success: true, message: jakartaMsg, thread_messages: [jakartaMsg] }, error: null };
+          }
+        }
+        return { data: { success: false }, error: null };
+      },
+    },
+  };
+
+  const resolver = loadTsModule('src/utils/resolveInquiryReplyContext.ts', {
+    '../lib/supabase': { supabase: mockSupabase },
+  });
+
+  const res = await resolver.resolveInquiryReplyContext(INQ_0159_CRITERIA);
+  assert.ok(
+    queriesSeen.some(
+      (q) =>
+        q.includes('subject:"Sourcing - Project Percepatan Diversifikasi BB API ( Relaksasi Regulasi BPOM )"') &&
+        !q.includes('newer_than:7d')
+    ),
+    'Must search full Sales mailbox history using saved subject without newer_than:7d'
+  );
+  assert.equal(res.found, true);
+  assert.equal(res.reason, 'found');
+  assert.equal(res.matchConfidence, 'verified');
+  assert.equal(res.threadId, origThreadId);
+  assert.equal(
+    res.subject,
+    'Re: Sourcing - Project Percepatan Diversifikasi BB API ( Relaksasi Regulasi BPOM )'
+  );
+  assert.equal(res.inReplyTo, '<orig-0159@mbf.co.id>');
+  assert.equal(res.references, '<root-0159@mbf.co.id> <orig-0159@mbf.co.id>');
+  assert.deepEqual(res.to, ['adam.setiono@mbf.co.id']);
+  assert.deepEqual(res.cc, ['shely.pransischa@mbf.co.id']);
+  assert.equal(res.threadMessages?.length, 1);
+  assert.equal(res.matchedViaSearch, undefined);
+});
+
+test('14. Multiple strongly verified threads with same subject require explicit user selection', async () => {
+  const m1 = {
+    messageId: 'msg-dup-1',
+    threadId: 'thread-dup-1',
+    subject: 'Re: Sourcing - Project Percepatan Diversifikasi BB API ( Relaksasi Regulasi BPOM )',
+    from: 'adam.setiono@mbf.co.id',
+    to: 'sales@avira.co.id',
+    date: '2026-12-04T06:30:00Z',
+    snippet: 'Thread 1',
+    body: 'Thread 1',
+  };
+  const m2 = {
+    messageId: 'msg-dup-2',
+    threadId: 'thread-dup-2',
+    subject: 'Re: Sourcing - Project Percepatan Diversifikasi BB API ( Relaksasi Regulasi BPOM )',
+    from: 'shely.pransischa@mbf.co.id',
+    to: 'sales@avira.co.id',
+    date: '2026-12-04T07:30:00Z',
+    snippet: 'Thread 2',
+    body: 'Thread 2',
+  };
+
+  const mockSupabase = makeSupabaseMock({
+    gmailListMessages: [m1, m2],
+    gmailThreadsById: {
+      'thread-dup-1': [m1],
+      'thread-dup-2': [m2],
+    },
+  });
+
+  const resolver = loadTsModule('src/utils/resolveInquiryReplyContext.ts', {
+    '../lib/supabase': { supabase: mockSupabase },
+  });
+
+  const res = await resolver.resolveInquiryReplyContext(INQ_0159_CRITERIA);
+  assert.equal(res.found, false);
+  assert.equal(res.reason, 'ambiguous');
+  assert.equal(res.candidates?.length, 2);
+});

@@ -52,6 +52,7 @@ export interface SmartReplyCandidate {
   score: number;
   matchReasons: string[];
   hasStrongEvidence?: boolean;
+  isStronglyVerified?: boolean;
   messageCount?: number;
   mailbox?: string;
   threadMessages?: ResolvedThreadMessage[];
@@ -134,17 +135,19 @@ export function scoreCustomerConversationCandidate(
     inquiryNumber?: string | null;
     selfEmails?: readonly string[];
   }
-): { score: number; reasons: string[]; hasStrongEvidence: boolean } {
+): { score: number; reasons: string[]; hasStrongEvidence: boolean; hasVerifiedParticipant: boolean; hasExactSubjectMatch: boolean } {
   if (isBounceOrNotificationMessage(candidate)) {
-    return { score: -9999, reasons: ['Excluded automated/bounce notification'], hasStrongEvidence: false };
+    return { score: -9999, reasons: ['Excluded automated/bounce notification'], hasStrongEvidence: false, hasVerifiedParticipant: false, hasExactSubjectMatch: false };
   }
   const rawSubj = (candidate.subject || '').trim();
   if (/^(pricing request|india rfq|china rfq)\b/i.test(rawSubj)) {
-    return { score: -9999, reasons: ['Excluded internal sourcing RFQ'], hasStrongEvidence: false };
+    return { score: -9999, reasons: ['Excluded internal sourcing RFQ'], hasStrongEvidence: false, hasVerifiedParticipant: false, hasExactSubjectMatch: false };
   }
   let score = 0;
   const reasons: string[] = [];
   let hasStrongEvidence = false;
+  let hasVerifiedParticipant = false;
+  let hasExactSubjectMatch = false;
 
   const selfSet = new Set(
     (criteria.selfEmails && criteria.selfEmails.length > 0
@@ -161,23 +164,28 @@ export function scoreCustomerConversationCandidate(
     ...extractEmailAddresses(candidate.cc),
   ].map((e) => e.toLowerCase());
 
-  // 1. Contact email / domain match
-  const targetEmail = extractEmailAddresses(criteria.contactEmail)[0]?.toLowerCase() || '';
-  if (targetEmail) {
-    if (participantEmails.includes(targetEmail)) {
-      score += 45;
-      reasons.push(`Contact email (${targetEmail})`);
-    } else {
-      const targetDomain = targetEmail.split('@')[1] || '';
-      if (
-        targetDomain &&
-        !targetDomain.endsWith('gmail.com') &&
-        !targetDomain.endsWith('yahoo.com') &&
-        participantEmails.some((e) => e.endsWith(`@${targetDomain}`) && !selfSet.has(e))
-      ) {
-        score += 25;
-        reasons.push(`Customer domain (@${targetDomain})`);
-      }
+  // 1. Contact email / domain match (supports comma-separated contact_email lists)
+  const targetEmails = extractEmailAddresses(criteria.contactEmail).map((e) => e.toLowerCase());
+  const matchedEmail = targetEmails.find((te) => participantEmails.includes(te));
+  if (matchedEmail) {
+    score += 45;
+    hasVerifiedParticipant = true;
+    reasons.push(`Contact email (${matchedEmail})`);
+  } else if (targetEmails.length > 0) {
+    const targetDomains = Array.from(
+      new Set(
+        targetEmails
+          .map((te) => te.split('@')[1] || '')
+          .filter((d) => d && !d.endsWith('gmail.com') && !d.endsWith('yahoo.com') && !d.endsWith('hotmail.com') && !d.endsWith('outlook.com'))
+      )
+    );
+    const matchedDomain = targetDomains.find((d) =>
+      participantEmails.some((e) => e.endsWith(`@${d}`) && !selfSet.has(e))
+    );
+    if (matchedDomain) {
+      score += 25;
+      hasVerifiedParticipant = true;
+      reasons.push(`Customer domain (@${matchedDomain})`);
     }
   }
 
@@ -228,7 +236,12 @@ export function scoreCustomerConversationCandidate(
   const hintNorm = normalizeSubjectForMatch(criteria.subjectHint);
   const candSubjNorm = normalizeSubjectForMatch(candidate.subject);
   if (hintNorm && candSubjNorm) {
-    if (candSubjNorm === hintNorm || (hintNorm.length >= 10 && candSubjNorm.includes(hintNorm)) || (candSubjNorm.length >= 10 && hintNorm.includes(candSubjNorm))) {
+    if (candSubjNorm === hintNorm) {
+      score += 30;
+      hasStrongEvidence = true;
+      hasExactSubjectMatch = true;
+      reasons.push('Exact subject match');
+    } else if ((hintNorm.length >= 10 && candSubjNorm.includes(hintNorm)) || (candSubjNorm.length >= 10 && hintNorm.includes(candSubjNorm))) {
       score += 20;
       hasStrongEvidence = true;
       reasons.push('Subject match');
@@ -250,7 +263,7 @@ export function scoreCustomerConversationCandidate(
     }
   }
 
-  return { score, reasons, hasStrongEvidence };
+  return { score, reasons, hasStrongEvidence, hasVerifiedParticipant, hasExactSubjectMatch };
 }
 
 /**
@@ -696,8 +709,28 @@ export async function resolveInquiryReplyContext(params: {
 
   if (!liveMsg && !inboxRow && hasSmartSignals) {
     try {
-      // Multi-signal search across last 7 days (including archived emails) in sales@avira.co.id
+      // 1. Full-history search using the inquiry's saved mail_subject / email_subject
+      //    (NOT restricted to newer_than:7d so older inquiry threads are always found).
       const queries: string[] = [];
+      const contactEmails = extractEmailAddresses(contactEmail).map((e) => e.toLowerCase());
+      const cleanSubjectForQuery = searchSubject
+        .replace(/^(?:(?:re|fw|fwd)(?:\[\d+\]|\(\d+\))?\s*:\s*)+/i, '')
+        .replace(/"/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (cleanSubjectForQuery.length >= 4) {
+        if (contactEmails.length > 0) {
+          const contactClause = contactEmails
+            .slice(0, 4)
+            .map((e) => `from:${e} OR to:${e} OR cc:${e}`)
+            .join(' OR ');
+          queries.push(`subject:"${cleanSubjectForQuery}" (${contactClause})`);
+        }
+        queries.push(`subject:"${cleanSubjectForQuery}"`);
+      }
+
+      // 2. Secondary recent multi-signal search (last 7 days) for product/company/contact
       if (searchFromEmail) {
         queries.push(`newer_than:7d (from:(${searchFromEmail}) OR to:(${searchFromEmail}))`);
       }
@@ -705,13 +738,9 @@ export async function resolveInquiryReplyContext(params: {
       if (prodTokens.length > 0) {
         queries.push(`newer_than:7d (${prodTokens.join(' ')})`);
       }
-      const compTokens = tokenizeSignificant(companyName).slice(0, 2);
-      if (compTokens.length > 0) {
-        queries.push(`newer_than:7d (${compTokens.join(' ')})`);
-      }
 
       const rawMap = new Map<string, any>();
-      for (const q of queries.slice(0, 3)) {
+      for (const q of queries.slice(0, 4)) {
         const { data: listData } = await supabase.functions.invoke('gmail-inbox-list', {
           body: {
             account: 'crm',
@@ -792,6 +821,41 @@ export async function resolveInquiryReplyContext(params: {
           targetMsg.rfcMessageId || undefined,
           targetMsg.references || undefined
         );
+
+        const normHint = normalizeSubjectForMatch(subjectHint);
+        const threadHasExactSubject = Boolean(
+          normHint && threadMsgs.some((m) => normalizeSubjectForMatch(m.subject) === normHint)
+        );
+        const threadHasVerifiedParticipant = threadMsgs.some((m) =>
+          scoreCustomerConversationCandidate(
+            {
+              subject: m.subject,
+              snippet: m.snippet || m.body,
+              from: m.from,
+              replyTo: m.replyTo,
+              to: m.to,
+              cc: m.cc,
+              date: m.date,
+            },
+            {
+              contactEmail,
+              productName,
+              companyName,
+              subjectHint,
+              inquiryNumber,
+              selfEmails: selfList,
+            }
+          ).hasVerifiedParticipant
+        );
+        const isInternalRfq =
+          /^(pricing request|india rfq|china rfq)\b/i.test((targetMsg.subject || '').trim()) ||
+          extractEmailAddresses(targetMsg.from)[0]?.toLowerCase() === 'kunal@avira.co.id';
+        const isStronglyVerified =
+          conversationScope === 'customer' &&
+          !isInternalRfq &&
+          threadHasExactSubject &&
+          threadHasVerifiedParticipant;
+
         resolvedThreads.push({
           threadId: targetMsg.threadId || item.msg.threadId || item.msg.messageId,
           messageId: targetMsg.messageId || item.msg.messageId,
@@ -807,14 +871,34 @@ export async function resolveInquiryReplyContext(params: {
           score: item.score,
           matchReasons: item.reasons,
           hasStrongEvidence: item.hasStrongEvidence,
+          isStronglyVerified,
           messageCount: threadMsgs.length,
           mailbox: targetMailbox,
           threadMessages: threadMsgs.map(toResolvedThreadMessage),
         });
       }
 
-      // Smart search results are suggestions only — never auto-select or auto-persist
-      // an unverified conversation (even when only 1 candidate is returned).
+      const stronglyVerified = resolvedThreads.filter((c) => c.isStronglyVerified);
+      if (stronglyVerified.length === 1) {
+        const only = stronglyVerified[0];
+        return {
+          found: true,
+          reason: 'found',
+          to: only.to,
+          cc: only.cc,
+          subject: only.replySubject,
+          threadId: only.threadId,
+          inReplyTo: only.inReplyTo,
+          references: only.references,
+          gmailMessageId: only.messageId,
+          matchConfidence: 'verified',
+          mailbox: targetMailbox,
+          conversationSubject: only.subject,
+          messageCount: only.messageCount,
+          threadMessages: only.threadMessages,
+        };
+      }
+
       if (resolvedThreads.length > 0) {
         lookupReason = 'ambiguous';
         ambiguousCandidates = resolvedThreads;
