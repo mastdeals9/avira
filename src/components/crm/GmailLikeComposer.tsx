@@ -2423,11 +2423,13 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                               .eq('gmail_message_id', cand.messageId)
                               .limit(1);
                             if (!existingLinks || existingLinks.length === 0) {
+                              const { data: authData } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
                               await supabase.from('email_inquiry_links').insert({
                                 inquiry_id: inquiry.id,
                                 gmail_message_id: cand.messageId,
                                 gmail_thread_id: cand.threadId,
                                 link_type: 'customer_inquiry',
+                                ...(authData?.user?.id ? { created_by: authData.user.id } : {}),
                               }).then(() => {}, () => {});
                             }
                           }}

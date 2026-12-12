@@ -375,6 +375,7 @@ export async function resolveInquiryReplyContext(params: {
 
   let gmailMessageId: string | null = inboxRow?.message_id || null;
   let gmailThreadId: string | null = inboxRow?.thread_id || null;
+  let linkRequiresContentValidation = false;
 
   if (!gmailMessageId && !gmailThreadId) {
     if (conversationScope === 'sourcing') {
@@ -535,7 +536,7 @@ export async function resolveInquiryReplyContext(params: {
       const [{ data: linkRows }, { data: supplierReviews }] = await Promise.all([
         supabase
           .from('email_inquiry_links')
-          .select('gmail_message_id, gmail_thread_id, link_type, created_at')
+          .select('gmail_message_id, gmail_thread_id, link_type, created_by, created_at')
           .eq('inquiry_id', inquiryId)
           .in('link_type', ['customer_inquiry', 'customer_quote', 'generic'])
           .order('created_at', { ascending: false })
@@ -550,10 +551,21 @@ export async function resolveInquiryReplyContext(params: {
         if (r.gmail_message_id) supplierIds.add(r.gmail_message_id);
         if (r.gmail_thread_id) supplierIds.add(r.gmail_thread_id);
       }
-      const preferred = selectPreferredCustomerLink(linkRows || [], supplierIds);
+      const preferred = selectPreferredCustomerLink(linkRows || [], supplierIds) as {
+        gmail_message_id?: string | null;
+        gmail_thread_id?: string | null;
+        link_type?: string | null;
+        created_by?: string | null;
+      } | null;
       if (preferred) {
         gmailMessageId = preferred.gmail_message_id || null;
         gmailThreadId = preferred.gmail_thread_id || null;
+        const lt = String(preferred.link_type || '').toLowerCase();
+        // Legacy/auto-guessed links (created_by == null, not customer_quote, not in crm_email_inbox)
+        // must pass content validation before being accepted as a verified customer thread.
+        if (lt !== 'customer_quote' && !preferred.created_by) {
+          linkRequiresContentValidation = true;
+        }
       }
     }
   }
@@ -641,7 +653,33 @@ export async function resolveInquiryReplyContext(params: {
             conversationScope === 'customer' &&
             (/^(pricing request|india rfq|china rfq)\b/i.test(pickedSubject) ||
               pickedFrom === 'kunal@avira.co.id');
-          if (!isInternalSourcingMsg) {
+          const failsLegacyLinkValidation =
+            conversationScope === 'customer' &&
+            linkRequiresContentValidation &&
+            !rawThreadMsgs.some((m) => {
+              const s = scoreCustomerConversationCandidate(
+                {
+                  subject: m.subject,
+                  snippet: m.snippet || m.body,
+                  from: m.from,
+                  replyTo: m.replyTo,
+                  to: m.to,
+                  cc: m.cc,
+                  date: m.date,
+                },
+                {
+                  contactEmail,
+                  productName,
+                  companyName,
+                  subjectHint,
+                  inquiryNumber,
+                  selfEmails: selfList,
+                }
+              );
+              return s.hasStrongEvidence && s.score >= 45;
+            });
+
+          if (!isInternalSourcingMsg && !failsLegacyLinkValidation) {
             liveMsg = picked;
             liveThreadMessages = rawThreadMsgs.map(toResolvedThreadMessage);
           } else {

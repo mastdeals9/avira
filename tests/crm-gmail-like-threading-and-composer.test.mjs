@@ -349,3 +349,85 @@ test('11. Inquiry Context Timeline & Drawer retrieve verified Gmail threads sepa
   assert.match(drawerSrc, /buildVerifiedThreadTargets\(/);
   assert.match(drawerSrc, /deduplicateConversationEvents\(/);
 });
+
+test('12. Legacy unverified customer_inquiry link (created_by=null) with unrelated subject is rejected; user-confirmed link works', async () => {
+  const jakartaThreadId = '1a25f6bf562b84b2';
+  const jakartaMsg = {
+    messageId: '1a262b35287b63e6',
+    threadId: jakartaThreadId,
+    subject: 'Re: Silaturahmi & Brief Catch-Up in Jakarta (Dec 16–17) – PT Avira Parama Farma',
+    from: 'Adam Setiono <adam.setiono@mbf.co.id>',
+    to: 'sales@avira.co.id',
+    date: '2026-12-10T10:07:20Z',
+    snippet: 'Brief catch-up in Jakarta Dec 16-17',
+    body: 'Brief catch-up in Jakarta Dec 16-17',
+  };
+
+  const unverifiedSupabase = makeSupabaseMock({
+    emailLinks: [
+      {
+        inquiry_id: INQ_0159_CRITERIA.inquiryId,
+        gmail_message_id: '1a262b35287b63e6',
+        gmail_thread_id: jakartaThreadId,
+        link_type: 'customer_inquiry',
+        created_by: null,
+      },
+    ],
+    gmailThreadsById: { [jakartaThreadId]: [jakartaMsg] },
+  });
+  const resolver1 = loadTsModule('src/utils/resolveInquiryReplyContext.ts', {
+    '../lib/supabase': { supabase: unverifiedSupabase },
+  });
+
+  const rejectedRes = await resolver1.resolveInquiryReplyContext(INQ_0159_CRITERIA);
+  assert.equal(rejectedRes.found, false);
+  assert.equal(rejectedRes.threadId, undefined);
+
+  // buildVerifiedThreadTargets flags unverified legacy links for validation and excludes them when requested
+  const flaggedTargets = convUtils.buildVerifiedThreadTargets({
+    links: [
+      {
+        gmail_message_id: '1a262b35287b63e6',
+        gmail_thread_id: jakartaThreadId,
+        link_type: 'customer_inquiry',
+        created_by: null,
+      },
+    ],
+  });
+  assert.equal(flaggedTargets.length, 1);
+  assert.equal(flaggedTargets[0].requiresValidation, true);
+
+  const excludedTargets = convUtils.buildVerifiedThreadTargets({
+    links: [
+      {
+        gmail_message_id: '1a262b35287b63e6',
+        gmail_thread_id: jakartaThreadId,
+        link_type: 'customer_inquiry',
+        created_by: null,
+      },
+    ],
+    excludeUnverifiedLegacyLinks: true,
+  });
+  assert.equal(excludedTargets.length, 0);
+
+  // Explicitly user-confirmed link (created_by != null) still resolves as verified
+  const confirmedSupabase = makeSupabaseMock({
+    emailLinks: [
+      {
+        inquiry_id: INQ_0159_CRITERIA.inquiryId,
+        gmail_message_id: '1a262b35287b63e6',
+        gmail_thread_id: jakartaThreadId,
+        link_type: 'customer_inquiry',
+        created_by: '1075a773-bb55-4296-bc71-af2eab9a0780',
+      },
+    ],
+    gmailThreadsById: { [jakartaThreadId]: [jakartaMsg] },
+  });
+  const resolver2 = loadTsModule('src/utils/resolveInquiryReplyContext.ts', {
+    '../lib/supabase': { supabase: confirmedSupabase },
+  });
+  const confirmedRes = await resolver2.resolveInquiryReplyContext(INQ_0159_CRITERIA);
+  assert.equal(confirmedRes.found, true);
+  assert.equal(confirmedRes.threadId, jakartaThreadId);
+  assert.equal(confirmedRes.matchConfidence, 'verified');
+});

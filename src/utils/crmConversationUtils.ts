@@ -82,6 +82,7 @@ export interface VerifiedThreadTarget {
   messageId?: string;
   correspondenceClass: 'customer' | 'supplier';
   mailbox: 'sales@avira.co.id' | 'kunal@avira.co.id';
+  requiresValidation?: boolean;
 }
 
 /**
@@ -89,16 +90,20 @@ export interface VerifiedThreadTarget {
  * email_inquiry_links, source inbox records, and optional AI review evidence.
  * Strictly separates customer correspondence (sales@avira.co.id) from
  * supplier sourcing correspondence (kunal@avira.co.id).
+ * Legacy unverified customer links (created_by == null, not customer_quote, not sourceInbox)
+ * are flagged with `requiresValidation: true` (or excluded when `excludeUnverifiedLegacyLinks` is set).
  */
 export function buildVerifiedThreadTargets(params: {
   links?: Array<{
     gmail_message_id?: string | null;
     gmail_thread_id?: string | null;
     link_type?: string | null;
+    created_by?: string | null;
   }>;
   supplierThreadOrMsgIds?: ReadonlySet<string>;
   sourceInbox?: { message_id?: string | null; thread_id?: string | null } | null;
   reviewEvidence?: { messageId?: string | null; threadId?: string | null } | null;
+  excludeUnverifiedLegacyLinks?: boolean;
 }): VerifiedThreadTarget[] {
   const byThreadKey = new Map<string, VerifiedThreadTarget>();
   const supplierIds = params.supplierThreadOrMsgIds ?? new Set<string>();
@@ -106,22 +111,31 @@ export function buildVerifiedThreadTargets(params: {
   const register = (
     threadId: string | null | undefined,
     messageId: string | null | undefined,
-    correspondenceClass: 'customer' | 'supplier'
+    correspondenceClass: 'customer' | 'supplier',
+    requiresValidation = false
   ) => {
     const tId = (threadId || messageId || '').trim();
     if (!tId) return;
     const key = `${correspondenceClass}:${tId}`;
-    if (byThreadKey.has(key)) return;
+    const existing = byThreadKey.get(key);
+    if (existing) {
+      // Authoritative source (requiresValidation=false) upgrades an earlier unverified entry
+      if (!requiresValidation && existing.requiresValidation) {
+        existing.requiresValidation = false;
+      }
+      return;
+    }
     byThreadKey.set(key, {
       threadId: tId,
       messageId: messageId || undefined,
       correspondenceClass,
       mailbox: correspondenceClass === 'supplier' ? 'kunal@avira.co.id' : 'sales@avira.co.id',
+      requiresValidation,
     });
   };
 
   if (params.sourceInbox?.thread_id || params.sourceInbox?.message_id) {
-    register(params.sourceInbox.thread_id, params.sourceInbox.message_id, 'customer');
+    register(params.sourceInbox.thread_id, params.sourceInbox.message_id, 'customer', false);
   }
 
   for (const l of params.links || []) {
@@ -132,14 +146,18 @@ export function buildVerifiedThreadTargets(params: {
       (l.gmail_thread_id && supplierIds.has(l.gmail_thread_id)) ||
       (l.gmail_message_id && supplierIds.has(l.gmail_message_id));
     if (isSupplier) {
-      register(l.gmail_thread_id, l.gmail_message_id, 'supplier');
+      register(l.gmail_thread_id, l.gmail_message_id, 'supplier', false);
     } else if (lt === 'customer_inquiry' || lt === 'customer_quote' || lt === 'generic') {
-      register(l.gmail_thread_id, l.gmail_message_id, 'customer');
+      const isAuthoritative = lt === 'customer_quote' || Boolean(l.created_by);
+      if (params.excludeUnverifiedLegacyLinks && !isAuthoritative) {
+        continue;
+      }
+      register(l.gmail_thread_id, l.gmail_message_id, 'customer', !isAuthoritative);
     }
   }
 
   if (params.reviewEvidence?.threadId || params.reviewEvidence?.messageId) {
-    register(params.reviewEvidence.threadId, params.reviewEvidence.messageId, 'supplier');
+    register(params.reviewEvidence.threadId, params.reviewEvidence.messageId, 'supplier', false);
   }
 
   return Array.from(byThreadKey.values());

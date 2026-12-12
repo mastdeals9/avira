@@ -49,6 +49,7 @@ import {
   deduplicateConversationEvents,
   type EmailCorrespondenceClass,
 } from '../../../utils/crmConversationUtils';
+import { scoreCustomerConversationCandidate } from '../../../utils/resolveInquiryReplyContext';
 
 interface InquiryDetail {
   id: string;
@@ -336,7 +337,7 @@ export function CrmInquiryDrawer({ isOpen, onClose, inquiry, onRefresh, onOpenCu
       const [{ data: inqLinks }, { data: emailActs }, { data: supplierReviewRows }] = await Promise.all([
         supabase
           .from('email_inquiry_links')
-          .select('gmail_message_id, gmail_thread_id, link_type')
+          .select('gmail_message_id, gmail_thread_id, link_type, created_by')
           .eq('inquiry_id', inquiryId),
         supabase
           .from('crm_email_activities')
@@ -380,6 +381,29 @@ export function CrmInquiryDrawer({ isOpen, onClose, inquiry, onRefresh, onOpenCu
                 : threadData?.success && threadData.message
                   ? [threadData.message]
                   : [];
+            if (target.requiresValidation) {
+              const hasStrongMatch = msgs.some((gm: any) =>
+                scoreCustomerConversationCandidate(
+                  {
+                    subject: gm.subject,
+                    snippet: gm.snippet || gm.body,
+                    from: gm.from,
+                    replyTo: gm.replyTo,
+                    to: gm.to,
+                    cc: gm.cc,
+                    date: gm.date,
+                  },
+                  {
+                    contactEmail: inquiry?.contact_email,
+                    productName: inquiry?.product_name,
+                    companyName: inquiry?.company_name,
+                    subjectHint: (inquiry as any)?.mail_subject,
+                    inquiryNumber: inquiry?.inquiry_number,
+                  }
+                ).hasStrongEvidence
+              );
+              if (!hasStrongMatch) return;
+            }
             if (msgs.length > 0) {
               hasLoadedGmailThread = true;
               msgs.forEach((gm: any) => {
