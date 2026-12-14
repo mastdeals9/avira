@@ -8,6 +8,10 @@ import { StatCard, StatCardGrid, SectionCard, StatusChip, EmptyState, taxPayment
 import { getEffectiveExpensePostingStates, isEffectiveExpensePosting } from '../../../services/expensePostingLifecycle';
 import { calculateRecognizedPPh } from '../../../utils/taxCalculations';
 import { showToast } from '../../ToastNotification';
+import {
+  resolveAllExpenseJournals,
+  type PaymentJournalRef,
+} from '../../../utils/pphRegisterJournals';
 
 type PphType = 'PPh21' | 'PPh22' | 'PPh23' | 'PPh4(2)' | 'PPh_Unifikasi';
 
@@ -59,7 +63,9 @@ interface SourceLine {
   journal_reference: string | null;
   journal_id: string | null;
   posting_date: string | null;
+  journal_date?: string | null;
   journal_status: string | null;
+  payment_journals?: PaymentJournalRef[];
   tax_type: string;
   source_status: string;
   is_official: boolean;
@@ -149,6 +155,27 @@ async function loadPphDetail(row: Row): Promise<SourceLine[]> {
     return isEffectiveExpensePosting(expenseStates.get(expense.id)?.effective_posting_state);
   };
 
+  const allExpenseIds = [...new Set([
+    ...allocations.map(a => a.expense_id),
+    ...rawFeData.map(r => r.id),
+    ...((importRes.data ?? []) as any[]).map(r => r.id),
+  ].filter(Boolean))];
+
+  const resolvedJournalsByExpense = await resolveAllExpenseJournals(
+    supabase,
+    allExpenseIds,
+    allocations
+  );
+  const journalFields = (id: string) =>
+    resolvedJournalsByExpense.get(id) ?? {
+      journal_reference: null,
+      journal_id: null,
+      posting_date: null,
+      journal_date: null,
+      journal_status: 'Not posted' as const,
+      payment_journals: [],
+    };
+
   // Build lines from payment-level allocations
   const allocationLines: SourceLine[] = [];
   const seenSalaryExpenseIds = new Set<string>();
@@ -206,10 +233,7 @@ async function loadPphDetail(row: Row): Promise<SourceLine[]> {
       pph_amount: recognizedPph,
       payment_method: alloc.payment_source,
       recon_status: 'Allocated Payment',
-      journal_reference: null,
-      journal_id: null,
-      posting_date: null,
-      journal_status: 'Posted',
+      ...journalFields(r.id),
       tax_type: codeType || pphType,
       source_status: 'Disbursed (Allocated)',
       is_official: true,
@@ -234,30 +258,6 @@ async function loadPphDetail(row: Row): Promise<SourceLine[]> {
 
   const legacyExpenseData = rawFeData.filter(isEffectiveExpense).filter(isSelectedPeriodLegacy);
   const legacyImportData = ((importRes.data ?? []) as any[]).filter(isEffectiveExpense).filter(isSelectedPeriodLegacy);
-
-  const sourceRows = [...legacyExpenseData, ...legacyImportData];
-  const sourceIds = [...new Set(sourceRows.map(r => r.id).filter(Boolean))];
-  const journalRes = sourceIds.length
-    ? await supabase
-      .from('journal_entries')
-      .select('id, reference_id, entry_number, entry_date, is_posted, is_reversed, is_cancelled')
-      .eq('is_posted', true)
-      .eq('is_reversed', false)
-      .eq('is_cancelled', false)
-      .in('reference_id', sourceIds)
-    : { data: [] as any[] };
-  const journals = new Map<string, any>(((journalRes.data ?? []) as any[]).map(j => [j.reference_id, j]));
-  const journalFields = (id: string) => {
-    const journal = journals.get(id);
-    return {
-      journal_reference: journal?.entry_number ?? null,
-      journal_id: journal?.id ?? null,
-      posting_date: journal?.entry_date ?? null,
-      journal_status: journal
-        ? (journal.is_reversed ? 'Reversed' : journal.is_posted ? 'Posted' : 'Draft')
-        : 'Not posted',
-    };
-  };
 
   const legacyExpenses: SourceLine[] = legacyExpenseData
     .filter(r => {
@@ -1124,11 +1124,32 @@ export function PphRegisterPanel({ onOpenExpense, onOpenPayment, onOpenJournal }
                                         ? <span className="font-mono text-blue-700">{l.pph_code}</span>
                                         : <span className="text-orange-500 italic">⚠ No code</span>}
                                     </td>
-                                    <td className="py-1.5 pr-3 whitespace-nowrap">{l.posting_date ? fmtDate(l.posting_date) : '—'}</td>
+                                    <td className="py-1.5 pr-3 whitespace-nowrap">
+                                      <div>{l.posting_date ? fmtDate(l.posting_date) : '—'}</div>
+                                      {l.journal_date && l.journal_date !== l.posting_date && (
+                                        <div className="text-[10px] text-gray-400">Doc: {fmtDate(l.journal_date)}</div>
+                                      )}
+                                    </td>
                                     <td className="py-1.5 pr-3 font-mono">
                                       {l.journal_id
                                         ? <button type="button" className="text-blue-700 hover:underline" onClick={() => onOpenJournal?.(l.journal_id!)}>{l.journal_reference}</button>
                                         : '—'}
+                                      {l.payment_journals && l.payment_journals.length > 0 && (
+                                        <div className="mt-0.5 flex flex-wrap gap-1 text-[10px]">
+                                          <span className="text-gray-400 font-sans">Pay:</span>
+                                          {l.payment_journals.map((pj) => (
+                                            <button
+                                              key={pj.id}
+                                              type="button"
+                                              className="text-emerald-700 hover:underline"
+                                              onClick={() => onOpenJournal?.(pj.id)}
+                                              title={pj.posted_at ? `Posted ${fmtDate(pj.posted_at)}` : undefined}
+                                            >
+                                              {pj.entry_number}
+                                            </button>
+                                          ))}
+                                        </div>
+                                      )}
                                     </td>
                                     <td className="py-1.5 pr-3" title={`Journal: ${l.journal_status ?? '—'}`}>
                                       {l.module === 'import' ? (
