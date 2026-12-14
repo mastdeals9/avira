@@ -151,12 +151,24 @@ async function loadPphDetail(row: Row): Promise<SourceLine[]> {
 
   // Build lines from payment-level allocations
   const allocationLines: SourceLine[] = [];
+  const seenSalaryExpenseIds = new Set<string>();
   for (const alloc of allocations) {
     const r = expenseMap.get(alloc.expense_id);
     if (!r || !isEffectiveExpense(r)) continue;
 
     const codeType = r.pph_code?.tax_type ?? null;
     if (pphType !== 'PPh_Unifikasi' && codeType && codeType !== pphType) continue;
+
+    const recognizedPph = Number(alloc.recognized_pph_amount || 0);
+    // Zero-value payment allocations (e.g., earlier salary installments before final settlement)
+    // must not appear as separate PPh source-document rows.
+    if (recognizedPph <= 0) continue;
+
+    const isSalary = r.expense_category === 'salary';
+    if (isSalary) {
+      if (seenSalaryExpenseIds.has(r.id)) continue;
+      seenSalaryExpenseIds.add(r.id);
+    }
 
     const party = r.payees?.full_name ?? r.staff?.full_name ?? r.suppliers?.company_name ?? '—';
     const partyType: SourceLine['party_type'] = r.payees ? 'Payee' : r.staff ? 'Staff' : r.suppliers ? 'Supplier' : 'Other';
@@ -165,8 +177,7 @@ async function loadPphDetail(row: Row): Promise<SourceLine[]> {
     const taxId = rawNpwp || rawNik || null;
     const taxIdStatus: 'NPWP' | 'NIK' | 'Missing' = rawNpwp ? 'NPWP' : rawNik ? 'NIK' : 'Missing';
     const filingReady = !!taxId;
-    const gross = Number(alloc.payment_amount || 0);
-    const recognizedPph = Number(alloc.recognized_pph_amount || 0);
+    const gross = isSalary ? Number(r.amount || alloc.payment_amount || 0) : Number(alloc.payment_amount || 0);
 
     let dpp = gross;
     if (codeType === 'PPh21' || r.expense_category === 'non_permanent_employee_fee') {
