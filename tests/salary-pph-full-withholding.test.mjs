@@ -46,6 +46,12 @@ test('All 15 salary PPh full-withholding scenarios + Nia EXP/26/405 fixture in r
     );
 
     await client.query(`
+      CREATE TABLE public.tax_codes (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        code text NOT NULL,
+        tax_type text NOT NULL
+      );
+
       CREATE TABLE public.tax_periods (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         fiscal_year int NOT NULL,
@@ -63,6 +69,7 @@ test('All 15 salary PPh full-withholding scenarios + Nia EXP/26/405 fixture in r
         expense_category text NOT NULL,
         amount numeric(18,2) NOT NULL,
         ppn_amount numeric(18,2) NOT NULL DEFAULT 0,
+        pph_code_id uuid REFERENCES public.tax_codes(id),
         pph_amount numeric(18,2) NOT NULL DEFAULT 0,
         pph_treatment text DEFAULT 'deduct',
         stamp_duty_amount numeric(18,2) NOT NULL DEFAULT 0,
@@ -144,10 +151,19 @@ test('All 15 salary PPh full-withholding scenarios + Nia EXP/26/405 fixture in r
 
     await client.query(migrationSql);
 
+    const taxCodePph21 = 'cccccccc-cccc-cccc-cccc-cccccccccc21';
+    const taxCodePph23 = 'cccccccc-cccc-cccc-cccc-cccccccccc23';
     const periodDec = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1';
+    const periodDecPph23 = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2';
+    const periodNovPph21Only = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3';
     await client.query(`
-      INSERT INTO public.tax_periods (id, fiscal_year, period_month, tax_type)
-      VALUES ('${periodDec}', 2026, 12, 'PPh21');
+      INSERT INTO public.tax_codes (id, code, tax_type) VALUES
+        ('${taxCodePph21}', 'PPh21', 'PPh21'),
+        ('${taxCodePph23}', 'PPh23_2%', 'PPh23');
+      INSERT INTO public.tax_periods (id, fiscal_year, period_month, tax_type) VALUES
+        ('${periodDec}', 2026, 12, 'PPh21'),
+        ('${periodDecPph23}', 2026, 12, 'PPh23'),
+        ('${periodNovPph21Only}', 2026, 11, 'PPh21');
     `);
 
     const getSummary = async (expId) => {
@@ -168,8 +184,8 @@ test('All 15 salary PPh full-withholding scenarios + Nia EXP/26/405 fixture in r
 
     const mkSalary = async (voucher, treatment = 'add', bpjs = 170000, pph = 127500, amount = 8500000) => {
       const res = await client.query(`
-        INSERT INTO public.finance_expenses (voucher_number, expense_category, amount, pph_amount, pph_treatment, bpjs_employee_deduction)
-        VALUES ('${voucher}', 'salary', ${amount}, ${pph}, '${treatment}', ${bpjs})
+        INSERT INTO public.finance_expenses (voucher_number, expense_category, pph_code_id, amount, pph_amount, pph_treatment, bpjs_employee_deduction)
+        VALUES ('${voucher}', 'salary', '${taxCodePph21}', ${amount}, ${pph}, '${treatment}', ${bpjs})
         RETURNING id;
       `);
       return res.rows[0].id;
@@ -296,17 +312,43 @@ test('All 15 salary PPh full-withholding scenarios + Nia EXP/26/405 fixture in r
       assert.deepEqual(await getSummary(e2), { nonZeroRows: 1, totalPph: 127500, totalPaid: 8330000 });
     }
 
-    // 14. Non-salary expense preserves proportional allocation (50% paid -> 50% PPh)
+    // 14. Non-salary PPh23 expense with pph_treatment = 'deduct' preserves proportional allocation AND routes strictly to PPh23 period
     {
       const nonSalRes = await client.query(`
-        INSERT INTO public.finance_expenses (voucher_number, expense_category, amount, pph_amount, pph_treatment)
-        VALUES ('EXP/26/999', 'professional_fees', 10000000, 200000, 'deduct')
+        INSERT INTO public.finance_expenses (voucher_number, expense_category, pph_code_id, amount, pph_amount, pph_treatment)
+        VALUES ('EXP/26/999', 'professional_fees', '${taxCodePph23}', 10000000, 200000, 'deduct')
         RETURNING id;
       `);
       const nonSal = nonSalRes.rows[0].id;
       const b1 = await mkBankAlloc(nonSal);
       await client.query(`SELECT public.sync_expense_pph_allocation('${nonSal}', 'bank_statement_allocation', '${b1}', '2026-12-01', 4900000)`);
       assert.deepEqual(await getSummary(nonSal), { nonZeroRows: 1, totalPph: 100000, totalPaid: 4900000 });
+      const allocPeriod = await client.query(`SELECT tax_period_id FROM public.finance_expense_pph_allocations WHERE expense_id = '${nonSal}'`);
+      assert.equal(allocPeriod.rows[0].tax_period_id, periodDecPph23, 'PPh23 deduct expense must route to PPh23 period, never PPh21');
+
+      // Missing PPh23 period for Nov 2026 must fail instead of falling back to Nov 2026 PPh21
+      const bMiss = await mkBankAlloc(nonSal);
+      await assert.rejects(
+        client.query(`SELECT public.sync_expense_pph_allocation('${nonSal}', 'bank_statement_allocation', '${bMiss}', '2026-11-15', 4900000)`),
+        /No PPh23 tax period found for payment date 2026-11-15/
+      );
+    }
+
+    // 16. PPh21 expense with pph_treatment = 'deduct' routes strictly to PPh21 period (also verify 20261214035315 migration file)
+    {
+      const salDeduct = await mkSalary('EXP/26/405-16', 'deduct', 170000, 127500, 8500000);
+      const b1 = await mkBankAlloc(salDeduct);
+      await client.query(`SELECT public.sync_expense_pph_allocation('${salDeduct}', 'bank_statement_allocation', '${b1}', '2026-12-01', 8202500)`);
+      const allocPeriod = await client.query(`SELECT tax_period_id FROM public.finance_expense_pph_allocations WHERE expense_id = '${salDeduct}'`);
+      assert.equal(allocPeriod.rows[0].tax_period_id, periodDec, 'PPh21 deduct expense must route to PPh21 period');
+
+      const m20261214035315 = readFileSync(
+        resolve('supabase/migrations/20261214035315_fix_pph_period_type_from_tax_code.sql'),
+        'utf8'
+      );
+      assert.match(m20261214035315, /SELECT tc\.tax_type\s+INTO v_expense_tax_type/);
+      assert.match(m20261214035315, /EXP\/26\/345/);
+      assert.match(m20261214035315, /EXP\/26\/410/);
     }
   } finally {
     await client.end().catch(() => {});

@@ -22,6 +22,7 @@ DECLARE
     v_cash_payable NUMERIC;
     v_pph_total NUMERIC;
     v_tax_period_id UUID;
+    v_expense_tax_type TEXT;
     v_pph_share NUMERIC;
     v_cum_prior_pph NUMERIC := 0;
     v_cum_prior_paid NUMERIC := 0;
@@ -98,29 +99,27 @@ BEGIN
     v_year := EXTRACT(YEAR FROM p_payment_date);
     v_month := EXTRACT(MONTH FROM p_payment_date);
 
-    SELECT id INTO v_tax_period_id
-    FROM public.tax_periods
-    WHERE fiscal_year = v_year
-      AND period_month = v_month
-      AND (
-          (v_expense.pph_treatment = 'pph21' AND tax_type = 'PPh21')
-          OR (v_expense.pph_treatment = 'pph23' AND tax_type = 'PPh23')
-          OR (v_expense.pph_treatment = 'pph4_2' AND tax_type = 'PPh4_2')
-          OR (v_expense.pph_treatment = 'pph_unifikasi' AND tax_type = 'PPh_Unifikasi')
-          OR (tax_type IN ('PPh21', 'PPh23', 'PPh_Unifikasi'))
-      )
-    ORDER BY CASE WHEN tax_type = 'PPh_Unifikasi' THEN 2 ELSE 1 END
-    LIMIT 1;
+    -- The tax classification comes from the selected tax code, not from
+    -- pph_treatment. Values such as 'add' and 'deduct' describe cash treatment only.
+    SELECT tc.tax_type
+      INTO v_expense_tax_type
+      FROM public.tax_codes tc
+     WHERE tc.id = v_expense.pph_code_id;
 
-    IF v_tax_period_id IS NULL THEN
-        SELECT id INTO v_tax_period_id
-        FROM public.tax_periods
-        WHERE fiscal_year = v_year AND period_month = v_month
-        LIMIT 1;
+    IF v_expense_tax_type IS NULL THEN
+        RAISE EXCEPTION 'Expense % has no valid PPh tax code/type', p_expense_id;
     END IF;
 
+    SELECT tp.id
+      INTO v_tax_period_id
+      FROM public.tax_periods tp
+     WHERE tp.fiscal_year = v_year
+       AND tp.period_month = v_month
+       AND tp.tax_type = v_expense_tax_type
+     LIMIT 1;
+
     IF v_tax_period_id IS NULL THEN
-        RAISE EXCEPTION 'No tax period found for date %', p_payment_date;
+        RAISE EXCEPTION 'No % tax period found for payment date %', v_expense_tax_type, p_payment_date;
     END IF;
 
     -- Salary expenses: deterministic expense-level full-withholding reconciliation
