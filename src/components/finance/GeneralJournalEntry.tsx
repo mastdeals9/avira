@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { supabase } from '../../lib/supabase';
 import { useFinance } from '../../contexts/FinanceContext';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useAuth } from '../../contexts/AuthContext';
 import { saveFinanceJournal, linkBankStatementLine } from '../../services/financeCommands';
 import {
   Plus, Trash2, Search, BookOpen, FileText,
@@ -208,6 +209,14 @@ function createEmptyLine(): JournalLine {
 export function GeneralJournalEntry({ canManage, onNavigateToLedger, initialEditEntryId, onEditComplete }: GeneralJournalEntryProps) {
   const { dateRange, triggerRefresh, refreshTrigger } = useFinance();
   const { t } = useLanguage();
+  const { profile } = useAuth();
+  const isAdmin = profile?.role === 'admin';
+  const [adminReasonModal, setAdminReasonModal] = useState<{
+    action: 'edit' | 'cancel';
+    entry: JournalEntry;
+  } | null>(null);
+  const [adminReasonText, setAdminReasonText] = useState('');
+  const [adminActionSubmitting, setAdminActionSubmitting] = useState(false);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [entries, setEntries] = useState<JournalEntry[]>([]);
@@ -799,16 +808,7 @@ export function GeneralJournalEntry({ canManage, onNavigateToLedger, initialEdit
     await loadBankAllocationsForEntry(entry.id);
   };
 
-  const handleEditEntry = async (entry: JournalEntry) => {
-    if (entry.is_posted) {
-      showToast({
-        type: 'error',
-        title: 'Cannot Edit',
-        message: 'Posted journal entries cannot be edited. Please reverse the entry if corrections are required.',
-      });
-      return;
-    }
-
+  const loadEntryIntoEditor = async (entry: JournalEntry) => {
     const { data: lineData } = await supabase
       .from('journal_entry_lines')
       .select('line_number, account_id, description, debit, credit, chart_of_accounts(code, name)')
@@ -832,53 +832,89 @@ export function GeneralJournalEntry({ canManage, onNavigateToLedger, initialEdit
     }
   };
 
-  useEffect(() => {
-    if (initialEditEntryId && entries.length > 0) {
-      const entry = entries.find(e => e.id === initialEditEntryId);
-      if (entry) {
-        handleEditEntry(entry);
-        onEditComplete?.();
-      }
+  const handleEditEntry = async (entry: JournalEntry) => {
+    if (entry.is_cancelled || entry.is_reversed) {
+      showToast({
+        type: 'error',
+        title: 'Cannot Edit',
+        message: 'Cancelled or reversed journal entries cannot be edited.',
+      });
+      return;
     }
-  }, [initialEditEntryId, entries]);
 
-  const handleDeleteEntry = async (entryId: string) => {
+    if (entry.is_posted) {
+      if (!isAdmin) {
+        showToast({
+          type: 'error',
+          title: 'Admin Required',
+          message: 'Only Admin can edit posted manual journal entries.',
+        });
+        return;
+      }
+      setAdminReasonText('');
+      setAdminReasonModal({ action: 'edit', entry });
+      return;
+    }
+
+    await loadEntryIntoEditor(entry);
+  };
+
+  useEffect(() => {
+    if (!initialEditEntryId) return;
+    const localEntry = entries.find(e => e.id === initialEditEntryId);
+    if (localEntry) {
+      void handleEditEntry(localEntry);
+      onEditComplete?.();
+      return;
+    }
+    if (!loading) {
+      supabase
+        .from('journal_entries')
+        .select('id, entry_number, entry_date, description, source_module, total_debit, total_credit, is_posted, is_reversed, is_cancelled, cancellation_reason, created_at')
+        .eq('id', initialEditEntryId)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (data) {
+            void handleEditEntry(data as JournalEntry);
+            onEditComplete?.();
+          }
+        });
+    }
+  }, [initialEditEntryId, entries, loading]);
+
+  const handleDeleteEntry = async (entry: JournalEntry) => {
+    if (entry.is_cancelled || entry.is_reversed) {
+      showToast({ type: 'error', title: 'Cannot Delete', message: 'Cancelled or reversed journals cannot be deleted.' });
+      return;
+    }
+
+    if (entry.is_posted) {
+      if (!isAdmin) {
+        showToast({ type: 'error', title: 'Admin Required', message: 'Only Admin can cancel posted manual journal entries.' });
+        return;
+      }
+      setAdminReasonText('');
+      setAdminReasonModal({ action: 'cancel', entry });
+      return;
+    }
+
     const { showConfirm } = await import('../ConfirmDialog');
     const confirmed = await showConfirm({
-      title: 'Delete Journal Entry',
-      message: 'Are you sure you want to delete this manual journal entry? This cannot be undone.',
+      title: 'Delete Draft Journal Entry',
+      message: `Are you sure you want to delete draft journal ${entry.entry_number}? This cannot be undone.`,
       confirmLabel: 'Delete',
       variant: 'danger',
     });
     if (!confirmed) return;
 
     try {
-      const { data: bankLinks } = await supabase
-        .from('bank_statement_lines')
-        .select('id')
-        .eq('matched_entry_id', entryId)
-        .limit(1);
+      const { error } = await supabase.rpc('admin_delete_draft_manual_journal', {
+        p_journal_id: entry.id,
+      });
+      if (error) throw error;
 
-      if (bankLinks && bankLinks.length > 0) {
-        showToast({ type: 'error', title: 'Cannot Delete', message: 'This entry is linked to a bank statement. Unlink it first from Bank Reconciliation.' });
-        return;
-      }
-
-      const { error: linesError } = await supabase
-        .from('journal_entry_lines')
-        .delete()
-        .eq('journal_entry_id', entryId);
-      if (linesError) throw linesError;
-
-      const { error: entryError } = await supabase
-        .from('journal_entries')
-        .delete()
-        .eq('id', entryId)
-        .eq('source_module', 'manual');
-      if (entryError) throw entryError;
-
-      showToast({ type: 'success', title: 'Journal Deleted', message: 'Journal entry deleted successfully' });
-      emitErpSync('vouchers', 'deleted', { entityId: entryId });
+      showToast({ type: 'success', title: 'Journal Deleted', message: 'Draft journal entry deleted successfully' });
+      emitErpSync('vouchers', 'deleted', { entityId: entry.id });
       loadEntries();
     } catch (error: any) {
       showToast({ type: 'error', title: 'Delete Failed', message: error.message });
@@ -1188,22 +1224,38 @@ export function GeneralJournalEntry({ canManage, onNavigateToLedger, initialEdit
                           label="View entry details"
                           onClick={() => viewEntryDetail(e)}
                         />
-                        {canManage && (
-                          <>
-                            <FinanceActionButton
-                              action="edit"
-                              label={e.is_posted ? "Posted journal cannot be edited" : "Edit draft journal entry"}
-                              disabled={e.is_posted}
-                              onClick={() => !e.is_posted && handleEditEntry(e)}
-                            />
-                            <FinanceActionButton
-                              action="delete"
-                              label={e.is_posted ? "Posted journal cannot be deleted" : "Delete draft journal entry"}
-                              disabled={e.is_posted}
-                              onClick={() => !e.is_posted && handleDeleteEntry(e.id)}
-                            />
-                          </>
-                        )}
+                        {(canManage || isAdmin) && (() => {
+                          const isClosedState = Boolean(e.is_reversed || e.is_cancelled);
+                          const canEditRow = !isClosedState && (!e.is_posted || isAdmin);
+                          const canDeleteRow = !isClosedState && (!e.is_posted || isAdmin);
+                          const editLabel = isClosedState
+                            ? 'Cancelled or reversed journals cannot be edited'
+                            : e.is_posted
+                              ? (isAdmin ? 'Admin: Reopen & edit posted manual journal' : 'Only Admin can edit posted manual journals')
+                              : 'Edit draft journal entry';
+                          const deleteLabel = isClosedState
+                            ? 'Cancelled or reversed journals cannot be deleted'
+                            : e.is_posted
+                              ? (isAdmin ? 'Admin: Cancel posted manual journal' : 'Only Admin can cancel posted manual journals')
+                              : 'Delete draft journal entry';
+
+                          return (
+                            <>
+                              <FinanceActionButton
+                                action="edit"
+                                label={editLabel}
+                                disabled={!canEditRow}
+                                onClick={() => canEditRow && void handleEditEntry(e)}
+                              />
+                              <FinanceActionButton
+                                action="delete"
+                                label={deleteLabel}
+                                disabled={!canDeleteRow}
+                                onClick={() => canDeleteRow && void handleDeleteEntry(e)}
+                              />
+                            </>
+                          );
+                        })()}
                         {canManage && e.is_posted && !e.is_reversed && hasBankGlMap.get(e.id) && (
                           <FinanceActionButton
                             action="bankLink"
@@ -1610,6 +1662,93 @@ export function GeneralJournalEntry({ canManage, onNavigateToLedger, initialEdit
         </div>,
         document.body
       )}
+
+      <Modal
+        isOpen={Boolean(adminReasonModal)}
+        onClose={() => !adminActionSubmitting && setAdminReasonModal(null)}
+        title={
+          adminReasonModal?.action === 'edit'
+            ? `Admin Correction — ${adminReasonModal.entry.entry_number}`
+            : `Admin Cancellation — ${adminReasonModal?.entry.entry_number || ''}`
+        }
+      >
+        {adminReasonModal && (
+          <div className="space-y-3 text-xs">
+            <p className="text-gray-700">
+              {adminReasonModal.action === 'edit'
+                ? 'Reopening a posted manual journal will unpost it to Draft in the same open accounting period, log the reason in the audit trail, and load it for editing and reposting.'
+                : 'Cancelling a posted manual journal will reverse its GL impact, mark it as Cancelled while preserving all original lines and audit history, and block duplicate cancellation.'}
+            </p>
+            <div>
+              <label className="block font-medium text-gray-700 mb-1">
+                Mandatory {adminReasonModal.action === 'edit' ? 'Correction' : 'Cancellation'} Reason
+              </label>
+              <textarea
+                rows={3}
+                value={adminReasonText}
+                onChange={(e) => setAdminReasonText(e.target.value)}
+                placeholder="Enter reason for audit log..."
+                className="w-full px-2.5 py-1.5 border border-gray-300 rounded text-xs focus:ring-1 focus:ring-blue-500"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={adminActionSubmitting}
+                onClick={() => setAdminReasonModal(null)}
+                className="px-3 py-1.5 border rounded text-gray-700 hover:bg-gray-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={adminActionSubmitting || !adminReasonText.trim()}
+                onClick={async () => {
+                  setAdminActionSubmitting(true);
+                  try {
+                    if (adminReasonModal.action === 'edit') {
+                      const { error } = await supabase.rpc('admin_reopen_manual_journal_for_edit', {
+                        p_journal_id: adminReasonModal.entry.id,
+                        p_reason: adminReasonText.trim(),
+                      });
+                      if (error) throw error;
+                      const target = adminReasonModal.entry;
+                      setAdminReasonModal(null);
+                      showToast({ type: 'success', title: 'Reopened as Draft', message: 'Journal reopened for Admin editing. Save to repost.' });
+                      await loadEntryIntoEditor(target);
+                      loadEntries();
+                    } else {
+                      const { error } = await supabase.rpc('admin_cancel_manual_journal', {
+                        p_journal_id: adminReasonModal.entry.id,
+                        p_reason: adminReasonText.trim(),
+                      });
+                      if (error) throw error;
+                      const cancelledId = adminReasonModal.entry.id;
+                      setAdminReasonModal(null);
+                      showToast({ type: 'success', title: 'Journal Cancelled', message: 'Posted journal cancelled and GL impact reversed.' });
+                      emitErpSync('vouchers', 'deleted', { entityId: cancelledId });
+                      loadEntries();
+                    }
+                  } catch (err: any) {
+                    showToast({ type: 'error', title: 'Action Failed', message: err?.message || 'Could not complete Admin action' });
+                  } finally {
+                    setAdminActionSubmitting(false);
+                  }
+                }}
+                className={`px-3 py-1.5 text-white rounded font-medium disabled:opacity-50 ${
+                  adminReasonModal.action === 'cancel' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'
+                }`}
+              >
+                {adminActionSubmitting
+                  ? 'Processing…'
+                  : adminReasonModal.action === 'edit'
+                    ? 'Reopen & Edit'
+                    : 'Confirm Cancel'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
