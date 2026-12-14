@@ -39,7 +39,10 @@ interface Row {
 
 interface SourceLine {
   module: 'expense' | 'import';
+  /** Display / React key (may be composite for multi-allocation rows; never pass to DB RPCs) */
   id: string;
+  expense_id: string;
+  allocation_id?: string | null;
   doc_number: string;
   doc_date: string;
   period_date: string;
@@ -173,6 +176,8 @@ async function loadPphDetail(row: Row): Promise<SourceLine[]> {
     allocationLines.push({
       module: 'expense',
       id: `${r.id}_${alloc.id}`,
+      expense_id: r.id,
+      allocation_id: alloc.id,
       doc_number: r.voucher_number ?? '—',
       doc_date: r.expense_date,
       period_date: alloc.payment_date,
@@ -279,6 +284,8 @@ async function loadPphDetail(row: Row): Promise<SourceLine[]> {
       return {
         module: 'expense' as const,
         id: r.id,
+        expense_id: r.id,
+        allocation_id: null,
         doc_number: r.voucher_number ?? '—',
         doc_date: r.expense_date,
         period_date: r.expense_date,
@@ -323,6 +330,8 @@ async function loadPphDetail(row: Row): Promise<SourceLine[]> {
           return {
             module: 'import' as const,
             id: r.id,
+            expense_id: r.id,
+            allocation_id: null,
             doc_number: r.voucher_number ?? '—',
             doc_date: r.expense_date,
             period_date: r.expense_date,
@@ -616,20 +625,33 @@ export function PphRegisterPanel({ onOpenExpense, onOpenPayment, onOpenJournal }
   }, [active, importAdvanceByPeriod, filtered]);
 
   async function saveDocumentPeriod(line: SourceLine, periodId: string) {
-    const source = 'finance_expense_pph';
     setEditingPeriodId(line.id);
     try {
-      const { error } = await supabase.rpc('reassign_tax_document_period', {
-        p_source: source,
-        p_document_id: line.id,
-        p_tax_period_id: periodId,
-      });
-      if (error) throw error;
+      if (line.allocation_id) {
+        const { error } = await supabase.rpc('reassign_tax_allocation_period', {
+          p_allocation_id: line.allocation_id,
+          p_tax_period_id: periodId,
+        });
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.rpc('reassign_tax_document_period', {
+          p_source: 'finance_expense_pph',
+          p_document_id: line.expense_id,
+          p_tax_period_id: periodId,
+        });
+        if (error) throw error;
+      }
       setReloadKey(key => key + 1);
       setExpandedId(null);
       setDetail(null);
     } catch (error) {
-      alert('Tax period update failed: ' + (error as Error).message);
+      const rawMsg = (error as { message?: string })?.message || String(error);
+      const isPeriodLocked = /filed|closed|locked|reopen/i.test(rawMsg);
+      alert(
+        isPeriodLocked
+          ? `Tax period is locked (filed or closed): ${rawMsg}`
+          : `Tax period update failed: ${rawMsg}`
+      );
     } finally {
       setEditingPeriodId(null);
     }
@@ -1044,7 +1066,7 @@ export function PphRegisterPanel({ onOpenExpense, onOpenPayment, onOpenJournal }
                                     </td>
                                     <td className="py-1.5 pr-3 font-semibold">{l.tax_type}</td>
                                     <td className="py-1.5 pr-3 font-mono font-semibold">
-                                      <button type="button" className="text-blue-700 hover:underline" onClick={() => onOpenExpense?.(l.id)}>{l.doc_number}</button>
+                                      <button type="button" className="text-blue-700 hover:underline" onClick={() => onOpenExpense?.(l.expense_id)}>{l.doc_number}</button>
                                     </td>
                                     <td className="py-1.5 pr-3 whitespace-nowrap">{fmtDate(l.doc_date)}</td>
                                     <td className="py-1.5 pr-3 whitespace-nowrap font-medium text-blue-700">{fmtDate(l.period_date)}</td>
