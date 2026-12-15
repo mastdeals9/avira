@@ -363,6 +363,84 @@ export async function resolveInquiryReplyContext(params: {
       ? selfEmails.map((e) => e.trim().toLowerCase())
       : [...DEFAULT_COMPANY_SELF_EMAILS];
 
+  if (conversationScope === 'sourcing') {
+    try {
+      const { data: resolved, error: resolveErr } = await supabase.functions.invoke('resolve-inquiry-thread', {
+        body: {
+          inquiryId,
+          conversationScope: 'sourcing',
+          targetMailbox,
+          sourceEmailId: sourceEmailId || undefined,
+          fallbackSubject,
+          subjectHint: subjectHint || undefined,
+          contactEmail: contactEmail || undefined,
+          productName: productName || undefined,
+          companyName: companyName || undefined,
+          inquiryNumber: inquiryNumber || undefined,
+        },
+      });
+      if (resolveErr || !resolved?.success) {
+        return {
+          found: false,
+          reason: 'lookup_error',
+          to: [],
+          cc: [],
+          subject: fallbackSubject,
+          mailbox: targetMailbox,
+          matchConfidence: 'error',
+        };
+      }
+      if (resolved.found) {
+        return {
+          found: true,
+          reason: 'found',
+          to: [],
+          cc: [],
+          subject: resolved.subject || fallbackSubject,
+          threadId: resolved.threadId || undefined,
+          inReplyTo: resolved.inReplyTo || undefined,
+          references: resolved.references || undefined,
+          gmailMessageId: resolved.gmailMessageId || undefined,
+          matchConfidence: 'verified',
+          mailbox: resolved.mailbox || targetMailbox,
+          conversationSubject: resolved.conversationSubject || resolved.subject || fallbackSubject,
+          messageCount: resolved.messageCount || 1,
+        };
+      }
+      if (resolved.reason === 'ambiguous' && Array.isArray(resolved.candidates)) {
+        return {
+          found: false,
+          reason: 'ambiguous',
+          to: [],
+          cc: [],
+          subject: fallbackSubject,
+          mailbox: resolved.mailbox || targetMailbox,
+          matchConfidence: 'suggested',
+          candidates: resolved.candidates,
+        };
+      }
+      return {
+        found: false,
+        reason: 'not_found',
+        to: [],
+        cc: [],
+        subject: fallbackSubject,
+        mailbox: resolved.mailbox || targetMailbox,
+        matchConfidence: 'none',
+      };
+    } catch {
+      return {
+        found: false,
+        reason: 'lookup_error',
+        to: [],
+        cc: [],
+        subject: fallbackSubject,
+        mailbox: targetMailbox,
+        matchConfidence: 'error',
+      };
+    }
+  }
+
   let inboxRow: any = null;
   if (conversationScope === 'customer') {
     if (sourceEmailId) {
@@ -391,194 +469,40 @@ export async function resolveInquiryReplyContext(params: {
   let linkRequiresContentValidation = false;
 
   if (!gmailMessageId && !gmailThreadId) {
-    if (conversationScope === 'sourcing') {
-      // Resolve Kunal's sourcing thread (India/China RFQs & supplier replies) in targetMailbox,
-      // never mixing customer-side threads (customer_inquiry / customer_quote).
-      const [{ data: sourcingLinks }, { data: supplierReviews }, { data: sourcingActs }] = await Promise.all([
-        supabase
-          .from('email_inquiry_links')
-          .select('gmail_message_id, gmail_thread_id, link_type, created_at')
-          .eq('inquiry_id', inquiryId)
-          .in('link_type', ['india_rfq', 'source_reply', 'generic'])
-          .order('created_at', { ascending: false })
-          .limit(20),
-        supabase
-          .from('kunal_ai_email_reviews')
-          .select('gmail_message_id, gmail_thread_id, created_at')
-          .eq('matched_inquiry_id', inquiryId)
-          .order('created_at', { ascending: false })
-          .limit(10),
-        supabase
-          .from('crm_email_activities')
-          .select('gmail_message_id, gmail_thread_id, from_email, sent_date')
-          .eq('inquiry_id', inquiryId)
-          .ilike('from_email', targetMailbox)
-          .order('sent_date', { ascending: false })
-          .limit(10),
-      ]);
-
-      const distinctThreads = new Map<string, { messageId: string | null; threadId: string }>();
-      for (const l of sourcingLinks || []) {
-        const t = l.gmail_thread_id || l.gmail_message_id;
-        if (t && !distinctThreads.has(t)) {
-          distinctThreads.set(t, { messageId: l.gmail_message_id || null, threadId: t });
-        }
-      }
-      for (const r of supplierReviews || []) {
-        const t = r.gmail_thread_id || r.gmail_message_id;
-        if (t && !distinctThreads.has(t)) {
-          distinctThreads.set(t, { messageId: r.gmail_message_id || null, threadId: t });
-        }
-      }
-      for (const a of sourcingActs || []) {
-        const t = a.gmail_thread_id || a.gmail_message_id;
-        if (t && !distinctThreads.has(t)) {
-          distinctThreads.set(t, { messageId: a.gmail_message_id || null, threadId: t });
-        }
-      }
-
-      if (distinctThreads.size === 1) {
-        const only = Array.from(distinctThreads.values())[0];
-        gmailMessageId = only.messageId;
-        gmailThreadId = only.threadId;
-      } else if (distinctThreads.size > 1) {
-        // Multiple distinct sourcing threads exist: stop and let user select explicitly
-        const cands: SmartReplyCandidate[] = [];
-        for (const t of Array.from(distinctThreads.values()).slice(0, 5)) {
-          try {
-            const { data: fullData } = await supabase.functions.invoke('gmail-inbox-message', {
-              body: {
-                account: 'crm',
-                emailAddress: targetMailbox,
-                strictMailbox: true,
-                messageId: t.messageId || undefined,
-                threadId: t.threadId,
-                includeThread: true,
-              },
-            });
-            const m = fullData?.thread_messages?.[fullData.thread_messages.length - 1] || fullData?.message;
-            if (m) {
-              cands.push({
-                threadId: m.threadId || t.threadId,
-                messageId: m.messageId || t.messageId || t.threadId,
-                subject: m.subject || fallbackSubject,
-                replySubject: buildReplySubject(m.subject, fallbackSubject),
-                from: m.from || '',
-                date: m.date || '',
-                snippet: m.snippet || '',
-                to: extractEmailAddresses(m.to),
-                cc: extractEmailAddresses(m.cc),
-                ...buildReplyHeaders(m.rfcMessageId, m.references),
-                score: 100,
-                matchReasons: ['Linked sourcing thread'],
-              });
-            }
-          } catch {
-            // skip unreachable candidate
-          }
-        }
-        if (cands.length > 1) {
-          return {
-            found: false,
-            reason: 'ambiguous',
-            to: [],
-            cc: [],
-            subject: fallbackSubject,
-            candidates: cands,
-          };
-        } else if (cands.length === 1) {
-          gmailMessageId = cands[0].messageId;
-          gmailThreadId = cands[0].threadId;
-        }
-      } else {
-        // No sourcing thread yet: check if targetMailbox (e.g. kunal@avira.co.id) received
-        // the original inquiry by matching its exact RFC Message-ID (never copying Sales' threadId).
-        let origMsgId: string | null = null;
-        if (sourceEmailId) {
-          const { data: srcRow } = await supabase
-            .from('crm_email_inbox')
-            .select('message_id')
-            .eq('id', sourceEmailId)
-            .maybeSingle();
-          origMsgId = srcRow?.message_id || null;
-        }
-        if (!origMsgId) {
-          const { data: custLinks } = await supabase
-            .from('email_inquiry_links')
-            .select('gmail_message_id')
-            .eq('inquiry_id', inquiryId)
-            .eq('link_type', 'customer_inquiry')
-            .limit(1);
-          origMsgId = custLinks?.[0]?.gmail_message_id || null;
-        }
-        if (origMsgId) {
-          try {
-            const { data: srcMeta } = await supabase.functions.invoke('gmail-inbox-message', {
-              body: {
-                account: 'crm',
-                emailAddress: 'sales@avira.co.id',
-                strictMailbox: false,
-                messageId: origMsgId,
-                includeThread: false,
-              },
-            });
-            const rfcId = (srcMeta?.message?.rfcMessageId || '').replace(/^<|>$/g, '').trim();
-            if (rfcId) {
-              const { data: localMatch } = await supabase.functions.invoke('gmail-inbox-list', {
-                body: {
-                  account: 'crm',
-                  emailAddress: targetMailbox,
-                  query: `rfc822msgid:${rfcId}`,
-                  maxResults: 3,
-                },
-              });
-              const firstLocal = localMatch?.success && Array.isArray(localMatch.messages) ? localMatch.messages[0] : null;
-              if (firstLocal?.threadId || firstLocal?.messageId) {
-                gmailMessageId = firstLocal.messageId || null;
-                gmailThreadId = firstLocal.threadId || firstLocal.messageId || null;
-              }
-            }
-          } catch {
-            // targetMailbox may not have received the original inquiry; proceed without forcing Sales threadId
-          }
-        }
-      }
-    } else {
-      // Only match customer-side links when resolving customer reply context so
-      // India supplier threads (india_rfq / source_reply) are never mixed into customer replies.
-      const [{ data: linkRows }, { data: supplierReviews }] = await Promise.all([
-        supabase
-          .from('email_inquiry_links')
-          .select('gmail_message_id, gmail_thread_id, link_type, created_by, created_at')
-          .eq('inquiry_id', inquiryId)
-          .in('link_type', ['customer_inquiry', 'customer_quote', 'generic'])
-          .order('created_at', { ascending: false })
-          .limit(20),
-        supabase
-          .from('kunal_ai_email_reviews')
-          .select('gmail_message_id, gmail_thread_id')
-          .eq('matched_inquiry_id', inquiryId),
-      ]);
-      const supplierIds = new Set<string>();
-      for (const r of supplierReviews || []) {
-        if (r.gmail_message_id) supplierIds.add(r.gmail_message_id);
-        if (r.gmail_thread_id) supplierIds.add(r.gmail_thread_id);
-      }
-      const preferred = selectPreferredCustomerLink(linkRows || [], supplierIds) as {
-        gmail_message_id?: string | null;
-        gmail_thread_id?: string | null;
-        link_type?: string | null;
-        created_by?: string | null;
-      } | null;
-      if (preferred) {
-        gmailMessageId = preferred.gmail_message_id || null;
-        gmailThreadId = preferred.gmail_thread_id || null;
-        const lt = String(preferred.link_type || '').toLowerCase();
-        // Legacy/auto-guessed links (created_by == null, not customer_quote, not in crm_email_inbox)
-        // must pass content validation before being accepted as a verified customer thread.
-        if (lt !== 'customer_quote' && !preferred.created_by) {
-          linkRequiresContentValidation = true;
-        }
+    // Only match customer-side links when resolving customer reply context so
+    // India supplier threads (india_rfq / source_reply) are never mixed into customer replies.
+    const [{ data: linkRows }, { data: supplierReviews }] = await Promise.all([
+      supabase
+        .from('email_inquiry_links')
+        .select('gmail_message_id, gmail_thread_id, link_type, created_by, created_at')
+        .eq('inquiry_id', inquiryId)
+        .in('link_type', ['customer_inquiry', 'customer_quote', 'generic'])
+        .order('created_at', { ascending: false })
+        .limit(20),
+      supabase
+        .from('kunal_ai_email_reviews')
+        .select('gmail_message_id, gmail_thread_id')
+        .eq('matched_inquiry_id', inquiryId),
+    ]);
+    const supplierIds = new Set<string>();
+    for (const r of supplierReviews || []) {
+      if (r.gmail_message_id) supplierIds.add(r.gmail_message_id);
+      if (r.gmail_thread_id) supplierIds.add(r.gmail_thread_id);
+    }
+    const preferred = selectPreferredCustomerLink(linkRows || [], supplierIds) as {
+      gmail_message_id?: string | null;
+      gmail_thread_id?: string | null;
+      link_type?: string | null;
+      created_by?: string | null;
+    } | null;
+    if (preferred) {
+      gmailMessageId = preferred.gmail_message_id || null;
+      gmailThreadId = preferred.gmail_thread_id || null;
+      const lt = String(preferred.link_type || '').toLowerCase();
+      // Legacy/auto-guessed links (created_by == null, not customer_quote, not in crm_email_inbox)
+      // must pass content validation before being accepted as a verified customer thread.
+      if (lt !== 'customer_quote' && !preferred.created_by) {
+        linkRequiresContentValidation = true;
       }
     }
   }

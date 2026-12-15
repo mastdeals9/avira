@@ -225,6 +225,25 @@ function formatFromHeader(fromName: string, fromEmail: string): string {
   return `${encodeMimeWord(cleanName)} <${fromEmail}>`;
 }
 
+function sanitizeRfcMessageIdHeader(raw: string | undefined): string | undefined {
+  if (!raw || typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !trimmed.includes("@")) return undefined;
+  const stripped = trimmed.replace(/^<+|>+$/g, "").trim();
+  if (!stripped || !stripped.includes("@") || /\s/.test(stripped)) return undefined;
+  return `<${stripped}>`;
+}
+
+function sanitizeRfcReferencesHeader(raw: string | undefined): string | undefined {
+  if (!raw || typeof raw !== "string") return undefined;
+  const valid = raw
+    .split(/\s+/)
+    .map((part) => sanitizeRfcMessageIdHeader(part))
+    .filter((v): v is string => Boolean(v));
+  if (valid.length === 0) return undefined;
+  return Array.from(new Set(valid)).join(" ");
+}
+
 function buildEmailMime(opts: {
   fromEmail: string;
   fromName: string;
@@ -1051,6 +1070,8 @@ Deno.serve(async (req: Request) => {
       buildSenderDisplayNameMapFromRows(senderIdentityRows)
     );
 
+    const safeInReplyTo = sanitizeRfcMessageIdHeader(typeof inReplyTo === "string" ? inReplyTo : undefined);
+    const safeReferences = sanitizeRfcReferencesHeader(typeof references === "string" ? references : undefined);
     const mimeEmail = buildEmailMime({
       fromEmail: connection.email_address,
       fromName: resolvedFromName,
@@ -1058,8 +1079,8 @@ Deno.serve(async (req: Request) => {
       cc: ccRecipients,
       bcc: bccRecipients,
       replyTo: typeof replyTo === "string" ? replyTo : undefined,
-      inReplyTo: typeof inReplyTo === "string" ? inReplyTo : undefined,
-      references: typeof references === "string" ? references : undefined,
+      inReplyTo: safeInReplyTo,
+      references: safeReferences,
       subject,
       htmlBody: htmlContent,
       attachments: fileAttachments,

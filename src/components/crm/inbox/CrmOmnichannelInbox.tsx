@@ -1552,8 +1552,8 @@ export function CrmOmnichannelInbox({
               selectedConversation.gmailThreadId ||
               selectedConversation.gmailMessageId ||
               undefined,
-            inReplyTo: selectedConversation.gmailMessageId || undefined,
-            references: selectedConversation.gmailMessageId || undefined,
+            inReplyTo: (selectedConversation as any).rfcMessageId || undefined,
+            references: (selectedConversation as any).references || undefined,
             inquiryId: selectedConversation.inquiryId || undefined,
           },
         });

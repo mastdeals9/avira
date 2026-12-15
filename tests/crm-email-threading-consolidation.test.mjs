@@ -26,15 +26,17 @@ test('buildIndiaRfqSubject and buildChinaRfqSubject both preserve original inqui
   assert.ok(chinaMatch && /resolveOriginalInquirySubject/.test(chinaMatch[0]));
 });
 
-test('resolveInquiryReplyContext is mailbox-aware, checks rfc822msgid locally for sourcing, and returns ambiguous when multiple threads exist', () => {
+test('resolveInquiryReplyContext is mailbox-aware, checks rfc822msgid server-side for sourcing, and returns ambiguous when multiple threads exist', () => {
   const src = read('src/utils/resolveInquiryReplyContext.ts');
+  const fn = read('supabase/functions/resolve-inquiry-thread/index.ts');
   assert.match(src, /senderEmail\?: string \| null/);
   assert.match(src, /conversationScope\?: 'customer' \| 'sourcing'/);
   assert.match(src, /emailAddress: targetMailbox/);
-  assert.match(src, /rfc822msgid:\$\{rfcId\}/);
+  assert.match(src, /invoke\('resolve-inquiry-thread'/);
   assert.match(src, /reason: 'ambiguous'/);
   assert.match(src, /conversationScope === 'sourcing'/);
-  assert.match(src, /\['india_rfq', 'source_reply', 'generic'\]/);
+  assert.match(fn, /rfc822msgid:\$\{clean\}/);
+  assert.match(fn, /\["india_rfq", "source_reply", "generic"\]/);
 });
 
 test('All CRM composer callers resolve thread context and deduplicate recipients', () => {

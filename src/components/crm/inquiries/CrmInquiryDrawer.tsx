@@ -49,7 +49,7 @@ import {
   deduplicateConversationEvents,
   type EmailCorrespondenceClass,
 } from '../../../utils/crmConversationUtils';
-import { scoreCustomerConversationCandidate } from '../../../utils/resolveInquiryReplyContext';
+import { resolveInquiryReplyContext, scoreCustomerConversationCandidate } from '../../../utils/resolveInquiryReplyContext';
 
 interface InquiryDetail {
   id: string;
@@ -749,16 +749,32 @@ export function CrmInquiryDrawer({ isOpen, onClose, inquiry, onRefresh, onOpenCu
         if (!inquiry.contact_email) {
           throw new Error('Inquiry has no contact email to reply to.');
         }
+        const fallbackSubj = `Re: Inquiry ${inquiry.inquiry_number} - ${inquiry.product_name || ''}`;
+        const replyCtx = await resolveInquiryReplyContext({
+          inquiryId: inquiry.id,
+          sourceEmailId: (inquiry as any).source_email_id || null,
+          fallbackSubject: fallbackSubj,
+          subjectHint: (inquiry as any).mail_subject || (inquiry as any).email_subject || null,
+          contactEmail: inquiry.contact_email,
+          productName: inquiry.product_name,
+          companyName: inquiry.company_name,
+          inquiryNumber: inquiry.inquiry_number,
+          senderEmail: 'sales@avira.co.id',
+          conversationScope: 'customer',
+        }).catch(() => null);
         const { data: fnData, error: fnErr } = await supabase.functions.invoke('send-bulk-email', {
           body: {
             requiredSenderEmail: 'sales@avira.co.id',
             replyTo: 'sales@avira.co.id',
             workflowType: 'customer_quote',
             toEmails: [inquiry.contact_email],
-            subject: `Re: Inquiry ${inquiry.inquiry_number} - ${inquiry.product_name || ''}`,
+            subject: replyCtx?.found && replyCtx.subject ? replyCtx.subject : fallbackSubj,
             body: replyText.trim().replace(/\n/g, '<br/>'),
             isHtml: true,
             inquiryId: inquiry.id,
+            threadId: replyCtx?.found ? replyCtx.threadId : undefined,
+            inReplyTo: replyCtx?.found ? replyCtx.inReplyTo : undefined,
+            references: replyCtx?.found ? replyCtx.references : undefined,
           },
         });
         if (fnErr || !fnData?.success) {

@@ -386,25 +386,22 @@ export async function mirrorInboundEmail(
 
       const linkType = activePrimary ? "related" : "primary";
 
-      await supabase
+      const { error: linkErr } = await supabase
         .from("enquiry_conversation_links")
         .insert({
           conversation_id: conversationId,
           inquiry_id: targetInquiryId,
           link_type: linkType,
           is_active: true,
-        })
-        .catch((err: any) => {
-          // If primary unique constraint hits due to concurrent link, retry as related
-          if (err?.code === "23505") {
-            return supabase.from("enquiry_conversation_links").insert({
-              conversation_id: conversationId,
-              inquiry_id: targetInquiryId,
-              link_type: "related",
-              is_active: true,
-            });
-          }
         });
+      if (linkErr?.code === "23505") {
+        await supabase.from("enquiry_conversation_links").insert({
+          conversation_id: conversationId,
+          inquiry_id: targetInquiryId,
+          link_type: "related",
+          is_active: true,
+        });
+      }
     }
   }
 
@@ -559,7 +556,7 @@ export async function mirrorOutboundEmail(
 
       const linkType = activePrimary ? "related" : "primary";
 
-      await supabase
+      const { error: primaryLinkErr } = await supabase
         .from("enquiry_conversation_links")
         .insert({
           conversation_id: conversationId,
@@ -567,15 +564,17 @@ export async function mirrorOutboundEmail(
           link_type: linkType,
           is_active: true,
           created_by: actorId,
-        })
-        .catch(() => { /* idempotent ignore */ });
+        });
+      if (primaryLinkErr && primaryLinkErr.code !== "23505") {
+        console.warn("[mirrorOutboundEmail] Failed to link primary inquiry:", primaryLinkErr.message);
+      }
     }
 
     // Additional multi-product inquiries (.2, .3, etc.)
     if (Array.isArray(additionalInquiryIds)) {
       for (const addId of additionalInquiryIds) {
         if (!addId || addId === inquiryId) continue;
-        await supabase
+        const { error: addLinkErr } = await supabase
           .from("enquiry_conversation_links")
           .upsert(
             {
@@ -586,8 +585,10 @@ export async function mirrorOutboundEmail(
               created_by: actorId,
             },
             { onConflict: "conversation_id,inquiry_id" }
-          )
-          .catch(() => { /* idempotent ignore */ });
+          );
+        if (addLinkErr && addLinkErr.code !== "23505") {
+          console.warn("[mirrorOutboundEmail] Failed to link additional inquiry:", addLinkErr.message);
+        }
       }
     }
   }
@@ -792,8 +793,7 @@ export async function mirrorInboundWhatsApp(
             last_analysis_at: intelligence.analyzed_at,
           },
         })
-        .eq("id", conversationId)
-        .catch(() => {});
+        .eq("id", conversationId);
 
       if (customerId) {
         await supabase
@@ -804,8 +804,7 @@ export async function mirrorInboundWhatsApp(
             subject: `[WhatsApp AI] ${intelligence.running_summary}`,
             description: `Language: ${intelligence.language.toUpperCase()} | Intent: ${intelligence.intent} | Action: ${intelligence.action_required || "None"} | Original: "${text.substring(0, 150)}..."`,
             is_completed: true,
-          })
-          .catch(() => {});
+          });
       }
     }
 
@@ -874,24 +873,22 @@ export async function mirrorInboundWhatsApp(
 
       const linkType = activePrimary ? "related" : "primary";
 
-      await supabase
+      const { error: linkErr } = await supabase
         .from("enquiry_conversation_links")
         .insert({
           conversation_id: conversationId,
           inquiry_id: targetInquiryId,
           link_type: linkType,
           is_active: true,
-        })
-        .catch((err: any) => {
-          if (err?.code === "23505") {
-            return supabase.from("enquiry_conversation_links").insert({
-              conversation_id: conversationId,
-              inquiry_id: targetInquiryId,
-              link_type: "related",
-              is_active: true,
-            });
-          }
         });
+      if (linkErr?.code === "23505") {
+        await supabase.from("enquiry_conversation_links").insert({
+          conversation_id: conversationId,
+          inquiry_id: targetInquiryId,
+          link_type: "related",
+          is_active: true,
+        });
+      }
     }
   }
 
