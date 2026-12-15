@@ -2346,14 +2346,25 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
             )}
 
             {/* Reply-All / Threading status notice & Ambiguous Conversation Picker */}
-            {!replyTo && (mode === 'price' || mode === 'coa') && replyLookupReason && replyLookupReason !== 'found' && (
+            {!replyTo &&
+              (mode === 'price' || mode === 'coa' || mode === 'india' || mode === 'china') &&
+              replyLookupReason &&
+              replyLookupReason !== 'found' &&
+              !(
+                (mode === 'india' || mode === 'china') &&
+                replyLookupReason === 'not_found' &&
+                !inquiry.source_email_id &&
+                !inquiry.mail_subject
+              ) && (
               <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 space-y-2">
                 <div className="flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
                   <span>
                     {replyLookupReason === 'ambiguous' && ambiguousCandidates.length > 0
-                      ? 'Multiple matching customer Gmail conversations were found. Select the right conversation to reply in-thread, or confirm sending as a new email:'
-                      : 'Original Gmail conversation could not be found. Sending as a new email (not threaded) — please verify To and CC recipients.'}
+                      ? 'Multiple matching Gmail conversations were found. Select the right conversation to reply in-thread, or confirm sending as a new email:'
+                      : replyLookupReason === 'missing_mailbox_thread'
+                        ? 'Original inquiry email was not found in kunal@avira.co.id\'s mailbox. Sending now will create a separate new conversation unless you confirm:'
+                        : 'Original Gmail conversation could not be found. Sending as a new email (not threaded) — please verify To and CC recipients.'}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
@@ -2719,8 +2730,14 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                   [...parseEmailRecipients(toEmail), ...parseEmailRecipients(ccEmail), ...parseEmailRecipients(bccEmail)]
                     .some((addr) => isAutomatedSystemAddress(addr)) ||
                   (!replyTo &&
-                    (mode === 'price' || mode === 'coa') &&
+                    (mode === 'price' || mode === 'coa' || mode === 'india' || mode === 'china') &&
                     Boolean(replyLookupReason && replyLookupReason !== 'found') &&
+                    !(
+                      (mode === 'india' || mode === 'china') &&
+                      replyLookupReason === 'not_found' &&
+                      !inquiry.source_email_id &&
+                      !inquiry.mail_subject
+                    ) &&
                     !confirmUnthreadedSend)
                 }
                 className="flex items-center gap-2 px-5 py-2 bg-blue-600 text-white text-sm font-medium rounded-full hover:bg-blue-700 transition disabled:opacity-50 disabled:cursor-not-allowed"

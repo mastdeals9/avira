@@ -114,6 +114,9 @@ export interface InboxConversation {
 
 export interface ThreadMessage {
   id: string;
+  threadId?: string;
+  rfcMessageId?: string;
+  references?: string;
   from: string;
   to?: string;
   cc?: string;
@@ -325,6 +328,9 @@ export function CrmOmnichannelInbox({
         if (msgData?.success && Array.isArray(msgData.thread_messages) && msgData.thread_messages.length > 0) {
           allThreadMsgs = msgData.thread_messages.map((m: any) => ({
             id: m.messageId,
+            threadId: m.threadId,
+            rfcMessageId: m.rfcMessageId,
+            references: m.references,
             from: m.from,
             to: m.to,
             cc: m.cc,
@@ -1274,6 +1280,9 @@ export function CrmOmnichannelInbox({
               fetchedMsgs = rawMsgs
                 .map((m: any) => ({
                   id: m.messageId || m.id,
+                  threadId: m.threadId,
+                  rfcMessageId: m.rfcMessageId,
+                  references: m.references,
                   from: m.from,
                   to: m.to,
                   cc: m.cc,
@@ -1535,6 +1544,54 @@ export function CrmOmnichannelInbox({
         ? { requiredSenderEmail: 'kunal@avira.co.id' }
         : { requiredSenderEmail: 'sales@avira.co.id' };
 
+      // Resolve actual latest RFC Message-ID, References, and local threadId from Gmail metadata
+      let latestThreadMsg = threadMessages.length > 0 ? threadMessages[threadMessages.length - 1] : null;
+      if (
+        selectedConversation.channel === 'email' &&
+        (!latestThreadMsg?.rfcMessageId || !latestThreadMsg?.threadId) &&
+        (selectedConversation.gmailThreadId || selectedConversation.gmailMessageId)
+      ) {
+        const { data: metaData } = await supabase.functions.invoke('gmail-inbox-message', {
+          body: {
+            account: isPricingReply ? 'pricing' : 'crm',
+            emailAddress: resolvedSender,
+            threadId: selectedConversation.gmailThreadId,
+            messageId: selectedConversation.gmailMessageId,
+            includeThread: true,
+          },
+        }).catch(() => ({ data: null }));
+        const rawList: any[] = Array.isArray(metaData?.thread_messages) && metaData.thread_messages.length > 0
+          ? metaData.thread_messages
+          : metaData?.message
+            ? [metaData.message]
+            : [];
+        if (rawList.length > 0) {
+          const lastRaw = rawList[rawList.length - 1];
+          latestThreadMsg = {
+            id: lastRaw.messageId || lastRaw.id,
+            threadId: lastRaw.threadId,
+            rfcMessageId: lastRaw.rfcMessageId,
+            references: lastRaw.references,
+            from: lastRaw.from || '',
+            date: lastRaw.date || null,
+            body: '',
+          };
+        }
+      }
+
+      const rawRfcId = latestThreadMsg?.rfcMessageId;
+      const validRfcId = rawRfcId && rawRfcId.includes('@') ? rawRfcId.trim() : undefined;
+      const existingRefs = (latestThreadMsg?.references || '').trim();
+      const resolvedReferences = [existingRefs, validRfcId]
+        .filter((v) => Boolean(v && v.includes('@')))
+        .join(' ')
+        .trim() || undefined;
+      const resolvedThreadId =
+        latestThreadMsg?.threadId ||
+        selectedConversation.gmailThreadId ||
+        selectedConversation.gmailMessageId ||
+        undefined;
+
       const { data: fnData, error: fnErr } = await supabase.functions.invoke('send-bulk-email', {
         body: {
           ...senderMailboxParam,
@@ -1545,18 +1602,15 @@ export function CrmOmnichannelInbox({
           cc: ccList.length > 0 ? ccList : undefined,
           bcc: bccList.length > 0 ? bccList : undefined,
           subject: replySubj,
-            body: replyBodyHtml,
-            isHtml: true,
-            sendAttemptId,
-            threadId:
-              selectedConversation.gmailThreadId ||
-              selectedConversation.gmailMessageId ||
-              undefined,
-            inReplyTo: (selectedConversation as any).rfcMessageId || undefined,
-            references: (selectedConversation as any).references || undefined,
-            inquiryId: selectedConversation.inquiryId || undefined,
-          },
-        });
+          body: replyBodyHtml,
+          isHtml: true,
+          sendAttemptId,
+          threadId: resolvedThreadId,
+          inReplyTo: validRfcId,
+          references: resolvedReferences,
+          inquiryId: selectedConversation.inquiryId || undefined,
+        },
+      });
 
         if (fnErr || !fnData?.success) {
           throw new Error(fnData?.error || fnErr?.message || 'Failed to dispatch email reply');

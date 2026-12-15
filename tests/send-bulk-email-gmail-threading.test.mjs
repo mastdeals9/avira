@@ -18,7 +18,8 @@ test('send-bulk-email Edge Function sends { raw, threadId } with RFC 2822 In-Rep
     .replace('import "jsr:@supabase/functions-js/edge-runtime.d.ts";', '')
     .replace('import { createClient } from "npm:@supabase/supabase-js@2.57.4";', 'const { createClient } = globalThis.__testDeps;')
     .replace('import { getGmailConnectionSecret } from "../_shared/gmailSecrets.ts";', 'const { getGmailConnectionSecret } = globalThis.__testDeps;')
-    .replace('import { mirrorOutboundEmail, runOutboundReconciliationSweep } from "../_shared/enquiryIngestion.ts";', 'const { mirrorOutboundEmail, runOutboundReconciliationSweep } = globalThis.__testDeps;');
+    .replace('import { mirrorOutboundEmail, runOutboundReconciliationSweep } from "../_shared/enquiryIngestion.ts";', 'const { mirrorOutboundEmail, runOutboundReconciliationSweep } = globalThis.__testDeps;')
+    .replace('import { buildSenderDisplayNameMapFromRows, resolveMailboxDisplayName } from "../_shared/senderIdentity.ts";', 'const { buildSenderDisplayNameMapFromRows, resolveMailboxDisplayName } = globalThis.__testDeps;');
 
   const transpiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
@@ -94,6 +95,8 @@ test('send-bulk-email Edge Function sends { raw, threadId } with RFC 2822 In-Rep
       return { success: true, conversationId: 'conv-1' };
     },
     runOutboundReconciliationSweep: async () => ({}),
+    buildSenderDisplayNameMapFromRows: () => ({}),
+    resolveMailboxDisplayName: () => 'PT. Avira Parama Farma',
   };
 
   globalThis.Deno = {
@@ -164,7 +167,7 @@ test('send-bulk-email Edge Function sends { raw, threadId } with RFC 2822 In-Rep
     assert.ok(typeof gmailApiRequests[0].body.raw === 'string' && gmailApiRequests[0].body.raw.length > 0);
 
     const decodedMime = decodeBase64Url(gmailApiRequests[0].body.raw);
-    assert.match(decodedMime, /^From: sales@avira\.co\.id/m);
+    assert.match(decodedMime, /^From: .*sales@avira\.co\.id/m);
     assert.match(decodedMime, /^To: buyer@kalbe\.co\.id/m);
     assert.match(decodedMime, /^Cc: qa@kalbe\.co\.id/m);
     assert.match(decodedMime, /^In-Reply-To: <orig-msg-1@mail\.gmail\.com>/m);

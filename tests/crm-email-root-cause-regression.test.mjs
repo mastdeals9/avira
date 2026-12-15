@@ -167,18 +167,18 @@ test('BUG 1: Delivery Order, Status Failure Handling & Safe Retry without Duplic
 
   // Invariant checks in GmailLikeComposer source
   assert.ok(
-    gmailLikeComposerSrc.includes('deliveryResult') &&
-    gmailLikeComposerSrc.includes('!activeDelivery?.delivered'),
-    'GmailLikeComposer must guard send-bulk-email call with activeDelivery.delivered check'
+    gmailLikeComposerSrc.includes('lastDelivery') &&
+    gmailLikeComposerSrc.includes('isAttemptBlockedByUncertainty(sendAttempt)'),
+    'GmailLikeComposer must guard send-bulk-email call with sendAttempt uncertainty/delivered check'
   );
   assert.ok(
-    gmailLikeComposerSrc.includes('Email was delivered successfully (Message ID:'),
-    'GmailLikeComposer must inform user that email was delivered if DB update fails'
+    gmailLikeComposerSrc.includes('Accepted by Gmail'),
+    'GmailLikeComposer must inform user that email was accepted by Gmail'
   );
   assert.ok(
-    gmailLikeComposerSrc.includes('sessionStorage.getItem(sessionDeliveryKey)') &&
-    gmailLikeComposerSrc.includes('sessionStorage.setItem(sessionDeliveryKey'),
-    'GmailLikeComposer must persist delivered state in sessionStorage to survive page refresh / reopen'
+    gmailLikeComposerSrc.includes('resolveSendAttemptId(') &&
+    gmailLikeComposerSrc.includes('sendAttemptId: attemptId'),
+    'GmailLikeComposer must track and reuse sendAttemptId across retries to prevent duplicates'
   );
 });
 
@@ -223,10 +223,9 @@ test('BUG 1: Duplicate Prevention Across Page Refresh and Network Timeouts', () 
 
   // 2. Server-side outbound deduplication against network timeouts
   assert.ok(
-    sendBulkEmailSrc.includes('// ── 3b. Outbound deduplication safeguard ──────────────────────────────') &&
-    sendBulkEmailSrc.includes('Deduplicating send for inquiry') &&
+    sendBulkEmailSrc.includes('Atomic pre-dispatch claim via sendAttemptId') &&
     sendBulkEmailSrc.includes('deduplicated: true'),
-    'send-bulk-email must contain deduplication check in crm_email_activities before calling Gmail API'
+    'send-bulk-email must contain atomic sendAttemptId deduplication check before calling Gmail API'
   );
 });
 
@@ -334,15 +333,16 @@ test('BUG 1 FIX: Activity Logging Deduplication Trigger Immunity (maybeSingle vs
 
   // Must use .maybeSingle()
   assert.ok(
-    gmailLikeComposerSrc.includes("}]).select('id').maybeSingle()"),
+    gmailLikeComposerSrc.includes(".select('id')\n              .maybeSingle()") ||
+    gmailLikeComposerSrc.includes(".select('id').maybeSingle()"),
     'GmailLikeComposer must use .maybeSingle() so suppressed duplicate inserts return null without throwing PGRST116'
   );
 
   // Must resolve existing activityId if suppressed
   assert.ok(
-    gmailLikeComposerSrc.includes("if (!activityId) {") &&
-    gmailLikeComposerSrc.includes("query.eq('gmail_message_id', activeDelivery.messageId)"),
-    'GmailLikeComposer must resolve activityId from existing record when duplicate insert is suppressed'
+    gmailLikeComposerSrc.includes("if (delivery.messageId)") &&
+    gmailLikeComposerSrc.includes(".eq('gmail_message_id', delivery.messageId)"),
+    'GmailLikeComposer must resolve existing activity record by gmail_message_id before inserting'
   );
 });
 
@@ -395,7 +395,7 @@ test('ARCH AUDIT 2: CRM Omnichannel Inbox & Sent Mailbox Separation', () => {
 
   // Must query Gmail API using dynamic folder ('in:sent' vs 'in:inbox')
   assert.ok(
-    inboxSrc.includes("folderFilter === 'sent' ? 'in:sent' : 'in:inbox'"),
+    inboxSrc.includes("buildGmailSearchQuery(trimmedSearch, folderFilter, isSearchMode)"),
     'CrmOmnichannelInbox must switch Gmail query based on folderFilter'
   );
 

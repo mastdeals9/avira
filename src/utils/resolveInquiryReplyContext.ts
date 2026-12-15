@@ -12,6 +12,7 @@ export type ReplyContextLookupReason =
   | 'found'
   | 'no_link_or_search_criteria'
   | 'not_found'
+  | 'missing_mailbox_thread'
   | 'ambiguous'
   | 'lookup_error';
 
@@ -390,14 +391,14 @@ export async function resolveInquiryReplyContext(params: {
           matchConfidence: 'error',
         };
       }
-      if (resolved.found) {
+      if (resolved.found && resolved.threadId) {
         return {
           found: true,
           reason: 'found',
           to: [],
           cc: [],
           subject: resolved.subject || fallbackSubject,
-          threadId: resolved.threadId || undefined,
+          threadId: resolved.threadId,
           inReplyTo: resolved.inReplyTo || undefined,
           references: resolved.references || undefined,
           gmailMessageId: resolved.gmailMessageId || undefined,
@@ -421,11 +422,14 @@ export async function resolveInquiryReplyContext(params: {
       }
       return {
         found: false,
-        reason: 'not_found',
+        reason: resolved.reason === 'missing_mailbox_thread' ? 'missing_mailbox_thread' : (resolved.reason || 'not_found'),
         to: [],
         cc: [],
-        subject: fallbackSubject,
+        subject: resolved.subject || fallbackSubject,
+        inReplyTo: resolved.inReplyTo || undefined,
+        references: resolved.references || undefined,
         mailbox: resolved.mailbox || targetMailbox,
+        conversationSubject: resolved.conversationSubject || undefined,
         matchConfidence: 'none',
       };
     } catch {

@@ -1,6 +1,17 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 import { getGmailConnectionSecret, type GmailConnectionSecret } from "../_shared/gmailSecrets.ts";
+import {
+  CRM_SALES_EMAIL,
+  KUNAL_PRICING_EMAIL,
+  type GmailMsgMeta,
+  buildReferencesChain,
+  buildReplySubject,
+  isSupportedTargetMailbox,
+  normalizeRfcMessageId,
+  normalizeTargetMailbox,
+  resolveSourcingConversation,
+} from "./resolver.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -8,8 +19,6 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
 };
 
-const CRM_SALES_EMAIL = "sales@avira.co.id";
-const KUNAL_PRICING_EMAIL = "kunal@avira.co.id";
 const ALLOWED_ROLES = new Set(["admin", "manager", "sales", "accounts"]);
 
 function json(body: unknown, status = 200) {
@@ -85,62 +94,6 @@ function getHeader(headers: Array<{ name: string; value: string }> = [], name: s
   return headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || "";
 }
 
-export function normalizeRfcMessageId(raw: string | null | undefined): string | undefined {
-  const trimmed = (raw || "").trim();
-  if (!trimmed || !trimmed.includes("@")) return undefined;
-  const stripped = trimmed.replace(/^<+|>+$/g, "").trim();
-  if (!stripped || !stripped.includes("@") || /\s/.test(stripped)) return undefined;
-  return `<${stripped}>`;
-}
-
-export function buildReferencesChain(
-  existingRefs: string | null | undefined,
-  currentMsgRfcId: string | null | undefined,
-  rootRfcId?: string | null | undefined
-): string | undefined {
-  const seen = new Set<string>();
-  const ordered: string[] = [];
-
-  const addToken = (raw: string | null | undefined) => {
-    const norm = normalizeRfcMessageId(raw);
-    if (!norm) return;
-    const key = norm.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      ordered.push(norm);
-    }
-  };
-
-  addToken(rootRfcId);
-  for (const part of (existingRefs || "").split(/\s+/).filter(Boolean)) {
-    addToken(part);
-  }
-  addToken(currentMsgRfcId);
-
-  return ordered.length > 0 ? ordered.join(" ") : undefined;
-}
-
-export function buildReplySubject(originalSubject: string | null | undefined, fallbackSubject = ""): string {
-  const raw = (originalSubject || "").trim();
-  if (!raw || raw.toLowerCase() === "(no subject)") {
-    return fallbackSubject || "(No Subject)";
-  }
-  return /^re\s*:/i.test(raw) ? raw : `Re: ${raw}`;
-}
-
-interface GmailMsgMeta {
-  messageId: string;
-  threadId: string;
-  subject: string;
-  from: string;
-  to: string;
-  cc: string;
-  date: string;
-  snippet: string;
-  rfcMessageId?: string;
-  references?: string;
-}
-
 function toMsgMeta(msg: any): GmailMsgMeta {
   const headers = msg?.payload?.headers || [];
   const internalDateMs = msg?.internalDate ? Number(msg.internalDate) : null;
@@ -155,6 +108,7 @@ function toMsgMeta(msg: any): GmailMsgMeta {
     snippet: msg.snippet || "",
     rfcMessageId: normalizeRfcMessageId(getHeader(headers, "message-id")),
     references: getHeader(headers, "references") || undefined,
+    inReplyTo: normalizeRfcMessageId(getHeader(headers, "in-reply-to")),
   };
 }
 
@@ -227,9 +181,18 @@ Deno.serve(async (req: Request) => {
 
     const conversationScope = body.conversationScope === "customer" ? "customer" : "sourcing";
     const fallbackSubject = typeof body.fallbackSubject === "string" ? body.fallbackSubject : "";
-    const targetMailbox = typeof body.targetMailbox === "string" && body.targetMailbox.trim()
-      ? body.targetMailbox.trim().toLowerCase()
-      : (conversationScope === "sourcing" ? KUNAL_PRICING_EMAIL : CRM_SALES_EMAIL);
+    const targetMailbox = normalizeTargetMailbox(
+      typeof body.targetMailbox === "string" ? body.targetMailbox : undefined,
+      conversationScope
+    );
+
+    if (!isSupportedTargetMailbox(targetMailbox)) {
+      return json({
+        success: false,
+        code: "INVALID_TARGET_MAILBOX",
+        error: `Unsupported targetMailbox: ${targetMailbox}`,
+      }, 403);
+    }
 
     // Verify inquiry exists in crm_inquiries (prevents probing arbitrary message/thread IDs)
     const { data: inquiryRow } = await supabase
@@ -242,10 +205,41 @@ Deno.serve(async (req: Request) => {
       return json({ success: false, code: "INQUIRY_NOT_FOUND", error: "Inquiry not found." }, 404);
     }
 
-    const effectiveSourceEmailId =
-      (typeof body.sourceEmailId === "string" && body.sourceEmailId.trim()) ||
-      inquiryRow.source_email_id ||
-      null;
+    // Validate supplied sourceEmailId ownership against this inquiry
+    const suppliedSourceEmailId = typeof body.sourceEmailId === "string" ? body.sourceEmailId.trim() : "";
+    let effectiveSourceEmailId: string | null = inquiryRow.source_email_id || null;
+
+    if (suppliedSourceEmailId) {
+      if (suppliedSourceEmailId === inquiryRow.source_email_id) {
+        effectiveSourceEmailId = suppliedSourceEmailId;
+      } else {
+        const { data: ownedInbox } = await supabase
+          .from("crm_email_inbox")
+          .select("id, message_id, converted_to_inquiry")
+          .eq("id", suppliedSourceEmailId)
+          .maybeSingle();
+
+        let isOwned = ownedInbox?.converted_to_inquiry === inquiryId;
+        if (!isOwned && ownedInbox?.message_id) {
+          const { data: linkMatch } = await supabase
+            .from("email_inquiry_links")
+            .select("id")
+            .eq("inquiry_id", inquiryId)
+            .eq("gmail_message_id", ownedInbox.message_id)
+            .limit(1)
+            .maybeSingle();
+          isOwned = Boolean(linkMatch?.id);
+        }
+        if (!isOwned) {
+          return json({
+            success: false,
+            code: "SOURCE_EMAIL_MISMATCH",
+            error: "Supplied sourceEmailId does not belong to this inquiry.",
+          }, 403);
+        }
+        effectiveSourceEmailId = suppliedSourceEmailId;
+      }
+    }
 
     // 1. Resolve Root Original Inquiry Message (from crm_email_inbox or customer_inquiry link)
     let origInboxMsgId: string | null = null;
@@ -288,14 +282,18 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    const rootRfcMessageId = rootMeta?.rfcMessageId;
-    const rootReferences = rootMeta?.references;
-    const rootSubject = rootMeta?.subject || origInboxSubject || fallbackSubject;
-
     if (conversationScope === "sourcing") {
       const targetToken = targetMailbox === KUNAL_PRICING_EMAIL ? kunalToken : salesToken;
+      if (!targetToken) {
+        return json({
+          success: true,
+          found: false,
+          reason: "lookup_error",
+          error: `Mailbox (${targetMailbox}) is not connected.`,
+          mailbox: targetMailbox,
+        });
+      }
 
-      // Priority 1: Existing inquiry-linked sourcing threads
       const [{ data: sourcingLinks }, { data: supplierReviews }, { data: sourcingActs }] = await Promise.all([
         supabase
           .from("email_inquiry_links")
@@ -339,125 +337,24 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      if (distinctThreads.size === 1 && targetToken) {
-        const only = Array.from(distinctThreads.values())[0];
-        const threadMsgs = await fetchGmailThreadMeta(targetToken, only.threadId);
-        const latest = threadMsgs[threadMsgs.length - 1] || (only.messageId ? await fetchGmailMessageMeta(targetToken, only.messageId) : null);
-        if (latest) {
-          return json({
-            success: true,
-            found: true,
-            reason: "found",
-            mailbox: targetMailbox,
-            threadId: latest.threadId || only.threadId,
-            gmailMessageId: latest.messageId || only.messageId || undefined,
-            inReplyTo: latest.rfcMessageId || rootRfcMessageId,
-            references: buildReferencesChain(latest.references, latest.rfcMessageId, rootRfcMessageId),
-            subject: buildReplySubject(latest.subject || rootSubject, fallbackSubject),
-            conversationSubject: latest.subject || rootSubject,
-            messageCount: threadMsgs.length || 1,
-          });
-        }
-      } else if (distinctThreads.size > 1 && targetToken) {
-        const candidates: any[] = [];
-        for (const t of Array.from(distinctThreads.values()).slice(0, 5)) {
-          const threadMsgs = await fetchGmailThreadMeta(targetToken, t.threadId);
-          const latest = threadMsgs[threadMsgs.length - 1] || (t.messageId ? await fetchGmailMessageMeta(targetToken, t.messageId) : null);
-          if (latest) {
-            candidates.push({
-              threadId: latest.threadId || t.threadId,
-              messageId: latest.messageId || t.messageId || t.threadId,
-              subject: latest.subject || rootSubject || "(No Subject)",
-              replySubject: buildReplySubject(latest.subject || rootSubject, fallbackSubject),
-              from: latest.from,
-              date: latest.date,
-              snippet: latest.snippet,
-              to: [],
-              cc: [],
-              inReplyTo: latest.rfcMessageId || rootRfcMessageId,
-              references: buildReferencesChain(latest.references, latest.rfcMessageId, rootRfcMessageId),
-              score: 100,
-              matchReasons: ["Linked sourcing thread"],
-              messageCount: threadMsgs.length || 1,
-            });
-          }
-        }
-        if (candidates.length > 1) {
-          return json({
-            success: true,
-            found: false,
-            reason: "ambiguous",
-            mailbox: targetMailbox,
-            candidates,
-          });
-        } else if (candidates.length === 1) {
-          const only = candidates[0];
-          return json({
-            success: true,
-            found: true,
-            reason: "found",
-            mailbox: targetMailbox,
-            threadId: only.threadId,
-            gmailMessageId: only.messageId,
-            inReplyTo: only.inReplyTo,
-            references: only.references,
-            subject: only.replySubject,
-            conversationSubject: only.subject,
-            messageCount: only.messageCount,
-          });
-        }
-      }
-
-      // Priority 2: Anchor to the Original Inquiry's RFC Message-ID
-      if (rootRfcMessageId) {
-        if (targetToken) {
-          const localMatch = await findMessageByRfcIdInMailbox(targetToken, rootRfcMessageId);
-          if (localMatch) {
-            const threadMsgs = localMatch.threadId ? await fetchGmailThreadMeta(targetToken, localMatch.threadId) : [];
-            const latest = threadMsgs[threadMsgs.length - 1] || localMatch;
-            return json({
-              success: true,
-              found: true,
-              reason: "found",
-              mailbox: targetMailbox,
-              threadId: latest.threadId || localMatch.threadId,
-              gmailMessageId: latest.messageId || localMatch.messageId,
-              inReplyTo: latest.rfcMessageId || rootRfcMessageId,
-              references: buildReferencesChain(latest.references || rootReferences, latest.rfcMessageId, rootRfcMessageId),
-              subject: buildReplySubject(latest.subject || rootSubject, fallbackSubject),
-              conversationSubject: latest.subject || rootSubject,
-              messageCount: threadMsgs.length || 1,
-            });
-          }
-        }
-
-        // Kunal's mailbox did not receive the original email, but we still anchor via RFC In-Reply-To / References!
-        return json({
-          success: true,
-          found: true,
-          reason: "found",
-          mailbox: targetMailbox,
-          threadId: undefined,
-          gmailMessageId: undefined,
-          inReplyTo: rootRfcMessageId,
-          references: buildReferencesChain(rootReferences, rootRfcMessageId),
-          subject: buildReplySubject(rootSubject, fallbackSubject),
-          conversationSubject: rootSubject,
-          anchoredToRootRfc: true,
-          messageCount: 1,
-        });
-      }
-
-      return json({
-        success: true,
-        found: false,
-        reason: "not_found",
-        mailbox: targetMailbox,
+      const result = await resolveSourcingConversation({
+        targetMailbox,
+        fallbackSubject,
+        rootMeta,
+        origInboxSubject,
+        candidateSourcingThreads: Array.from(distinctThreads.values()),
+        deps: {
+          findMessageByRfcId: (rfcId) => findMessageByRfcIdInMailbox(targetToken, rfcId),
+          fetchThreadMeta: (tid) => fetchGmailThreadMeta(targetToken, tid),
+          fetchMessageMeta: (mid) => fetchGmailMessageMeta(targetToken, mid),
+        },
       });
+
+      return json(result);
     }
 
-    // Customer scope fallback if invoked directly
-    if (rootMeta) {
+    // Customer scope fallback if invoked directly (never return found: true without threadId)
+    if (rootMeta?.threadId && rootMeta?.rfcMessageId) {
       return json({
         success: true,
         found: true,
