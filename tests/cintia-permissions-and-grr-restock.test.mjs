@@ -62,10 +62,13 @@ test('MaterialReturns allows warehouse role to approve/reject pending returns ma
   assert.doesNotMatch(mrSrc, /\{isManager && ret\.status === 'pending_approval'/);
 });
 
-test('CreditNotes does not claim inventory reconciled when linked Goods Return Receipt is not restocked', () => {
+test('CreditNotes distinguishes commercial credit (no stock movement) from physical return (auto-restock)', () => {
   const cnSrc = read('src/pages/CreditNotes.tsx');
+  const migSrc = read('supabase/migrations/20261216050718_credit_note_approval_auto_restock_physical_returns.sql');
 
-  assert.doesNotMatch(cnSrc, /Credit note approved, General Ledger posted, and inventory reconciled\./);
-  assert.match(cnSrc, /hasRestockedReturn/);
-  assert.match(cnSrc, /Warehouse Goods Return Receipt approval is still required/);
+  assert.match(cnSrc, /isCommercialCredit\s*=\s*targetNote\?\.credit_note_type\s*===\s*'commercial_credit'/);
+  assert.match(cnSrc, /no physical inventory movement/);
+  assert.match(migSrc, /IF NEW\.credit_note_type = 'commercial_credit' THEN\s*RETURN NEW;/);
+  assert.match(migSrc, /CN-26-0023/);
+  assert.match(migSrc, /CN-26-0024/);
 });

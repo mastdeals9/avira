@@ -905,15 +905,16 @@ export function CreditNotes() {
       return;
     }
 
+    const isCommercialCredit = targetNote?.credit_note_type === 'commercial_credit';
     const hasRestockedReturn =
       Boolean(targetNote?.material_returns?.restocked) &&
       (targetNote?.material_returns?.status === 'approved' || targetNote?.material_returns?.status === 'completed');
 
     if (!await showConfirm({
       title: 'Approve Credit Note',
-      message: hasRestockedReturn
-        ? 'Approve this credit note? A/R balances and General Ledger journal entries will be posted.'
-        : 'Approve this credit note? A/R balances and General Ledger journal entries will be posted. Warehouse Goods Return Receipt approval is still required separately to restock inventory.',
+      message: isCommercialCredit
+        ? 'Approve this commercial credit note? A/R balances and General Ledger journal entries will be posted without moving physical inventory.'
+        : 'Approve this physical-return credit note? A/R balances, General Ledger journal entries, and linked physical-return inventory restock will be posted.',
       variant: 'warning',
     })) return;
 
@@ -938,9 +939,11 @@ export function CreditNotes() {
       showToast({
         type: 'success',
         title: 'Approved',
-        message: hasRestockedReturn
-          ? 'Credit note approved and General Ledger posted (linked Goods Return Receipt already restocked).'
-          : 'Credit note approved and General Ledger posted. Inventory will be restocked once the Warehouse approves the Goods Return Receipt.',
+        message: isCommercialCredit
+          ? 'Commercial credit note approved and General Ledger posted (no physical inventory movement).'
+          : hasRestockedReturn
+            ? 'Credit note approved and General Ledger posted (linked Goods Return Receipt already restocked).'
+            : 'Credit note approved, General Ledger posted, and physical-return inventory reconciled.',
       });
       emitErpSync('credit_notes', 'approved', { entityId: id });
       emitErpSync('sales_invoices', 'updated');
