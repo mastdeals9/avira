@@ -117,6 +117,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (expiresAt && expiresAt * 1000 - Date.now() < 60_000) {
         await supabase.auth.refreshSession();
       }
+      await loadProfileAndPermissions(session.user.id);
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') void recoverSession();
@@ -130,6 +131,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    const channel = supabase
+      .channel(`user-permissions-sync-${user.id}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'user_permission_overrides', filter: `user_id=eq.${user.id}` },
+        () => { void loadProfileAndPermissions(user.id); }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'user_permissions', filter: `user_id=eq.${user.id}` },
+        () => { void loadProfileAndPermissions(user.id); }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'user_profiles', filter: `id=eq.${user.id}` },
+        () => { void loadProfileAndPermissions(user.id); }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [user?.id]);
 
   const loadProfileAndPermissions = async (userId: string) => {
     try {

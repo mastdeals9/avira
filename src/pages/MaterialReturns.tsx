@@ -650,7 +650,9 @@ export default function MaterialReturns() {
   };
 
   const canManage = hasPermission('action.sales.manage') || hasPermission('action.delivery_challan.manage');
-  const isManager = profile?.role === 'admin' || profile?.role === 'manager';
+  const canApproveReturn =
+    profile?.is_active !== false &&
+    (profile?.role === 'admin' || profile?.role === 'manager' || profile?.role === 'warehouse');
 
   const columns = [
     {
@@ -853,7 +855,7 @@ export default function MaterialReturns() {
               </button>
             )}
 
-            {isManager && ret.status === 'pending_approval' && (
+            {canApproveReturn && ret.status === 'pending_approval' && (
               <>
                 <button
                   onClick={() => handleApprove(ret.id)}

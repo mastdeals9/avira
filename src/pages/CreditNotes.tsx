@@ -905,9 +905,15 @@ export function CreditNotes() {
       return;
     }
 
+    const hasRestockedReturn =
+      Boolean(targetNote?.material_returns?.restocked) &&
+      (targetNote?.material_returns?.status === 'approved' || targetNote?.material_returns?.status === 'completed');
+
     if (!await showConfirm({
       title: 'Approve Credit Note',
-      message: 'Approve this credit note? Operational inventory movements, A/R balances, and General Ledger journal entries will be posted.',
+      message: hasRestockedReturn
+        ? 'Approve this credit note? A/R balances and General Ledger journal entries will be posted.'
+        : 'Approve this credit note? A/R balances and General Ledger journal entries will be posted. Warehouse Goods Return Receipt approval is still required separately to restock inventory.',
       variant: 'warning',
     })) return;
 
@@ -929,7 +935,13 @@ export function CreditNotes() {
         .eq('id', id);
 
       if (error) throw error;
-      showToast({ type: 'success', title: 'Approved', message: 'Credit note approved, General Ledger posted, and inventory reconciled.' });
+      showToast({
+        type: 'success',
+        title: 'Approved',
+        message: hasRestockedReturn
+          ? 'Credit note approved and General Ledger posted (linked Goods Return Receipt already restocked).'
+          : 'Credit note approved and General Ledger posted. Inventory will be restocked once the Warehouse approves the Goods Return Receipt.',
+      });
       emitErpSync('credit_notes', 'approved', { entityId: id });
       emitErpSync('sales_invoices', 'updated');
       emitErpSync('inventory', 'updated');
