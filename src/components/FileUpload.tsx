@@ -2,8 +2,11 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { Upload, X, File as FileIcon, FileText, Image as ImageIcon, AlertCircle, Clipboard } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
-interface UploadedFile {
+export interface UploadedFile {
   id?: string;
+  clientUploadId?: string;
+  storagePath?: string;
+  storageUploaded?: boolean;
   file?: File;
   file_name: string;
   file_type: string;
@@ -60,6 +63,10 @@ export function FileUpload({
   const [showPasteHint, setShowPasteHint] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setFiles(existingFiles);
+  }, [existingFiles]);
 
   const updateFiles = (newFiles: UploadedFile[]) => {
     setFiles(newFiles);
@@ -348,6 +355,11 @@ export function FileUpload({
                 <p className="text-xs text-gray-500">
                   {formatFileSize(file.file_size)}
                 </p>
+                {file.error && (
+                  <p className="text-xs text-red-600 mt-0.5 break-words">
+                    Upload failed: {file.error}
+                  </p>
+                )}
               </div>
 
               <select name="file" aria-label="File"

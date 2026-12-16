@@ -20,6 +20,12 @@ import { formatUnit, abbreviateUnit, formatPackagingDetails } from '../utils/uni
 import { PACKAGING_TYPES, normalizePackagingType } from '../constants/masterData';
 import { useErpSyncListener, emitErpSync } from '../utils/erpSyncBus';
 import { uploadOptimizedFile } from '../services/storage/uploadOptimizationService';
+import {
+  buildPendingInwardRows,
+  uploadBatchDocumentsWithVerification,
+  type BatchDocumentFailure,
+  type BatchUploadFileItem,
+} from '../utils/batchInwardUtils';
 import { AttachFromDocumentBankModal } from '../components/documents/AttachFromDocumentBankModal';
 import { linkUniversalDocument } from '../services/documents/universalDocumentBankService';
 
@@ -144,7 +150,10 @@ export function Batches() {
   const [productAtpMap, setProductAtpMap] = useState<Map<string, number>>(new Map());
   const [productShortageMap, setProductShortageMap] = useState<Map<string, number>>(new Map());
   const [editingBatch, setEditingBatch] = useState<Batch | null>(null);
-  const [uploadedFiles, setUploadedFiles] = useState<any[]>([]);
+  const [uploadedFiles, setUploadedFiles] = useState<BatchUploadFileItem[]>([]);
+  const [committedBatchId, setCommittedBatchId] = useState<string | null>(null);
+  const [documentUploadFailures, setDocumentUploadFailures] = useState<BatchDocumentFailure[]>([]);
+  const [retryingDocUpload, setRetryingDocUpload] = useState(false);
   const [batchSearch, setBatchSearch] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [expandedProducts, setExpandedProducts] = useState<Set<string>>(new Set());
@@ -209,47 +218,43 @@ export function Batches() {
       setPendingInwards([]);
       return;
     }
-    const rows = (data || []).filter((invoice: any) => invoice.receiving_approval_status === 'approved').flatMap((invoice: any) => (invoice.purchase_invoice_items || [])
-      .filter((item: any) => item.item_type === 'inventory')
-      .map((item: any) => ({
-        invoice_id: invoice.id, invoice_number: invoice.invoice_number, item_id: item.id,
-        product_id: item.product_id, make_id: item.receiving_make_id || null,
-        import_container_id: item.receiving_import_container_id || null,
-        invoice_date: invoice.invoice_date, currency: invoice.currency || 'IDR', exchange_rate: Number(invoice.exchange_rate) || 1,
-        unit: item.products?.unit || item.unit || '', unit_price: Number(item.unit_price) || 0,
-        supplier_name: invoice.suppliers?.company_name || '—',
-        product_name: item.products?.product_name || item.description || '—',
-        quantity: Number(item.quantity) || 0, received: 0, pending: Number(item.quantity) || 0,
-        make_name: null,
-        batch_number: item.receiving_batch_number || null, expiry_date: item.receiving_expiry_date || null,
-        container_ref: null,
-      })));
-    const makeIds = Array.from(new Set(rows.map((r: PendingInward) => r.make_id).filter(Boolean))) as string[];
-    const containerIds = Array.from(new Set(rows.map((r: PendingInward) => r.import_container_id).filter(Boolean))) as string[];
+    const makeIds = Array.from(new Set(
+      (data || [])
+        .filter((invoice: any) => invoice.receiving_approval_status === 'approved')
+        .flatMap((invoice: any) => (invoice.purchase_invoice_items || [])
+          .filter((item: any) => item.item_type === 'inventory')
+          .map((item: any) => item.receiving_make_id)
+          .filter(Boolean))
+    )) as string[];
+    const containerIds = Array.from(new Set(
+      (data || [])
+        .filter((invoice: any) => invoice.receiving_approval_status === 'approved')
+        .flatMap((invoice: any) => (invoice.purchase_invoice_items || [])
+          .filter((item: any) => item.item_type === 'inventory')
+          .map((item: any) => item.receiving_import_container_id)
+          .filter(Boolean))
+    )) as string[];
     const [makeResult, containerResult] = await Promise.all([
       makeIds.length ? supabase.from('product_sources').select('id,supplier_name').in('id', makeIds) : Promise.resolve({ data: [], error: null }),
       containerIds.length ? supabase.from('import_containers').select('id,container_ref').in('id', containerIds) : Promise.resolve({ data: [], error: null }),
     ]);
-    const makeNames = new Map((makeResult.data || []).map((m: any) => [m.id, m.supplier_name]));
-    const containerRefs = new Map((containerResult.data || []).map((c: any) => [c.id, c.container_ref]));
-    rows.forEach((r: PendingInward) => {
-      r.make_name = r.make_id ? makeNames.get(r.make_id) || null : null;
-      r.container_ref = r.import_container_id ? containerRefs.get(r.import_container_id) || null : null;
-    });
-    const itemIds = rows.map((r: PendingInward) => r.item_id);
+    const makeNames = new Map<string, string>((makeResult.data || []).map((m: any) => [m.id, m.supplier_name]));
+    const containerRefs = new Map<string, string>((containerResult.data || []).map((c: any) => [c.id, c.container_ref]));
+    const itemIds = (data || [])
+      .filter((invoice: any) => invoice.receiving_approval_status === 'approved')
+      .flatMap((invoice: any) => (invoice.purchase_invoice_items || [])
+        .filter((item: any) => item.item_type === 'inventory')
+        .map((item: any) => item.id));
+    let totals: Record<string, number> = {};
     if (itemIds.length) {
       const { data: receivedTotals, error: totalsError } = await supabase.rpc('purchase_invoice_item_received_totals', { p_item_ids: itemIds });
       if (totalsError) throw totalsError;
-      const totals = (receivedTotals || []).reduce((acc: Record<string, number>, a: any) => {
+      totals = (receivedTotals || []).reduce((acc: Record<string, number>, a: any) => {
         acc[a.purchase_invoice_item_id] = Number(a.received_quantity) || 0;
         return acc;
       }, {});
-      rows.forEach((r: PendingInward) => {
-        r.received = totals[r.item_id] || 0;
-        r.pending = Math.max(0, r.quantity - r.received);
-      });
     }
-    setPendingInwards(rows.filter((r: PendingInward) => r.pending > 0));
+    setPendingInwards(buildPendingInwardRows(data || [], totals, makeNames, containerRefs));
   };
 
   const openPendingInward = async (row: PendingInward) => {
@@ -594,6 +599,20 @@ export function Batches() {
         other_charge_type: canViewCosting ? formData.other_charge_type : 'fixed',
         expiry_date: formData.expiry_date || null,
       };
+      // If stock receipt already succeeded and only documents are being retried, do NOT re-call the receiving RPC
+      if (committedBatchId) {
+        const docOk = await uploadFilesToBatch(committedBatchId);
+        if (docOk) {
+          batchOperationIdRef.current = null;
+          setCommittedBatchId(null);
+          setDocumentUploadFailures([]);
+          setModalOpen(false);
+          resetForm();
+          await Promise.all([loadBatches(), loadPendingInwards()]);
+        }
+        return;
+      }
+
       const operationId = batchOperationIdRef.current || crypto.randomUUID();
       batchOperationIdRef.current = operationId;
 
@@ -615,6 +634,7 @@ export function Batches() {
         throw new Error(result?.error || 'Canonical batch save failed');
       }
       const batchId = result.batch_id as string;
+      setCommittedBatchId(batchId);
 
       if (canViewCosting) {
         const assessableValueIdr = (formData.import_price_usd > 0 && formData.customs_ndpbm_rate && formData.customs_ndpbm_rate > 0)
@@ -643,13 +663,20 @@ export function Batches() {
         if (customsRpcError) throw customsRpcError;
       }
 
-      await uploadFilesToBatch(batchId);
-
-      batchOperationIdRef.current = null;
-      setModalOpen(false);
-      resetForm();
       emitErpSync('inventory', 'updated');
       await Promise.all([loadBatches(), loadPendingInwards()]);
+
+      const docsVerified = await uploadFilesToBatch(batchId);
+      if (!docsVerified) {
+        // Keep modal open and pending document queue available for retry without re-calling stock RPC
+        return;
+      }
+
+      batchOperationIdRef.current = null;
+      setCommittedBatchId(null);
+      setDocumentUploadFailures([]);
+      setModalOpen(false);
+      resetForm();
     } catch (error: any) {
       console.error('Error saving batch:', error);
       let msg = 'Failed to save batch. Please try again.';
@@ -662,41 +689,80 @@ export function Batches() {
     }
   };
 
-  const uploadFilesToBatch = async (batchId: string) => {
+  const uploadFilesToBatch = async (batchId: string): Promise<boolean> => {
     const filesToUpload = uploadedFiles.filter(f => f.file && !f.id);
+    if (filesToUpload.length === 0) {
+      setDocumentUploadFailures([]);
+      return true;
+    }
 
-    for (const fileData of filesToUpload) {
-      try {
-        const fileName = `${Date.now()}_${fileData.file.name}`;
-        const filePath = `${batchId}/${fileName}`;
-
-        const { error: uploadError, optimization } = await uploadOptimizedFile(
+    const res = await uploadBatchDocumentsWithVerification({
+      batchId,
+      files: uploadedFiles,
+      uploadToStorage: async (storagePath, file) => {
+        const { data, error: uploadError, optimization } = await uploadOptimizedFile(
           supabase,
           'batch-documents',
-          filePath,
-          fileData.file
+          storagePath,
+          file,
+          { upsert: true }
         );
-
-        if (uploadError) throw uploadError;
-
         const { data: { publicUrl } } = supabase.storage
           .from('batch-documents')
-          .getPublicUrl(filePath);
-
-        const { error: dbError } = await supabase
+          .getPublicUrl(storagePath);
+        return {
+          data,
+          error: uploadError,
+          publicUrl,
+          optimizedSize: optimization.optimizedSize,
+        };
+      },
+      insertDocumentRow: async (row) => {
+        const { data, error: dbError } = await supabase
           .from('batch_documents')
-          .insert([{
-            batch_id: batchId,
-            file_url: publicUrl,
-            file_name: fileData.file.name,
-            file_type: fileData.file_type,
-            file_size: optimization.optimizedSize,
-          }]);
+          .insert([row])
+          .select('id')
+          .single();
+        return { data, error: dbError };
+      },
+    });
 
-        if (dbError) throw dbError;
-      } catch (error) {
-        console.error('Error uploading file:', error);
+    setUploadedFiles(res.updatedFiles);
+    setDocumentUploadFailures(res.failed);
+
+    if (!res.allSucceeded) {
+      const failureSummary = res.failed.map(f => `${f.fileName}: ${f.error}`).join('; ');
+      showToast({
+        type: 'warning',
+        title: 'Inward completed; documents still need uploading.',
+        message: failureSummary,
+      });
+      return false;
+    }
+
+    showToast({
+      type: 'success',
+      title: 'Documents Uploaded',
+      message: `${res.succeededCount} document${res.succeededCount === 1 ? '' : 's'} verified and saved.`,
+    });
+    return true;
+  };
+
+  const handleRetryDocumentUpload = async () => {
+    if (!committedBatchId || retryingDocUpload) return;
+    setRetryingDocUpload(true);
+    try {
+      const ok = await uploadFilesToBatch(committedBatchId);
+      if (ok) {
+        batchOperationIdRef.current = null;
+        setCommittedBatchId(null);
+        setDocumentUploadFailures([]);
+        setModalOpen(false);
+        resetForm();
+        await Promise.all([loadBatches(), loadPendingInwards()]);
       }
+    } finally {
+      setRetryingDocUpload(false);
     }
   };
 
@@ -843,6 +909,9 @@ export function Batches() {
 
   const resetForm = () => {
     batchOperationIdRef.current = null;
+    setCommittedBatchId(null);
+    setDocumentUploadFailures([]);
+    setRetryingDocUpload(false);
     setPendingInwardContext(null);
     setEditingBatch(null);
     setUploadedFiles([]);
@@ -2215,8 +2284,30 @@ export function Batches() {
                 <FileText className="w-3.5 h-3.5" />
                 Import Documents
               </h3>
+              {committedBatchId && documentUploadFailures.length > 0 && (
+                <div className="mb-2 p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900 space-y-1.5">
+                  <div className="font-semibold">
+                    Inward completed; documents still need uploading.
+                  </div>
+                  <ul className="list-disc pl-4 space-y-0.5 text-red-700">
+                    {documentUploadFailures.map((f, i) => (
+                      <li key={i}>
+                        <span className="font-medium">{f.fileName}</span>: {f.error}
+                      </li>
+                    ))}
+                  </ul>
+                  <button
+                    type="button"
+                    onClick={handleRetryDocumentUpload}
+                    disabled={retryingDocUpload}
+                    className="px-2.5 py-1 text-xs font-semibold bg-amber-600 text-white rounded hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    {retryingDocUpload ? 'Retrying Document Upload...' : 'Retry Document Upload'}
+                  </button>
+                </div>
+              )}
               <FileUpload
-                batchId={editingBatch?.id}
+                batchId={committedBatchId || editingBatch?.id}
                 existingFiles={uploadedFiles}
                 onFilesChange={setUploadedFiles}
               />
