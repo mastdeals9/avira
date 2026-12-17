@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import {
   validateExpenseMandatoryTaxLinkage,
   evaluateBrokerItemsOnlyEdit,
+  isPphPeriodFiled,
 } from '../src/utils/expenseValidation.ts';
 
 const root = process.cwd();
@@ -94,6 +95,15 @@ test('EXP/26-26/139 passes validateExpenseMandatoryTaxLinkage via existing confi
   );
   assert.equal(dirtyPaymentEval.isBrokerItemsOnlyEdit, false);
   assert.deepEqual(dirtyPaymentEval.changedProtectedFields, ['bank_account_id', 'payment_method']);
+
+  // Production July 2026 PPh period has status='paid' and filing_status='filed'
+  assert.equal(isPphPeriodFiled({ status: 'paid', filing_status: 'filed' }), true);
+  assert.equal(isPphPeriodFiled({ status: 'paid', filing_status: 'amended' }), true);
+  assert.equal(isPphPeriodFiled({ status: 'open', filing_status: 'not_filed' }), false);
+
+  const src = read('src/components/finance/ExpenseManager.tsx');
+  assert.match(src, /\.select\('filing_status'\)/);
+  assert.match(src, /if \(isPphPeriodFiled\(pphPeriodRow\)\)/);
 });
 
 test('Decimal PPN percentage inputs allow decimals (step="any") and round IDR PPN accurately', () => {

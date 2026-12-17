@@ -48,6 +48,7 @@ import {
 import {
   validateExpenseMandatoryTaxLinkage,
   evaluateBrokerItemsOnlyEdit,
+  isPphPeriodFiled,
 } from '../../utils/expenseValidation';
 import {
   approveFinanceExpense,
@@ -2733,10 +2734,10 @@ export function ExpenseManager({
           ) {
             const { data: pphPeriodRow } = await supabase
               .from('tax_periods')
-              .select('status')
+              .select('filing_status')
               .eq('id', editingExpense.pph_tax_period_id)
               .maybeSingle();
-            if (pphPeriodRow?.status === 'filed') {
+            if (isPphPeriodFiled(pphPeriodRow)) {
               console.warn('[ExpenseSave] Blocked full update on filed PPh broker expense', {
                 expenseId: editingExpense.id,
                 changedProtectedFields,

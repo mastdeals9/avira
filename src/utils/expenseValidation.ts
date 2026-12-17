@@ -230,3 +230,9 @@ export function evaluateBrokerItemsOnlyEdit(
   };
 }
 
+export function isPphPeriodFiled(
+  period?: { status?: string | null; filing_status?: string | null } | null
+): boolean {
+  return period?.filing_status === 'filed' || period?.filing_status === 'amended';
+}
+
