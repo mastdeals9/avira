@@ -188,7 +188,7 @@ function BrokerPpnRateSelector({
           type="number"
           min="0"
           max="100"
-          step="0.5"
+          step="any"
           value={rate === 0 ? '' : rate}
           onChange={(e) => {
             const r = e.target.value === '' ? 0 : parseFloat(e.target.value) || 0;
@@ -7058,7 +7058,7 @@ export function ExpenseManager({
                                         type="number"
                                         min="0"
                                         max="100"
-                                        step="0.5"
+                                        step="any"
                                         value={rateDisplay === 0 ? '' : rateDisplay}
                                         onChange={(e) => {
                                           const rate =
