@@ -29,7 +29,7 @@ import { MoneyInput } from '../components/MoneyInput';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/finance/FloatingField';
 import { SapRow } from '../components/finance/SapLayout';
 import { aiImproveEmail, extractProtectedTokens } from '../services/aiEmailAssistant';
-import { buildIndiaRfqEmail, buildIndiaRfqSubject } from '../utils/emailFormatting';
+import { buildChinaRfqEmail, buildIndiaRfqEmail, buildIndiaRfqSubject } from '../utils/emailFormatting';
 import { FALLBACK_COMPANY, type CompanySnapshot } from '../types/company';
 import { GmailLikeComposer } from '../components/crm/GmailLikeComposer';
 import { deriveSourcingRoute } from '../utils/sourcingWorkflowStatus';
@@ -582,36 +582,7 @@ export function SourcingOutbox() {
 
   const buildEmailBody = (rows: Inquiry[], route: 'india' | 'china') => {
     if (route === 'india') return buildIndiaRfqEmail(rows, companyCo);
-    const sections: string[] = [`Hi China Team,`];
-
-    const newRows = rows.filter(row => row.source_status === 'not_sent');
-    const reminderRows = rows.filter(row => row.source_status !== 'not_sent' && row.document_status !== 'pending');
-    const docsRows = rows.filter(row => row.document_status === 'pending' || row.document_status === 'partial');
-
-    if (newRows.length > 0) {
-      sections.push('\nNew Inquiries');
-      sections.push(newRows.map(row =>
-        `- ${row.aceerp_no || '-'} | ${row.inquiry_number} | ${row.product_name}${row.specification ? ` (${row.specification})` : ''} | Qty ${row.quantity || '-'} | Preferred: ${row.supplier_name || '-'} | Customer: ${row.company_name}`
-      ).join('\n'));
-    }
-
-    if (reminderRows.length > 0) {
-      sections.push('\nReminder');
-      sections.push(reminderRows.map(row =>
-        `- ${row.aceerp_no || '-'} | ${row.inquiry_number} | ${row.product_name} | Pending ${calculateOriginalSourcingAgingDays(row.last_sourcing_sent_at)}d | Reminder #${(row.reminder_count ?? 0) + 1} | Status: ${getAnviPriceStatus(row)}`
-      ).join('\n'));
-    }
-
-    if (docsRows.length > 0) {
-      sections.push('\nDocs Pending');
-      sections.push(docsRows.map(row =>
-        `- ${row.aceerp_no || '-'} | ${row.inquiry_number} | ${row.product_name} | Document status: ${row.document_status}`
-      ).join('\n'));
-    }
-
-    sections.push('\nPlease share unit price, availability/lead time, and COA/MSDS status where applicable.');
-    sections.push('\nThanks & regards');
-    return sections.join('\n');
+    return buildChinaRfqEmail(rows, companyCo);
   };
 
   const previewBodies = useMemo(() => ({
@@ -642,9 +613,7 @@ export function SourcingOutbox() {
       cc: recips.cc,
       bcc: recips.bcc,
       subject,
-      body: route === 'india'
-        ? (bodyOverride[route] ?? buildEmailBody(rows, route))
-        : (bodyOverride[route] ?? buildEmailBody(rows, route)).replace(/\n/g, '<br/>'),
+      body: bodyOverride[route] ?? buildEmailBody(rows, route),
       isHtml: true,
       recordThread: false,
     });
@@ -1195,7 +1164,7 @@ export function SourcingOutbox() {
                         <div className="px-3 py-1.5 bg-gray-50 flex items-center justify-between">
                           <span className="text-[10px] uppercase tracking-wide text-gray-500 font-medium">Email body</span>
                           <div className="flex items-center gap-3">
-                            {route === 'india' && hasRows && (previewBodies[route] || bodyOverride[route]) && (
+                            {hasRows && (previewBodies[route] || bodyOverride[route]) && (
                               <button
                                 onClick={() => setFullscreenRoute(route)}
                                 title="View full screen"
@@ -1214,26 +1183,16 @@ export function SourcingOutbox() {
                             )}
                           </div>
                         </div>
-                        {route === 'india' ? (
-                          <div className="relative">
-                            {(previewBodies[route] || bodyOverride[route]) ? (
-                              <div
-                                className="w-full p-3 overflow-x-auto min-h-[180px] text-[12px]"
-                                dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(bodyOverride[route] ?? previewBodies[route] ?? '') }}
-                              />
-                            ) : (
-                              <div className="w-full p-3 text-[11px] text-gray-400 min-h-[180px]">No sendable rows selected for this route.</div>
-                            )}
-                          </div>
-                        ) : (
-                          <textarea name="body_override" aria-label="No sendable rows selected for this route."
-                            value={bodyOverride[route] ?? previewBodies[route] ?? ''}
-                            onChange={e => setBodyOverride(prev => ({ ...prev, [route]: e.target.value }))}
-                            placeholder="No sendable rows selected for this route."
-                            rows={10}
-                            className="w-full p-3 text-[11px] whitespace-pre-wrap font-sans text-gray-700 border-0 focus:outline-none focus:ring-0 resize-y min-h-[180px]"
-                          />
-                        )}
+                        <div className="relative">
+                          {(previewBodies[route] || bodyOverride[route]) ? (
+                            <div
+                              className="w-full p-3 overflow-x-auto min-h-[180px] text-[12px]"
+                              dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(bodyOverride[route] ?? previewBodies[route] ?? '') }}
+                            />
+                          ) : (
+                            <div className="w-full p-3 text-[11px] text-gray-400 min-h-[180px]">No sendable rows selected for this route.</div>
+                          )}
+                        </div>
                         {aiNotes[route] && (
                           <p className="px-3 pb-2 text-[10px] text-purple-700 bg-purple-50 border-t border-purple-100">{aiNotes[route]}</p>
                         )}

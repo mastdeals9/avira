@@ -2656,7 +2656,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
 
             {/* Rich text body */}
             <div className="flex-1 overflow-y-auto" style={{ minHeight: fullscreen ? 300 : 220 }}>
-              {(mode === 'price' || mode === 'followup' || mode === 'india') ? (
+              {(mode === 'price' || mode === 'followup' || mode === 'india' || mode === 'china') ? (
                 <div className="crm-html-composer">
                   <div
                     ref={htmlPreviewRef}
