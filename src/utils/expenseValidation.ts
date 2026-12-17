@@ -128,3 +128,105 @@ export function validateExpenseMandatoryTaxLinkage(
   };
 }
 
+export interface BrokerOnlyEditSnapshot {
+  approval_status?: string | null;
+  expense_category?: string | null;
+  amount?: number | null;
+  expense_date?: string | null;
+  bank_account_id?: string | null;
+  supplier_id?: string | null;
+  payee_id?: string | null;
+  payment_method?: string | null;
+  invoice_number?: string | null;
+  due_date?: string | null;
+  ppn_amount?: number | null;
+  ppn_calc_mode?: string | null;
+  ppn_rate?: number | null;
+  dpp_amount?: number | null;
+  pph_amount?: number | null;
+  pph_code_id?: string | null;
+  pph_treatment?: string | null;
+  stamp_duty_amount?: number | null;
+  bank_charges_amount?: number | null;
+}
+
+export interface BrokerOnlyEditEvaluation {
+  isBrokerItemsOnlyEdit: boolean;
+  changedProtectedFields: string[];
+}
+
+export function evaluateBrokerItemsOnlyEdit(
+  persisted: BrokerOnlyEditSnapshot,
+  candidate: BrokerOnlyEditSnapshot,
+  selectedBankTransactionId?: string | null
+): BrokerOnlyEditEvaluation {
+  const changedProtectedFields: string[] = [];
+
+  if (persisted.approval_status !== 'approved' || persisted.expense_category !== 'import_broker') {
+    return { isBrokerItemsOnlyEdit: false, changedProtectedFields };
+  }
+
+  if (selectedBankTransactionId && selectedBankTransactionId.trim() !== '') {
+    changedProtectedFields.push('bank_transaction_link');
+  }
+  if (Number(persisted.amount || 0) !== Number(candidate.amount || 0)) {
+    changedProtectedFields.push('amount');
+  }
+  if (persisted.expense_category !== candidate.expense_category) {
+    changedProtectedFields.push('expense_category');
+  }
+  if ((persisted.expense_date || null) !== (candidate.expense_date || null)) {
+    changedProtectedFields.push('expense_date');
+  }
+  if ((persisted.bank_account_id || null) !== (candidate.bank_account_id || null)) {
+    changedProtectedFields.push('bank_account_id');
+  }
+  if ((persisted.supplier_id || null) !== (candidate.supplier_id || null)) {
+    changedProtectedFields.push('supplier_id');
+  }
+  if ((persisted.payee_id || null) !== (candidate.payee_id || null)) {
+    changedProtectedFields.push('payee_id');
+  }
+  if ((persisted.payment_method || null) !== (candidate.payment_method || null)) {
+    changedProtectedFields.push('payment_method');
+  }
+  if ((persisted.invoice_number || null) !== (candidate.invoice_number || null)) {
+    changedProtectedFields.push('invoice_number');
+  }
+  if ((persisted.due_date || null) !== (candidate.due_date || null)) {
+    changedProtectedFields.push('due_date');
+  }
+  if (Number(persisted.ppn_amount || 0) !== Number(candidate.ppn_amount || 0)) {
+    changedProtectedFields.push('ppn_amount');
+  }
+  if ((persisted.ppn_calc_mode || 'standard') !== (candidate.ppn_calc_mode || 'standard')) {
+    changedProtectedFields.push('ppn_calc_mode');
+  }
+  if (Number(persisted.ppn_rate ?? 11) !== Number(candidate.ppn_rate ?? 11)) {
+    changedProtectedFields.push('ppn_rate');
+  }
+  if (Number(persisted.dpp_amount || 0) !== Number(candidate.dpp_amount || 0)) {
+    changedProtectedFields.push('dpp_amount');
+  }
+  if (Number(persisted.pph_amount || 0) !== Number(candidate.pph_amount || 0)) {
+    changedProtectedFields.push('pph_amount');
+  }
+  if ((persisted.pph_code_id || null) !== (candidate.pph_code_id || null)) {
+    changedProtectedFields.push('pph_code_id');
+  }
+  if ((persisted.pph_treatment || 'deduct') !== (candidate.pph_treatment || 'deduct')) {
+    changedProtectedFields.push('pph_treatment');
+  }
+  if (Number(persisted.stamp_duty_amount || 0) !== Number(candidate.stamp_duty_amount || 0)) {
+    changedProtectedFields.push('stamp_duty_amount');
+  }
+  if (Number(persisted.bank_charges_amount || 0) !== Number(candidate.bank_charges_amount || 0)) {
+    changedProtectedFields.push('bank_charges_amount');
+  }
+
+  return {
+    isBrokerItemsOnlyEdit: changedProtectedFields.length === 0,
+    changedProtectedFields,
+  };
+}
+

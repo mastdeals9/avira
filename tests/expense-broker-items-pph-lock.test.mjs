@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import {
+  validateExpenseMandatoryTaxLinkage,
+  evaluateBrokerItemsOnlyEdit,
+} from '../src/utils/expenseValidation.ts';
 
 const root = process.cwd();
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -31,6 +35,65 @@ test('ExpenseManager preserves persisted payment_method/bank_account_id on edit 
     src,
     /const effectivePaymentMethod = openBankLink\s*\?\s*'bank_transfer'\s*:\s*expense\.payment_method/
   );
+  assert.match(src, /bank_statement_allocations:\s*existingConfirmedAllocations/);
+  assert.match(src, /evaluateBrokerItemsOnlyEdit\(/);
+});
+
+test('EXP/26-26/139 passes validateExpenseMandatoryTaxLinkage via existing confirmed bank allocations and routes to broker-only RPC', () => {
+  const taxValidation = validateExpenseMandatoryTaxLinkage({
+    expense_category: 'import_broker',
+    amount: 2400000,
+    ppn_amount: 0,
+    pph_amount: 48000,
+    supplier_id: 'sup-pelangi',
+    payee_id: null,
+    staff_id: null,
+    payment_method: null,
+    bank_account_id: null,
+    originating_bank_statement_line_id: null,
+    selected_bank_transaction_id: '',
+    bank_statement_allocations: [
+      { id: 'bsl-1', allocation_amount: 3742000 },
+      { id: 'bsl-2', allocation_amount: 2352000 },
+    ],
+    paid_amount: 6094500,
+  });
+  assert.equal(taxValidation.isValid, true);
+  assert.deepEqual(taxValidation.errors, {});
+
+  const persisted = {
+    approval_status: 'approved',
+    expense_category: 'import_broker',
+    amount: 2400000,
+    expense_date: '2026-07-01',
+    bank_account_id: null,
+    supplier_id: 'sup-pelangi',
+    payee_id: null,
+    payment_method: null,
+    invoice_number: '003/OR/SAPJ/V/2026',
+    due_date: null,
+    ppn_amount: 0,
+    ppn_calc_mode: 'standard',
+    ppn_rate: 11,
+    dpp_amount: 0,
+    pph_amount: 48000,
+    pph_code_id: 'pph-23',
+    pph_treatment: 'deduct',
+    stamp_duty_amount: 0,
+    bank_charges_amount: 0,
+  };
+
+  const cleanEval = evaluateBrokerItemsOnlyEdit(persisted, { ...persisted }, '');
+  assert.equal(cleanEval.isBrokerItemsOnlyEdit, true);
+  assert.deepEqual(cleanEval.changedProtectedFields, []);
+
+  const dirtyPaymentEval = evaluateBrokerItemsOnlyEdit(
+    persisted,
+    { ...persisted, payment_method: 'bank_transfer', bank_account_id: 'bca-1' },
+    ''
+  );
+  assert.equal(dirtyPaymentEval.isBrokerItemsOnlyEdit, false);
+  assert.deepEqual(dirtyPaymentEval.changedProtectedFields, ['bank_account_id', 'payment_method']);
 });
 
 test('Decimal PPN percentage inputs allow decimals (step="any") and round IDR PPN accurately', () => {

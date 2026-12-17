@@ -45,7 +45,10 @@ import {
   validateExpenseAllocations,
   type DoProductAllocationLine,
 } from '../../utils/expenseAllocation';
-import { validateExpenseMandatoryTaxLinkage } from '../../utils/expenseValidation';
+import {
+  validateExpenseMandatoryTaxLinkage,
+  evaluateBrokerItemsOnlyEdit,
+} from '../../utils/expenseValidation';
 import {
   approveFinanceExpense,
   editApprovedFinanceExpense,
@@ -292,6 +295,8 @@ interface FinanceExpense {
   invoice_number?: string | null;
   due_date?: string | null;
   paid_amount?: number | null;
+  originating_bank_statement_line_id?: string | null;
+  pph_tax_period_id?: string | null;
   broker_items?: BrokerItem[] | null;
   // PIB Import breakdown columns (non-null only when expense_category = 'pib_import')
   pib_bm_amount?: number | null;
@@ -2223,6 +2228,10 @@ export function ExpenseManager({
       const effectiveBankAccountId =
         formData.bank_account_id || (selectedBankTransactionId ? currentExpenseBank?.id : null);
 
+      const existingConfirmedAllocations = editingExpense
+        ? partitionExpenseBankLinks(editingExpense.bank_statement_lines || []).confirmed
+        : [];
+
       const taxValidation = validateExpenseMandatoryTaxLinkage({
         expense_category: formData.expense_category,
         amount: formData.amount,
@@ -2233,7 +2242,10 @@ export function ExpenseManager({
         staff_id: resolvedStaffId,
         payment_method: effectivePaymentMethod,
         bank_account_id: effectiveBankAccountId,
+        originating_bank_statement_line_id:
+          editingExpense?.originating_bank_statement_line_id || null,
         selected_bank_transaction_id: selectedBankTransactionId,
+        bank_statement_allocations: existingConfirmedAllocations,
         paid_amount: selectedBankAllocationAmount || editingExpense?.paid_amount,
       });
 
@@ -2636,25 +2648,10 @@ export function ExpenseManager({
           !selectedBankTransactionId
         );
 
-        const isBrokerItemsOnlyEdit = Boolean(
-          editingApprovedExpense &&
-          isBrokerInvoice &&
-          Number(editingExpense.amount) === Number(expenseData.amount) &&
-          editingExpense.expense_category === expenseData.expense_category &&
-          editingExpense.expense_date === expenseData.expense_date &&
-          (editingExpense.bank_account_id || null) === (expenseData.bank_account_id || null) &&
-          (editingExpense.supplier_id || null) === (expenseData.supplier_id || null) &&
-          (editingExpense.payee_id || null) === (expenseData.payee_id || null) &&
-          (editingExpense.payment_method || null) === (expenseData.payment_method || null) &&
-          (editingExpense.invoice_number || null) === (expenseData.invoice_number || null) &&
-          (editingExpense.due_date || null) === (expenseData.due_date || null) &&
-          Number(editingExpense.ppn_amount || 0) === Number(expenseData.ppn_amount || 0) &&
-          Number(editingExpense.pph_amount || 0) === Number(expenseData.pph_amount || 0) &&
-          (editingExpense.pph_code_id || null) === (expenseData.pph_code_id || null) &&
-          (editingExpense.pph_treatment || 'deduct') === (expenseData.pph_treatment || 'deduct') &&
-          Number(editingExpense.stamp_duty_amount || 0) === Number(expenseData.stamp_duty_amount || 0) &&
-          Number(editingExpense.bank_charges_amount || 0) === Number(expenseData.bank_charges_amount || 0) &&
-          !selectedBankTransactionId
+        const { isBrokerItemsOnlyEdit, changedProtectedFields } = evaluateBrokerItemsOnlyEdit(
+          editingExpense,
+          expenseData,
+          selectedBankTransactionId
         );
 
         const isTaxMetadataOnlyEdit = Boolean(
@@ -2684,6 +2681,10 @@ export function ExpenseManager({
         );
 
         if (isBrokerItemsOnlyEdit) {
+          console.info('[ExpenseSave] Selected path: update_finance_expense_broker_items', {
+            expenseId: editingExpense.id,
+            reason: 'approved import_broker edit with unchanged protected parent fields',
+          });
           const { error: brokerRpcErr } = await supabase.rpc(
             'update_finance_expense_broker_items',
             {
@@ -2695,6 +2696,10 @@ export function ExpenseManager({
           );
           if (brokerRpcErr) throw brokerRpcErr;
         } else if (isTaxMetadataOnlyEdit) {
+          console.info('[ExpenseSave] Selected path: update_finance_expense_tax_metadata', {
+            expenseId: editingExpense.id,
+            reason: 'approved expense tax-metadata-only edit',
+          });
           const { error: taxMetaErr } = await supabase.rpc(
             'update_finance_expense_tax_metadata',
             {
@@ -2707,6 +2712,10 @@ export function ExpenseManager({
           );
           if (taxMetaErr) throw taxMetaErr;
         } else if (isAnalyticalAllocationOnlyEdit) {
+          console.info('[ExpenseSave] Selected path: update_finance_expense_analytical_allocation', {
+            expenseId: editingExpense.id,
+            reason: 'approved expense analytical allocation-only edit',
+          });
           const { error: allocRpcErr } = await supabase.rpc(
             'update_finance_expense_analytical_allocation',
             {
@@ -2717,6 +2726,33 @@ export function ExpenseManager({
           );
           if (allocRpcErr) throw allocRpcErr;
         } else if (editingApprovedExpense) {
+          if (
+            isBrokerInvoice &&
+            changedProtectedFields.length > 0 &&
+            editingExpense.pph_tax_period_id
+          ) {
+            const { data: pphPeriodRow } = await supabase
+              .from('tax_periods')
+              .select('status')
+              .eq('id', editingExpense.pph_tax_period_id)
+              .maybeSingle();
+            if (pphPeriodRow?.status === 'filed') {
+              console.warn('[ExpenseSave] Blocked full update on filed PPh broker expense', {
+                expenseId: editingExpense.id,
+                changedProtectedFields,
+              });
+              alert(
+                `Cannot modify locked parent fields (${changedProtectedFields.join(', ')}) because the PPh tax period is filed. Only broker reimbursement items, description, and attachments can be updated.`
+              );
+              isSubmittingRef.current = false;
+              setIsSubmitting(false);
+              return;
+            }
+          }
+          console.info('[ExpenseSave] Selected path: editApprovedFinanceExpense', {
+            expenseId: editingExpense.id,
+            reason: 'approved expense with parent/payment changes',
+          });
           let allocAmt: number | undefined;
           if (selectedBankTransactionId) {
             const docPayable = calculateCanonicalCashPayable({ ...editingExpense, ...expenseData });
@@ -2737,6 +2773,10 @@ export function ExpenseManager({
             allocAmt
           );
         } else {
+          console.info('[ExpenseSave] Selected path: saveFinanceExpense', {
+            expenseId: editingExpense.id,
+            reason: 'non-approved expense edit',
+          });
           await saveFinanceExpense(editingExpense.id, expenseData);
         }
 
