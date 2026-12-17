@@ -2608,7 +2608,39 @@ export function ExpenseManager({
           !selectedBankTransactionId
         );
 
-        if (isAnalyticalAllocationOnlyEdit) {
+        const isBrokerItemsOnlyEdit = Boolean(
+          editingApprovedExpense &&
+          isBrokerInvoice &&
+          Number(editingExpense.amount) === Number(expenseData.amount) &&
+          editingExpense.expense_category === expenseData.expense_category &&
+          editingExpense.expense_date === expenseData.expense_date &&
+          (editingExpense.bank_account_id || null) === (expenseData.bank_account_id || null) &&
+          (editingExpense.supplier_id || null) === (expenseData.supplier_id || null) &&
+          (editingExpense.payee_id || null) === (expenseData.payee_id || null) &&
+          (editingExpense.payment_method || null) === (expenseData.payment_method || null) &&
+          (editingExpense.invoice_number || null) === (expenseData.invoice_number || null) &&
+          (editingExpense.due_date || null) === (expenseData.due_date || null) &&
+          Number(editingExpense.ppn_amount || 0) === Number(expenseData.ppn_amount || 0) &&
+          Number(editingExpense.pph_amount || 0) === Number(expenseData.pph_amount || 0) &&
+          (editingExpense.pph_code_id || null) === (expenseData.pph_code_id || null) &&
+          (editingExpense.pph_treatment || 'deduct') === (expenseData.pph_treatment || 'deduct') &&
+          Number(editingExpense.stamp_duty_amount || 0) === Number(expenseData.stamp_duty_amount || 0) &&
+          Number(editingExpense.bank_charges_amount || 0) === Number(expenseData.bank_charges_amount || 0) &&
+          !selectedBankTransactionId
+        );
+
+        if (isBrokerItemsOnlyEdit) {
+          const { error: brokerRpcErr } = await supabase.rpc(
+            'update_finance_expense_broker_items',
+            {
+              p_expense_id: editingExpense.id,
+              p_broker_items: expenseData.broker_items,
+              p_description: expenseData.description,
+              p_document_urls: expenseData.document_urls,
+            }
+          );
+          if (brokerRpcErr) throw brokerRpcErr;
+        } else if (isAnalyticalAllocationOnlyEdit) {
           const { error: allocRpcErr } = await supabase.rpc(
             'update_finance_expense_analytical_allocation',
             {
@@ -3054,17 +3086,15 @@ export function ExpenseManager({
     ).confirmed;
     const reconciledBankInfo = confirmedBankLinks.length > 0 ? confirmedBankLinks[0] : null;
 
-    // Use reconciled bank info if available, otherwise use expense's own payment info
-    const effectiveBankAccountId =
-      reconciledBankInfo?.bank_account_id || expense.bank_account_id || '';
-    // The row-level bank-link shortcut opens the existing edit workflow with
-    // bank transfer selected, so the user can choose the correct bank account
-    // and statement line without changing any saved data just by clicking the icon.
+    // Preserve the expense's persisted payment_method and bank_account_id when opening for edit
+    // (unless explicitly opening the bank-link shortcut) so editing unrelated fields like
+    // broker_items does not mutate protected payment columns on filed PPh expenses.
+    const effectiveBankAccountId = openBankLink
+      ? (reconciledBankInfo?.bank_account_id || expense.bank_account_id || '')
+      : (expense.bank_account_id || '');
     const effectivePaymentMethod = openBankLink
       ? 'bank_transfer'
-      : reconciledBankInfo?.bank_account_id
-        ? 'bank_transfer'
-        : expense.payment_method;
+      : expense.payment_method;
 
     // Determine document type from category
     const docType =
