@@ -1327,3 +1327,246 @@ export const EXPENSE_CATEGORY_LABELS: Record<string, string> = {
   fixed_asset:                'Fixed Asset Purchase',
   professional_services:      'Professional Services / Jasa Profesi',
 };
+
+// ---------------------------------------------------------------------------
+// PPN Calculation Modes (Standard / DPP Nilai Lain / Manual) & Tax Integrity
+// ---------------------------------------------------------------------------
+
+export type PpnCalcMode = 'standard' | 'dpp_nilai_lain' | 'manual';
+
+export const DEFAULT_PPN_ROUNDING_TOLERANCE = 10;
+
+export function calculatePpnFromBase(baseAmount: number, rate: number): number {
+  const base = Number(baseAmount) || 0;
+  const pct = Number(rate) || 0;
+  if (base <= 0 || pct <= 0) return 0;
+  return Math.round((base * pct) / 100);
+}
+
+export interface DppNilaiLainValidationInput {
+  amount: number;
+  dpp_amount?: number | null;
+  ppn_rate?: number | null;
+  ppn_amount?: number | null;
+  ppn_calc_mode?: PpnCalcMode | string | null;
+  ppn_manual_override?: boolean | null;
+  tolerance?: number;
+}
+
+export interface DppNilaiLainValidationResult {
+  isValid: boolean;
+  errors: string[];
+  expectedPpn: number;
+  isWithinTolerance: boolean;
+  isManualOverrideConfirmed: boolean;
+}
+
+export function validateDppNilaiLainPpn(
+  input: DppNilaiLainValidationInput
+): DppNilaiLainValidationResult {
+  const mode = (input.ppn_calc_mode || 'standard') as PpnCalcMode;
+  const dpp = Number(input.dpp_amount ?? 0);
+  const rate = input.ppn_rate == null ? NaN : Number(input.ppn_rate);
+  const ppn = input.ppn_amount == null ? NaN : Number(input.ppn_amount);
+  const tolerance = input.tolerance ?? DEFAULT_PPN_ROUNDING_TOLERANCE;
+  const isManualOverrideConfirmed = Boolean(input.ppn_manual_override);
+
+  if (mode !== 'dpp_nilai_lain') {
+    const expected = calculatePpnFromBase(Number(input.amount) || 0, Number.isFinite(rate) ? rate : 11);
+    return {
+      isValid: true,
+      errors: [],
+      expectedPpn: expected,
+      isWithinTolerance: Number.isFinite(ppn) ? Math.abs(ppn - expected) <= tolerance : true,
+      isManualOverrideConfirmed,
+    };
+  }
+
+  const errors: string[] = [];
+  if (!Number.isFinite(dpp) || dpp <= 0) {
+    errors.push('DPP Nilai Lain must be greater than zero.');
+  }
+  if (!Number.isFinite(rate) || rate <= 0 || rate > 100) {
+    errors.push('PPN rate must be greater than 0% and at most 100% for DPP Nilai Lain.');
+  }
+  if (!Number.isFinite(ppn) || ppn < 0) {
+    errors.push('PPN amount must be a valid non-negative number.');
+  }
+
+  const expectedPpn =
+    Number.isFinite(dpp) && dpp > 0 && Number.isFinite(rate) && rate > 0
+      ? calculatePpnFromBase(dpp, rate)
+      : 0;
+  const isWithinTolerance =
+    Number.isFinite(ppn) && Number.isFinite(expectedPpn)
+      ? Math.abs(ppn - expectedPpn) <= tolerance
+      : false;
+
+  if (errors.length === 0 && !isWithinTolerance && !isManualOverrideConfirmed) {
+    errors.push(
+      `Entered PPN (${ppn}) differs from calculated ${rate}% of DPP (${expectedPpn}) by more than Rp ${tolerance}. Confirm manual Faktur Pajak override or adjust DPP / rate.`
+    );
+  }
+
+  return {
+    isValid: errors.length === 0,
+    errors,
+    expectedPpn,
+    isWithinTolerance,
+    isManualOverrideConfirmed,
+  };
+}
+
+export interface TaxIntegrityExpenseRecord {
+  id: string;
+  voucher_number: string;
+  invoice_number?: string | null;
+  expense_date: string;
+  expense_category?: string | null;
+  approval_status?: string | null;
+  amount: number;
+  dpp_amount?: number | null;
+  ppn_rate?: number | null;
+  ppn_amount?: number | null;
+  ppn_calc_mode?: string | null;
+  ppn_manual_override?: boolean | null;
+  supplier_id?: string | null;
+  supplier_name?: string | null;
+  supplier_npwp?: string | null;
+}
+
+export interface TaxIntegrityReportRow {
+  reference?: string | null;
+  expense_date?: string | null;
+  supplier?: string | null;
+  supplier_npwp?: string | null;
+  dpp_amount?: number | null;
+  ppn_amount?: number | null;
+}
+
+export interface ExpenseTaxIntegrityIssue {
+  expense_id: string;
+  voucher_number: string;
+  supplier: string;
+  invoice_number: string;
+  error_type:
+    | 'MISSING_DPP_NILAI_LAIN'
+    | 'DPP_PPN_MISMATCH'
+    | 'REPORT_DPP_MISMATCH'
+    | 'MISSING_SUPPLIER_OR_TAX_INFO'
+    | 'REPORT_ATTRIBUTION_MISMATCH';
+  expected_value: string;
+  actual_value: string;
+  suggested_correction: string;
+}
+
+export function detectExpenseTaxIntegrityIssues(
+  expenses: TaxIntegrityExpenseRecord[],
+  reportRows: TaxIntegrityReportRow[] = [],
+  tolerance: number = DEFAULT_PPN_ROUNDING_TOLERANCE
+): ExpenseTaxIntegrityIssue[] {
+  const issues: ExpenseTaxIntegrityIssue[] = [];
+  const reportByKey = new Map<string, TaxIntegrityReportRow>();
+
+  for (const row of reportRows) {
+    const key = `${String(row.reference ?? '').trim()}__${String(row.expense_date ?? '').slice(0, 10)}`;
+    if (key !== '__') reportByKey.set(key, row);
+  }
+
+  for (const exp of expenses) {
+    if (exp.approval_status === 'cancelled' || exp.approval_status === 'rejected') continue;
+    if (exp.expense_category === 'import_broker' || exp.expense_category === 'pib_import') continue;
+
+    const mode = (exp.ppn_calc_mode || 'standard') as PpnCalcMode;
+    const ppn = Number(exp.ppn_amount ?? 0);
+    const dpp = exp.dpp_amount != null ? Number(exp.dpp_amount) : null;
+    const rate = exp.ppn_rate != null ? Number(exp.ppn_rate) : 11;
+    const supplier = (exp.supplier_name || '').trim() || '-';
+    const invoice = (exp.invoice_number || '').trim() || '-';
+
+    if (ppn <= 0 && mode !== 'dpp_nilai_lain') continue;
+
+    // 1. DPP Nilai Lain mode selected but dpp_amount is missing or <= 0
+    if (mode === 'dpp_nilai_lain' && (!dpp || dpp <= 0)) {
+      issues.push({
+        expense_id: exp.id,
+        voucher_number: exp.voucher_number,
+        supplier,
+        invoice_number: invoice,
+        error_type: 'MISSING_DPP_NILAI_LAIN',
+        expected_value: 'Explicit DPP Nilai Lain > 0',
+        actual_value: dpp == null ? 'NULL' : String(dpp),
+        suggested_correction: 'Enter the exact DPP Nilai Lain from the supplier Faktur Pajak.',
+      });
+    } else if (mode === 'dpp_nilai_lain' && dpp && dpp > 0) {
+      // 2. DPP Nilai Lain DPP and PPN rate do not reconcile with saved PPN (unless manual override)
+      const expectedPpn = calculatePpnFromBase(dpp, rate);
+      if (Math.abs(ppn - expectedPpn) > tolerance && !exp.ppn_manual_override) {
+        issues.push({
+          expense_id: exp.id,
+          voucher_number: exp.voucher_number,
+          supplier,
+          invoice_number: invoice,
+          error_type: 'DPP_PPN_MISMATCH',
+          expected_value: `PPN ${expectedPpn} (${rate}% of DPP ${dpp})`,
+          actual_value: `PPN ${ppn}`,
+          suggested_correction:
+            'Verify DPP Nilai Lain and PPN rate against Faktur Pajak, or confirm manual override.',
+        });
+      }
+    }
+
+    // 4. Expense has PPN > 0 but supplier or NPWP is missing
+    if (ppn > 0 && (!exp.supplier_id || !exp.supplier_npwp || exp.supplier_npwp === '-')) {
+      issues.push({
+        expense_id: exp.id,
+        voucher_number: exp.voucher_number,
+        supplier,
+        invoice_number: invoice,
+        error_type: 'MISSING_SUPPLIER_OR_TAX_INFO',
+        expected_value: 'Valid PKP supplier with NPWP',
+        actual_value: !exp.supplier_id ? 'Missing supplier_id' : 'Missing supplier NPWP',
+        suggested_correction: 'Link the expense to a supplier record with a valid NPWP.',
+      });
+    }
+
+    // 3 & 5. Compare against vw_input_ppn_report row when available
+    const refKey = `${String(exp.invoice_number || exp.voucher_number || '').trim()}__${String(exp.expense_date ?? '').slice(0, 10)}`;
+    const reportRow = reportByKey.get(refKey);
+    if (reportRow) {
+      const reportDpp = Number(reportRow.dpp_amount ?? 0);
+      const reportPpn = Number(reportRow.ppn_amount ?? 0);
+      if (mode === 'dpp_nilai_lain' && dpp && dpp > 0 && Math.abs(reportDpp - dpp) > 1) {
+        issues.push({
+          expense_id: exp.id,
+          voucher_number: exp.voucher_number,
+          supplier,
+          invoice_number: invoice,
+          error_type: 'REPORT_DPP_MISMATCH',
+          expected_value: `DPP ${dpp}`,
+          actual_value: `Report DPP ${reportDpp}`,
+          suggested_correction:
+            'Ensure vw_input_ppn_report uses stored dpp_amount for dpp_nilai_lain expenses.',
+        });
+      }
+      if (
+        Math.abs(reportPpn - ppn) > 1 ||
+        (exp.supplier_id && supplier !== '-' && reportRow.supplier && reportRow.supplier !== supplier)
+      ) {
+        issues.push({
+          expense_id: exp.id,
+          voucher_number: exp.voucher_number,
+          supplier,
+          invoice_number: invoice,
+          error_type: 'REPORT_ATTRIBUTION_MISMATCH',
+          expected_value: `PPN ${ppn}, Supplier ${supplier}`,
+          actual_value: `Report PPN ${reportPpn}, Supplier ${reportRow.supplier ?? '-'}`,
+          suggested_correction:
+            'Reconcile active journal entry 1150 lines and supplier attribution with the expense.',
+        });
+      }
+    }
+  }
+
+  return issues;
+}

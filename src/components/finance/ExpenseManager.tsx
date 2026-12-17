@@ -245,6 +245,10 @@ import {
   computeExpensePPh,
   formatIDR,
   type PphCalculationRegime,
+  calculatePpnFromBase,
+  validateDppNilaiLainPpn,
+  detectExpenseTaxIntegrityIssues,
+  type ExpenseTaxIntegrityIssue,
 } from '../../utils/taxCalculations';
 
 const SALARY_PERIOD_OPTIONS = salaryPeriodOptions();
@@ -945,6 +949,7 @@ export function ExpenseManager({
     severity: 'error' | 'warning' | 'info';
   }
   const [healthIssues, setHealthIssues] = useState<HealthIssue[]>([]);
+  const [taxIntegrityIssues, setTaxIntegrityIssues] = useState<ExpenseTaxIntegrityIssue[]>([]);
 
   // Use master date range from Finance context
   const { dateRange } = useFinance();
@@ -2299,6 +2304,29 @@ export function ExpenseManager({
         setIsSubmitting(false);
         return;
       }
+
+      const isPpnSupportedCategory =
+        formData.expense_category !== 'pib_import' &&
+        formData.expense_category !== 'ppn_import' &&
+        formData.expense_category !== 'pph_import' &&
+        formData.expense_category !== 'import_broker';
+
+      if (isPpnSupportedCategory && formData.ppn_calc_mode === 'dpp_nilai_lain') {
+        const dppValidation = validateDppNilaiLainPpn({
+          amount: formData.amount,
+          dpp_amount: formData.dpp_amount,
+          ppn_rate: formData.ppn_rate,
+          ppn_amount: formData.ppn_amount,
+          ppn_calc_mode: formData.ppn_calc_mode,
+          ppn_manual_override: formData.ppn_manual_override,
+        });
+        if (!dppValidation.isValid) {
+          alert(dppValidation.errors[0]);
+          isSubmittingRef.current = false;
+          setIsSubmitting(false);
+          return;
+        }
+      }
       const selectedUtilityRecord =
         preRules.utility === 'show' ? utilityRoster.find((u) => u.id === selectedUtilityId) : null;
       const category = expenseCategories.find((c) => c.value === formData.expense_category);
@@ -2629,6 +2657,32 @@ export function ExpenseManager({
           !selectedBankTransactionId
         );
 
+        const isTaxMetadataOnlyEdit = Boolean(
+          editingApprovedExpense &&
+          !isBrokerInvoice &&
+          !isPib &&
+          !selectedBankTransactionId &&
+          Number(editingExpense.amount) === Number(expenseData.amount) &&
+          editingExpense.expense_category === expenseData.expense_category &&
+          editingExpense.expense_date === expenseData.expense_date &&
+          (editingExpense.bank_account_id || null) === (expenseData.bank_account_id || null) &&
+          (editingExpense.supplier_id || null) === (expenseData.supplier_id || null) &&
+          (editingExpense.payee_id || null) === (expenseData.payee_id || null) &&
+          (editingExpense.payment_method || null) === (expenseData.payment_method || null) &&
+          (editingExpense.invoice_number || null) === (expenseData.invoice_number || null) &&
+          (editingExpense.due_date || null) === (expenseData.due_date || null) &&
+          Number(editingExpense.ppn_amount || 0) === Number(expenseData.ppn_amount || 0) &&
+          Number(editingExpense.pph_amount || 0) === Number(expenseData.pph_amount || 0) &&
+          (editingExpense.pph_code_id || null) === (expenseData.pph_code_id || null) &&
+          (editingExpense.pph_treatment || 'deduct') === (expenseData.pph_treatment || 'deduct') &&
+          Number(editingExpense.stamp_duty_amount || 0) === Number(expenseData.stamp_duty_amount || 0) &&
+          Number(editingExpense.bank_charges_amount || 0) === Number(expenseData.bank_charges_amount || 0) &&
+          (Number(editingExpense.dpp_amount || 0) !== Number(expenseData.dpp_amount || 0) ||
+            (editingExpense.ppn_calc_mode || 'standard') !== (expenseData.ppn_calc_mode || 'standard') ||
+            Number(editingExpense.ppn_rate || 11) !== Number(expenseData.ppn_rate || 11) ||
+            Boolean(editingExpense.ppn_manual_override) !== Boolean(expenseData.ppn_manual_override))
+        );
+
         if (isBrokerItemsOnlyEdit) {
           const { error: brokerRpcErr } = await supabase.rpc(
             'update_finance_expense_broker_items',
@@ -2640,6 +2694,18 @@ export function ExpenseManager({
             }
           );
           if (brokerRpcErr) throw brokerRpcErr;
+        } else if (isTaxMetadataOnlyEdit) {
+          const { error: taxMetaErr } = await supabase.rpc(
+            'update_finance_expense_tax_metadata',
+            {
+              p_expense_id: editingExpense.id,
+              p_dpp_amount: expenseData.dpp_amount,
+              p_ppn_rate: expenseData.ppn_rate,
+              p_ppn_calc_mode: expenseData.ppn_calc_mode,
+              p_ppn_manual_override: expenseData.ppn_manual_override,
+            }
+          );
+          if (taxMetaErr) throw taxMetaErr;
         } else if (isAnalyticalAllocationOnlyEdit) {
           const { error: allocRpcErr } = await supabase.rpc(
             'update_finance_expense_analytical_allocation',
@@ -3824,7 +3890,7 @@ export function ExpenseManager({
     setHealthLoading(true);
     try {
       const today = new Date().toISOString().split('T')[0];
-      const [r1, r2, r3, r4, r5, r6, r7] = await Promise.all([
+      const [r1, r2, r3, r4, r5, r6, r7, rPpnExpenses, rPpnReport] = await Promise.all([
         supabase
           .from('finance_expenses')
           .select('id', { count: 'exact', head: true })
@@ -3860,8 +3926,45 @@ export function ExpenseManager({
           .is('default_expense_category', null)
           .eq('is_active', true),
         supabase.rpc('get_outstanding_expense_bills', { p_as_of_date: today }),
+        supabase
+          .from('finance_expenses')
+          .select(
+            'id, voucher_number, invoice_number, expense_date, expense_category, approval_status, amount, dpp_amount, ppn_rate, ppn_amount, ppn_calc_mode, ppn_manual_override, supplier_id, suppliers:supplier_id(company_name, npwp)'
+          )
+          .neq('approval_status', 'cancelled')
+          .or('ppn_amount.gt.0,ppn_calc_mode.eq.dpp_nilai_lain'),
+        supabase
+          .from('vw_input_ppn_report')
+          .select('reference, expense_date, supplier, supplier_npwp, dpp_amount, ppn_amount'),
       ]);
+      const detectedTaxIssues = detectExpenseTaxIntegrityIssues(
+        ((rPpnExpenses.data ?? []) as any[]).map((e) => ({
+          id: e.id,
+          voucher_number: e.voucher_number,
+          invoice_number: e.invoice_number,
+          expense_date: e.expense_date,
+          expense_category: e.expense_category,
+          approval_status: e.approval_status,
+          amount: Number(e.amount ?? 0),
+          dpp_amount: e.dpp_amount != null ? Number(e.dpp_amount) : null,
+          ppn_rate: e.ppn_rate != null ? Number(e.ppn_rate) : null,
+          ppn_amount: e.ppn_amount != null ? Number(e.ppn_amount) : null,
+          ppn_calc_mode: e.ppn_calc_mode,
+          ppn_manual_override: e.ppn_manual_override,
+          supplier_id: e.supplier_id,
+          supplier_name: e.suppliers?.company_name ?? null,
+          supplier_npwp: e.suppliers?.npwp ?? null,
+        })),
+        (rPpnReport.data ?? []) as any[]
+      );
+      setTaxIntegrityIssues(detectedTaxIssues);
       const issues: HealthIssue[] = [
+        {
+          key: 'tax_ppn_integrity',
+          label: 'PPN / DPP Nilai Lain integrity discrepancies',
+          count: detectedTaxIssues.length,
+          severity: 'error',
+        },
         {
           key: 'outstanding_no_supplier',
           label: 'Outstanding bills without supplier',
@@ -6318,24 +6421,46 @@ export function ExpenseManager({
                       <>
                         <FloatingField
                           label="DPP (Nilai Lain)"
+                          required
                           span={3}
                           filled={Number(formData.dpp_amount) > 0}
                         >
                           <MoneyInput
                             value={formData.dpp_amount}
-                            placeholder="0"
+                            placeholder="Enter Faktur Pajak DPP"
                             onChange={(dpp) =>
                               setFormData((prev) => ({
                                 ...prev,
                                 dpp_amount: dpp,
-                                ppn_amount: Math.round((dpp * (prev.ppn_rate || 11)) / 100),
+                                ppn_amount: prev.ppn_manual_override
+                                  ? prev.ppn_amount
+                                  : calculatePpnFromBase(dpp, prev.ppn_rate ?? 11),
                               }))
                             }
                             className={SAP_INPUT + ' !text-right !font-mono'}
                           />
                         </FloatingField>
+                        <FloatingField label="PPN Rate %" span={2} filled={!!formData.ppn_rate}>
+                          <BrokerPpnRateSelector
+                            rate={formData.ppn_rate ?? 11}
+                            isCustom={
+                              formData.ppn_rate !== 0 &&
+                              formData.ppn_rate !== 11 &&
+                              formData.ppn_rate !== 12
+                            }
+                            onChange={({ rate }) =>
+                              setFormData((prev) => ({
+                                ...prev,
+                                ppn_rate: rate,
+                                ppn_amount: prev.ppn_manual_override
+                                  ? prev.ppn_amount
+                                  : calculatePpnFromBase(prev.dpp_amount || 0, rate),
+                              }))
+                            }
+                          />
+                        </FloatingField>
                         <FloatingField
-                          label="PPN"
+                          label="PPN (Faktur Pajak)"
                           span={3}
                           filled={Number(formData.ppn_amount) > 0}
                           right={
@@ -6344,22 +6469,25 @@ export function ExpenseManager({
                               onChange={(mode) =>
                                 setFormData((prev) => {
                                   const rate = prev.ppn_rate || 11;
+                                  const nextDpp =
+                                    mode === 'dpp_nilai_lain'
+                                      ? prev.ppn_calc_mode === 'dpp_nilai_lain'
+                                        ? prev.dpp_amount || 0
+                                        : 0
+                                      : 0;
                                   let ppn = prev.ppn_amount;
                                   if (mode === 'standard')
                                     ppn = selectedSupplier?.pkp_status
-                                      ? Math.round(((prev.amount || 0) * rate) / 100)
+                                      ? calculatePpnFromBase(prev.amount || 0, rate)
                                       : 0;
                                   else if (mode === 'dpp_nilai_lain')
-                                    ppn = Math.round(((prev.dpp_amount || 0) * rate) / 100);
+                                    ppn = calculatePpnFromBase(nextDpp, rate);
                                   return {
                                     ...prev,
                                     ppn_calc_mode: mode,
                                     ppn_amount: ppn,
                                     ppn_manual_override: mode === 'manual',
-                                    dpp_amount:
-                                      mode === 'dpp_nilai_lain'
-                                        ? prev.dpp_amount || prev.amount || 0
-                                        : 0,
+                                    dpp_amount: nextDpp,
                                   };
                                 })
                               }
@@ -6369,7 +6497,19 @@ export function ExpenseManager({
                           <MoneyInput
                             value={formData.ppn_amount}
                             placeholder="0"
-                            onChange={(v) => setFormData((prev) => ({ ...prev, ppn_amount: v }))}
+                            onChange={(v) =>
+                              setFormData((prev) => {
+                                const expected = calculatePpnFromBase(
+                                  prev.dpp_amount || 0,
+                                  prev.ppn_rate ?? 11
+                                );
+                                return {
+                                  ...prev,
+                                  ppn_amount: v,
+                                  ppn_manual_override: Math.abs(v - expected) > 10,
+                                };
+                              })
+                            }
                             className={SAP_INPUT + ' !text-right !font-mono text-blue-700'}
                           />
                         </FloatingField>
@@ -6416,22 +6556,25 @@ export function ExpenseManager({
                                 onChange={(mode) =>
                                   setFormData((prev) => {
                                     const rate = prev.ppn_rate || 11;
+                                    const nextDpp =
+                                      mode === 'dpp_nilai_lain'
+                                        ? prev.ppn_calc_mode === 'dpp_nilai_lain'
+                                          ? prev.dpp_amount || 0
+                                          : 0
+                                        : 0;
                                     let ppn = prev.ppn_amount;
                                     if (mode === 'standard')
                                       ppn = selectedSupplier?.pkp_status
-                                        ? Math.round(((prev.amount || 0) * rate) / 100)
+                                        ? calculatePpnFromBase(prev.amount || 0, rate)
                                         : 0;
                                     else if (mode === 'dpp_nilai_lain')
-                                      ppn = Math.round(((prev.dpp_amount || 0) * rate) / 100);
+                                      ppn = calculatePpnFromBase(nextDpp, rate);
                                     return {
                                       ...prev,
                                       ppn_calc_mode: mode,
                                       ppn_amount: ppn,
                                       ppn_manual_override: mode === 'manual',
-                                      dpp_amount:
-                                        mode === 'dpp_nilai_lain'
-                                          ? prev.dpp_amount || prev.amount || 0
-                                          : 0,
+                                      dpp_amount: nextDpp,
                                     };
                                   })
                                 }
@@ -6567,6 +6710,47 @@ export function ExpenseManager({
                       </FloatingField>
                     )}
                   </SapRow>
+                  {supportsPpn && !isBroker && formData.ppn_calc_mode === 'dpp_nilai_lain' && (
+                    <div className="px-2.5 py-1.5 bg-blue-50/70 border border-blue-200 rounded text-[11px] flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="text-gray-700">
+                          Commercial Expense:{' '}
+                          <strong className="font-mono">{formatIDR(formData.amount || 0)}</strong>
+                        </span>
+                        <span className="text-blue-800">
+                          Tax-Reporting DPP (Nilai Lain):{' '}
+                          <strong className="font-mono">{formatIDR(formData.dpp_amount || 0)}</strong>
+                        </span>
+                        <span className="text-gray-600">
+                          Rate: <strong className="font-mono">{formData.ppn_rate ?? 11}%</strong>
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {Number(formData.dpp_amount || 0) <= 0 ? (
+                          <span className="text-amber-700 font-medium">
+                            Enter explicit DPP Nilai Lain from Faktur Pajak
+                          </span>
+                        ) : formData.ppn_manual_override ? (
+                          <label className="inline-flex items-center gap-1 text-blue-800 font-medium cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={!!formData.ppn_manual_override}
+                              onChange={(e) =>
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  ppn_manual_override: e.target.checked,
+                                  ppn_amount: e.target.checked
+                                    ? prev.ppn_amount
+                                    : calculatePpnFromBase(prev.dpp_amount || 0, prev.ppn_rate ?? 11),
+                                }))
+                              }
+                            />
+                            Manual Faktur Pajak override confirmed
+                          </label>
+                        ) : null}
+                      </div>
+                    </div>
+                  )}
 
                   {/* ── Multi-DO / Multi-Product Sales Expense Allocation ── */}
                   {requiresDC && (
@@ -8008,6 +8192,34 @@ export function ExpenseManager({
                         </span>
                       </div>
                     ))}
+                    {taxIntegrityIssues.length > 0 && (
+                      <div className="pt-2 mt-2 border-t border-gray-200 space-y-2">
+                        <div className="text-[11px] font-semibold text-red-700 uppercase tracking-wide">
+                          Tax / PPN Integrity Details ({taxIntegrityIssues.length})
+                        </div>
+                        {taxIntegrityIssues.slice(0, 25).map((ti, idx) => (
+                          <div
+                            key={`${ti.expense_id}-${ti.error_type}-${idx}`}
+                            className="p-2 rounded border border-red-200 bg-red-50/70 text-[11px] space-y-0.5"
+                          >
+                            <div className="flex items-center justify-between font-semibold text-red-900">
+                              <span>{ti.voucher_number}</span>
+                              <span className="text-[10px] px-1.5 py-0.5 bg-red-100 rounded">
+                                {ti.error_type}
+                              </span>
+                            </div>
+                            <div className="text-gray-700">
+                              {ti.supplier} · Inv: {ti.invoice_number}
+                            </div>
+                            <div className="text-gray-600">
+                              Expected: <span className="font-mono">{ti.expected_value}</span> | Actual:{' '}
+                              <span className="font-mono">{ti.actual_value}</span>
+                            </div>
+                            <div className="text-red-800">{ti.suggested_correction}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
