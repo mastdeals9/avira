@@ -55,7 +55,7 @@ test('Migration defines secure public/private update_finance_expense_broker_item
   assert.doesNotMatch(mig, /SET[\s\S]*pph_amount|pph_code_id|pph_tax_period_id|payment_method|bank_account_id|paid_amount/);
 });
 
-test('EXP/26/202 child PPN edit via update_finance_expense_broker_items succeeds in DB while preserving PPh, payment allocations, and balanced GL', { skip: !getDbUrl() }, () => {
+test('EXP/26/202 (Transliner) child PPN edit (11% / Rp1,809,027 and 1.1% / Rp6,030) succeeds in DB while preserving PPh, payment allocations, and balanced GL', { skip: !getDbUrl() }, () => {
   const dbUrl = getDbUrl();
   const sql = `
     BEGIN;
@@ -66,26 +66,55 @@ test('EXP/26/202 child PPN edit via update_finance_expense_broker_items succeeds
       SELECT amount, pph_amount, pph_code_id, pph_tax_period_id, pph_paid_amount, payment_method, bank_account_id, paid_amount
       FROM public.finance_expenses WHERE id = '82d239fe-1d49-486d-9126-a20a9107b412';
 
+    CREATE TEMP TABLE tmp_next_items_202 ON COMMIT DROP AS
+      SELECT jsonb_agg(
+        CASE
+          WHEN elem->>'invoice_number' = 'DET/TPL/JKT/34647/26' THEN
+            elem || jsonb_build_object(
+              'tax_invoice_number', '04002600351682417',
+              'dpp_amount', 16445700,
+              'ppn_rate', 11,
+              'ppn_amount', 1809027
+            )
+          WHEN elem->>'invoice_number' = 'IMP/OLB/JKT/34648/2026' THEN
+            elem || jsonb_build_object(
+              'tax_invoice_number', '05002600351669881',
+              'dpp_amount', 548190,
+              'ppn_rate', 1.1,
+              'ppn_amount', 6030
+            )
+          ELSE elem
+        END
+        ORDER BY ord
+      ) AS items
+      FROM public.finance_expenses,
+           jsonb_array_elements(broker_items) WITH ORDINALITY AS t(elem, ord)
+      WHERE id = '82d239fe-1d49-486d-9126-a20a9107b412';
+
     CREATE TEMP TABLE tmp_updated_id ON COMMIT DROP AS
       SELECT public.update_finance_expense_broker_items(
         '82d239fe-1d49-486d-9126-a20a9107b412'::uuid,
-        jsonb_set(
-          jsonb_set(
-            (SELECT broker_items FROM public.finance_expenses WHERE id = '82d239fe-1d49-486d-9126-a20a9107b412'),
-            '{0,ppn_rate}',
-            '1.1'::jsonb
-          ),
-          '{0,ppn_amount}',
-          '6030'::jsonb
-        ),
+        (SELECT items FROM tmp_next_items_202),
         NULL,
         NULL
       ) AS id;
 
     SELECT json_build_object(
       'updated_id', (SELECT id FROM tmp_updated_id),
-      'rate0', (SELECT broker_items->0->>'ppn_rate' FROM public.finance_expenses WHERE id = '82d239fe-1d49-486d-9126-a20a9107b412'),
-      'ppn0', (SELECT broker_items->0->>'ppn_amount' FROM public.finance_expenses WHERE id = '82d239fe-1d49-486d-9126-a20a9107b412'),
+      'child_11', (
+        SELECT elem
+        FROM public.finance_expenses, jsonb_array_elements(broker_items) AS elem
+        WHERE id = '82d239fe-1d49-486d-9126-a20a9107b412'
+          AND elem->>'tax_invoice_number' = '04002600351682417'
+        LIMIT 1
+      ),
+      'child_1_1', (
+        SELECT elem
+        FROM public.finance_expenses, jsonb_array_elements(broker_items) AS elem
+        WHERE id = '82d239fe-1d49-486d-9126-a20a9107b412'
+          AND elem->>'tax_invoice_number' = '05002600351669881'
+        LIMIT 1
+      ),
       'pph_unchanged', (
         SELECT (a.amount, a.pph_amount, a.pph_code_id, a.pph_tax_period_id, a.pph_paid_amount, a.payment_method, a.bank_account_id, a.paid_amount)
              IS NOT DISTINCT FROM
@@ -96,7 +125,10 @@ test('EXP/26/202 child PPN edit via update_finance_expense_broker_items succeeds
       'alloc_count', (SELECT count(*) FROM public.bank_statement_allocations WHERE document_id = '82d239fe-1d49-486d-9126-a20a9107b412'),
       'alloc_sum', (SELECT sum(allocation_amount) FROM public.bank_statement_allocations WHERE document_id = '82d239fe-1d49-486d-9126-a20a9107b412'),
       'je_debit', (SELECT total_debit FROM public.journal_entries WHERE id = 'beb30507-47e2-4c37-88f8-1ee2b80feefa'),
-      'je_credit', (SELECT total_credit FROM public.journal_entries WHERE id = 'beb30507-47e2-4c37-88f8-1ee2b80feefa')
+      'je_credit', (SELECT total_credit FROM public.journal_entries WHERE id = 'beb30507-47e2-4c37-88f8-1ee2b80feefa'),
+      'ppn_report_rows', (SELECT count(*) FROM public.vw_input_ppn_report WHERE reference = '001A/OR/APF/VIII/2026'),
+      'ppn_report_dpp', (SELECT sum(dpp_amount) FROM public.vw_input_ppn_report WHERE reference = '001A/OR/APF/VIII/2026'),
+      'ppn_report_sum', (SELECT sum(ppn_amount) FROM public.vw_input_ppn_report WHERE reference = '001A/OR/APF/VIII/2026')
     )::text;
     ROLLBACK;
   `;
@@ -107,16 +139,29 @@ test('EXP/26/202 child PPN edit via update_finance_expense_broker_items succeeds
   const result = JSON.parse(jsonLine);
 
   assert.equal(result.updated_id, '82d239fe-1d49-486d-9126-a20a9107b412');
-  assert.equal(result.rate0, '1.1');
-  assert.equal(result.ppn0, '6030');
+  assert.ok(result.child_11, 'Expected child with tax invoice 04002600351682417');
+  assert.equal(result.child_11.invoice_number, 'DET/TPL/JKT/34647/26');
+  assert.equal(Number(result.child_11.dpp_amount), 16445700);
+  assert.equal(Number(result.child_11.ppn_rate), 11);
+  assert.equal(Number(result.child_11.ppn_amount), 1809027);
+
+  assert.ok(result.child_1_1, 'Expected child with tax invoice 05002600351669881');
+  assert.equal(result.child_1_1.invoice_number, 'IMP/OLB/JKT/34648/2026');
+  assert.equal(Number(result.child_1_1.dpp_amount), 548190);
+  assert.equal(Number(result.child_1_1.ppn_rate), 1.1);
+  assert.equal(Number(result.child_1_1.ppn_amount), 6030);
+
   assert.equal(result.pph_unchanged, true);
   assert.equal(result.alloc_count, 1);
   assert.equal(Number(result.alloc_sum), 28861549);
   assert.equal(Number(result.je_debit), 28927549);
   assert.equal(Number(result.je_credit), 28927549);
+  assert.equal(result.ppn_report_rows, 1);
+  assert.equal(Number(result.ppn_report_dpp), 22600093);
+  assert.equal(Number(result.ppn_report_sum), 2487801);
 });
 
-test('EXP/26-26/139 child PPN edit (1.1% / Rp6,030 and 11% / Rp1,809,027) succeeds in DB and updates Input PPN report without duplication', { skip: !getDbUrl() }, () => {
+test('EXP/26-26/139 (Pelangi) child PPN edit (11% / Rp192,500 on ICHTPSIC2606-3069) preserves CSH0131513 and updates Input PPN report without duplication', { skip: !getDbUrl() }, () => {
   const dbUrl = getDbUrl();
   const sql = `
     BEGIN;
@@ -127,46 +172,63 @@ test('EXP/26-26/139 child PPN edit (1.1% / Rp6,030 and 11% / Rp1,809,027) succee
       SELECT amount, pph_amount, pph_code_id, pph_tax_period_id, pph_paid_amount, payment_method, bank_account_id, paid_amount
       FROM public.finance_expenses WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d';
 
+    CREATE TEMP TABLE tmp_before_first_item_139 ON COMMIT DROP AS
+      SELECT elem AS item
+      FROM public.finance_expenses, jsonb_array_elements(broker_items) AS elem
+      WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d'
+        AND elem->>'invoice_number' = 'CSH0131513'
+      LIMIT 1;
+
+    CREATE TEMP TABLE tmp_next_items_139 ON COMMIT DROP AS
+      SELECT jsonb_agg(
+        CASE
+          WHEN elem->>'invoice_number' = 'ICHTPSIC2606-3069' THEN
+            elem || jsonb_build_object(
+              'invoice_date', '2026-06-18',
+              'tax_invoice_number', '04002600234791254',
+              'amount', 1942500,
+              'dpp_amount', 1750000,
+              'ppn_rate', 11,
+              'ppn_amount', 192500
+            )
+          ELSE elem
+        END
+        ORDER BY ord
+      ) AS items
+      FROM public.finance_expenses,
+           jsonb_array_elements(broker_items) WITH ORDINALITY AS t(elem, ord)
+      WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d';
+
     CREATE TEMP TABLE tmp_updated_id_139 ON COMMIT DROP AS
       SELECT public.update_finance_expense_broker_items(
         '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d'::uuid,
-        jsonb_build_array(
-          jsonb_set(
-            jsonb_set(
-              jsonb_set(
-                jsonb_set(
-                  (SELECT broker_items->0 FROM public.finance_expenses WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d'),
-                  '{dpp_amount}', '548190'::jsonb
-                ),
-                '{ppn_rate}', '1.1'::jsonb
-              ),
-              '{ppn_amount}', '6030'::jsonb
-            ),
-            '{tax_invoice_number}', '"0100002600000001"'::jsonb
-          ),
-          jsonb_set(
-            jsonb_set(
-              jsonb_set(
-                (SELECT broker_items->1 FROM public.finance_expenses WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d'),
-                '{dpp_amount}', '16445700'::jsonb
-              ),
-              '{ppn_rate}', '11'::jsonb
-            ),
-            '{ppn_amount}', '1809027'::jsonb
-          )
-        ),
+        (SELECT items FROM tmp_next_items_139),
         NULL,
         NULL
       ) AS id;
 
     SELECT json_build_object(
       'updated_id', (SELECT id FROM tmp_updated_id_139),
-      'rate0', (SELECT broker_items->0->>'ppn_rate' FROM public.finance_expenses WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d'),
-      'ppn0', (SELECT broker_items->0->>'ppn_amount' FROM public.finance_expenses WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d'),
-      'tax_inv0', (SELECT broker_items->0->>'tax_invoice_number' FROM public.finance_expenses WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d'),
-      'inv_date0', (SELECT broker_items->0->>'invoice_date' FROM public.finance_expenses WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d'),
-      'rate1', (SELECT broker_items->1->>'ppn_rate' FROM public.finance_expenses WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d'),
-      'ppn1', (SELECT broker_items->1->>'ppn_amount' FROM public.finance_expenses WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d'),
+      'first_preserved', (
+        SELECT (
+          (SELECT elem FROM public.finance_expenses, jsonb_array_elements(broker_items) AS elem
+           WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d' AND elem->>'invoice_number' = 'CSH0131513' LIMIT 1)
+          IS NOT DISTINCT FROM
+          (SELECT item FROM tmp_before_first_item_139)
+        )
+      ),
+      'first_amount', (
+        SELECT elem->>'amount'
+        FROM public.finance_expenses, jsonb_array_elements(broker_items) AS elem
+        WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d' AND elem->>'invoice_number' = 'CSH0131513'
+        LIMIT 1
+      ),
+      'second_item', (
+        SELECT elem
+        FROM public.finance_expenses, jsonb_array_elements(broker_items) AS elem
+        WHERE id = '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d' AND elem->>'invoice_number' = 'ICHTPSIC2606-3069'
+        LIMIT 1
+      ),
       'pph_unchanged', (
         SELECT (a.amount, a.pph_amount, a.pph_code_id, a.pph_tax_period_id, a.pph_paid_amount, a.payment_method, a.bank_account_id, a.paid_amount)
              IS NOT DISTINCT FROM
@@ -191,18 +253,23 @@ test('EXP/26-26/139 child PPN edit (1.1% / Rp6,030 and 11% / Rp1,809,027) succee
   const result = JSON.parse(jsonLine);
 
   assert.equal(result.updated_id, '3b56b2ee-c157-4da8-8bdc-c0bea9b3316d');
-  assert.equal(result.rate0, '1.1');
-  assert.equal(result.ppn0, '6030');
-  assert.equal(result.tax_inv0, '0100002600000001');
-  assert.equal(result.inv_date0, '2026-06-18');
-  assert.equal(result.rate1, '11');
-  assert.equal(result.ppn1, '1809027');
+  assert.equal(result.first_preserved, true);
+  assert.equal(Number(result.first_amount), 1800000);
+
+  assert.ok(result.second_item, 'Expected second Pelangi reimbursement ICHTPSIC2606-3069');
+  assert.equal(result.second_item.invoice_date, '2026-06-18');
+  assert.equal(result.second_item.tax_invoice_number, '04002600234791254');
+  assert.equal(Number(result.second_item.amount), 1942500);
+  assert.equal(Number(result.second_item.dpp_amount), 1750000);
+  assert.equal(Number(result.second_item.ppn_rate), 11);
+  assert.equal(Number(result.second_item.ppn_amount), 192500);
+
   assert.equal(result.pph_unchanged, true);
   assert.equal(result.alloc_count, 2);
   assert.equal(Number(result.alloc_sum), 6094000);
   assert.equal(Number(result.je_debit), 6142500);
   assert.equal(Number(result.je_credit), 6142500);
   assert.equal(result.ppn_report_rows, 1);
-  assert.equal(Number(result.ppn_report_dpp), 16993890);
-  assert.equal(Number(result.ppn_report_sum), 1815057);
+  assert.equal(Number(result.ppn_report_dpp), 1750000);
+  assert.equal(Number(result.ppn_report_sum), 192500);
 });
