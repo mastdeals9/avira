@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { ChevronDown, ChevronRight, Package, ExternalLink, Box } from 'lucide-react';
+import { ChevronDown, ChevronRight, Package, ExternalLink, Box, ShoppingCart } from 'lucide-react';
 import { formatDate } from '../utils/dateFormat';
 import { type ImportRequirement, STATUS_OPTIONS } from './ImportRequirementsTable';
 import { type ImportContainer } from '../pages/ImportRequirements';
@@ -7,6 +7,7 @@ import { useNavigation } from '../contexts/NavigationContext';
 import { supabase } from '../lib/supabase';
 import { SearchableSelect } from './SearchableSelect';
 import { showToast } from './ToastNotification';
+import { formatPoStatusLabel, type ImportReqPoLink } from '../utils/importRequirementPo';
 
 interface ProductSummaryRow {
   product_id: string;
@@ -27,16 +28,24 @@ interface Props {
   summaryRows: ProductSummaryRow[];
   detailRows: ImportRequirement[];
   containers: ImportContainer[];
+  poLinks?: ImportReqPoLink[];
   loading: boolean;
   onRefresh: () => void;
+  onCreatePO?: (reqs: ImportRequirement[]) => void;
+  onOpenPO?: (poId: string) => void;
+  canCreatePO?: boolean;
 }
 
 export function ImportRequirementsProductSummary({
   summaryRows,
   detailRows,
   containers,
+  poLinks = [],
   loading,
   onRefresh,
+  onCreatePO,
+  onOpenPO,
+  canCreatePO = false,
 }: Props) {
   const { setCurrentPage } = useNavigation();
   const [expandedProducts, setExpandedProducts] = useState<Set<string>>(new Set());
@@ -64,6 +73,26 @@ export function ImportRequirementsProductSummary({
 
   const getContainerRef = (containerId: string | null | undefined) =>
     containerId ? containers.find(c => c.id === containerId)?.container_ref ?? null : null;
+
+  const getUniquePoLinksForProduct = (productId: string) => {
+    const map = new Map<string, ImportReqPoLink>();
+    for (const l of poLinks) {
+      if (l.product_id === productId && !map.has(l.po_id)) {
+        map.set(l.po_id, l);
+      }
+    }
+    return Array.from(map.values());
+  };
+
+  const getUniquePoLinksForReq = (reqId: string) => {
+    const map = new Map<string, ImportReqPoLink>();
+    for (const l of poLinks) {
+      if (l.import_requirement_id === reqId && !map.has(l.po_id)) {
+        map.set(l.po_id, l);
+      }
+    }
+    return Array.from(map.values());
+  };
 
   const containerOptions = [
     { value: '', label: '— No container —' },
@@ -136,7 +165,11 @@ export function ImportRequirementsProductSummary({
             <th className="px-3 py-2.5 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider">Remaining Qty</th>
             <th className="px-3 py-2.5 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Containers</th>
             <th className="px-3 py-2.5 text-center text-xs font-semibold text-gray-500 uppercase tracking-wider">SOs</th>
+            <th className="px-3 py-2.5 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">PO Number</th>
             <th className="px-3 py-2.5 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Earliest Delivery</th>
+            {canCreatePO && (
+              <th className="px-3 py-2.5 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider">Action</th>
+            )}
           </tr>
         </thead>
         <tbody className="bg-white divide-y divide-gray-100">
@@ -210,10 +243,53 @@ export function ImportRequirementsProductSummary({
                     </span>
                   </td>
 
+                  {/* PO Number */}
+                  <td className="px-3 py-3" onClick={(e) => e.stopPropagation()}>
+                    {(() => {
+                      const links = getUniquePoLinksForProduct(row.product_id);
+                      if (links.length === 0) {
+                        return <span className="text-xs text-gray-400 italic">Not Ordered</span>;
+                      }
+                      return (
+                        <div className="flex flex-wrap gap-1">
+                          {links.map((l) => (
+                            <button
+                              key={l.po_id}
+                              type="button"
+                              onClick={() => onOpenPO?.(l.po_id)}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs font-mono bg-blue-50 text-blue-700 hover:bg-blue-100 rounded border border-blue-200"
+                              title={`Open ${l.po_number} (${formatPoStatusLabel(l.po_status, l.supplier_email_status)})`}
+                            >
+                              <span>{l.po_number}</span>
+                              <span className="text-[10px] font-sans text-blue-600">
+                                · {formatPoStatusLabel(l.po_status, l.supplier_email_status)}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </td>
+
                   {/* Earliest delivery */}
                   <td className="px-3 py-3 text-xs text-gray-500">
                     {row.earliest_delivery_date ? formatDate(row.earliest_delivery_date) : '—'}
                   </td>
+
+                  {canCreatePO && (
+                    <td className="px-3 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                      {children.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onCreatePO?.(children)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded transition-colors"
+                        >
+                          <ShoppingCart className="w-3 h-3" />
+                          Create PO
+                        </button>
+                      )}
+                    </td>
+                  )}
                 </tr>
 
                 {/* Expanded child rows — sorted by delivery date (earliest first) */}
@@ -272,9 +348,9 @@ export function ImportRequirementsProductSummary({
                         </span>
                       </td>
 
-                      {/* Container selector + link — spans last 3 cols (Containers + SOs + Earliest Delivery) */}
-                      <td className="px-3 py-2" colSpan={3}>
-                        <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                      {/* Container selector + PO links + Create PO */}
+                      <td className="px-3 py-2" colSpan={canCreatePO ? 5 : 4}>
+                        <div className="flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
                           {/* Status badge — compact, before container */}
                           <span className={`inline-flex px-1.5 py-0.5 text-xs font-medium rounded-full flex-shrink-0 ${childStatus.color} ${childStatus.bgColor}`}>
                             {childStatus.label}
@@ -298,6 +374,32 @@ export function ImportRequirementsProductSummary({
                             >
                               <ExternalLink className="w-3 h-3" />
                               {containerRef}
+                            </button>
+                          )}
+                          {(() => {
+                            const reqLinks = getUniquePoLinksForReq(child.id);
+                            if (reqLinks.length === 0) {
+                              return <span className="text-xs text-gray-400 italic">Not Ordered</span>;
+                            }
+                            return reqLinks.map((l) => (
+                              <button
+                                key={l.po_id}
+                                type="button"
+                                onClick={() => onOpenPO?.(l.po_id)}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs font-mono bg-blue-50 text-blue-700 hover:bg-blue-100 rounded border border-blue-200"
+                              >
+                                {l.po_number} · {formatPoStatusLabel(l.po_status, l.supplier_email_status)}
+                              </button>
+                            ));
+                          })()}
+                          {canCreatePO && (
+                            <button
+                              type="button"
+                              onClick={() => onCreatePO?.([child])}
+                              className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded"
+                            >
+                              <ShoppingCart className="w-3 h-3" />
+                              Create PO
                             </button>
                           )}
                         </div>

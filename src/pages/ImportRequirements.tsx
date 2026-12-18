@@ -7,6 +7,8 @@ import { AlertTriangle, Package, Layers, List, Search, TruckIcon } from 'lucide-
 import { ImportRequirementsTable, type ImportRequirement, type ImportStatus, STATUS_OPTIONS } from '../components/ImportRequirementsTable';
 import { ImportRequirementsProductSummary } from '../components/ImportRequirementsProductSummary';
 import { showToast } from '../components/ToastNotification';
+import { useNavigation } from '../contexts/NavigationContext';
+import type { ImportReqPoLink, ImportRequirementPrefillItem } from '../utils/importRequirementPo';
 
 export interface ImportContainer {
   id: string;
@@ -35,6 +37,7 @@ export default function ImportRequirements() {
   const [requirements, setRequirements] = useState<ImportRequirement[]>([]);
   const [productSummary, setProductSummary] = useState<ProductSummaryRow[]>([]);
   const [containers, setContainers] = useState<ImportContainer[]>([]);
+  const [poLinks, setPoLinks] = useState<ImportReqPoLink[]>([]);
   const [loading, setLoading] = useState(true);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('product_summary');
@@ -45,7 +48,9 @@ export default function ImportRequirements() {
   const [customers, setCustomers] = useState<{ id: string; company_name: string }[]>([]);
 
   const { hasPermission } = useAuth();
+  const { setCurrentPage, setNavigationData } = useNavigation();
   const canEdit = hasPermission('action.import_containers.manage') || hasPermission('action.purchase_orders.manage');
+  const canCreatePO = hasPermission('action.purchase_orders.manage');
 
   // "active" is a virtual filter meaning all non-cancelled, non-received
   const ACTIVE_STATUSES: ImportStatus[] = [
@@ -58,6 +63,7 @@ export default function ImportRequirements() {
     fetchRequirements();
     fetchCustomers();
     fetchContainers();
+    fetchPoLinks();
   }, [statusFilter]);
 
   useEffect(() => {
@@ -78,7 +84,7 @@ export default function ImportRequirements() {
         .from('import_requirements')
         .select(`
           *,
-          products(product_name, product_code),
+          products(product_name, product_code, unit),
           sales_orders(so_number),
           customers(company_name),
           import_containers(id, container_ref)
@@ -133,6 +139,59 @@ export default function ImportRequirements() {
       .select('id, container_ref')
       .order('container_ref');
     setContainers(data || []);
+  };
+
+  const fetchPoLinks = async () => {
+    try {
+      const { data, error } = await supabase
+        .from('vw_import_requirement_po_links')
+        .select('*');
+      if (!error && data) {
+        setPoLinks(data as ImportReqPoLink[]);
+      }
+    } catch {
+      // View may not be deployed yet in older DB environments
+    }
+  };
+
+  const handleOpenPO = (poId: string) => {
+    setNavigationData({ openPurchaseOrderId: poId });
+    setCurrentPage('purchase-orders');
+  };
+
+  const handleCreatePOFromRequirements = async (reqs: ImportRequirement[]) => {
+    if (!reqs.length) return;
+    // Fetch sales_order_items make_id & crm_inquiry_id for exact requirement traceability
+    const soIds = Array.from(new Set(reqs.map((r) => r.sales_order_id)));
+    const { data: soItems } = await supabase
+      .from('sales_order_items')
+      .select('sales_order_id, product_id, make_id, crm_inquiry_id')
+      .in('sales_order_id', soIds);
+
+    const prefillItems: ImportRequirementPrefillItem[] = reqs.map((req) => {
+      const matchedSoItem = (soItems || []).find(
+        (si: { sales_order_id: string; product_id: string; make_id?: string | null; crm_inquiry_id?: string | null }) =>
+          si.sales_order_id === req.sales_order_id && si.product_id === req.product_id
+      );
+      const remaining = Math.max(Number(req.required_quantity) - Number(req.ordered_qty || 0), 0);
+      return {
+        import_requirement_id: req.id,
+        sales_order_id: req.sales_order_id,
+        so_number: req.sales_orders?.so_number || '',
+        product_id: req.product_id,
+        product_name: req.products?.product_name || '',
+        product_code: req.products?.product_code || '',
+        unit: req.products?.unit || 'kg',
+        required_quantity: Number(req.required_quantity),
+        remaining_quantity: remaining > 0 ? remaining : Number(req.required_quantity),
+        required_delivery_date: req.required_delivery_date,
+        make_id: matchedSoItem?.make_id || null,
+        crm_inquiry_id: matchedSoItem?.crm_inquiry_id || null,
+      };
+    });
+
+    setNavigationData({ createFromImportRequirements: prefillItems });
+    setCurrentPage('purchase-orders');
   };
 
   // Apply client-side filters
@@ -314,8 +373,12 @@ export default function ImportRequirements() {
               <ImportRequirementsTable
                 requirements={filteredRequirements}
                 containers={containers}
-                onRefresh={fetchRequirements}
+                poLinks={poLinks}
+                onRefresh={() => { fetchRequirements(); fetchPoLinks(); }}
+                onCreatePO={handleCreatePOFromRequirements}
+                onOpenPO={handleOpenPO}
                 canEdit={canEdit}
+                canCreatePO={canCreatePO}
               />
             )
           ) : (
@@ -323,8 +386,12 @@ export default function ImportRequirements() {
               summaryRows={filteredSummary}
               detailRows={requirements.filter(r => r.status !== 'cancelled' && r.status !== 'received')}
               containers={containers}
+              poLinks={poLinks}
               loading={summaryLoading || loading}
-              onRefresh={() => { fetchRequirements(); fetchProductSummary(); }}
+              onRefresh={() => { fetchRequirements(); fetchProductSummary(); fetchPoLinks(); }}
+              onCreatePO={handleCreatePOFromRequirements}
+              onOpenPO={handleOpenPO}
+              canCreatePO={canCreatePO}
             />
           )}
         </div>

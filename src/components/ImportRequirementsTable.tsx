@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
-import { CheckSquare, Calendar, AlertTriangle, Package, TrendingUp, Pencil as Edit2 } from 'lucide-react';
+import { ShoppingCart } from 'lucide-react';
 import { formatDate } from '../utils/dateFormat';
+import { formatPoStatusLabel, type ImportReqPoLink } from '../utils/importRequirementPo';
 
 export interface ImportRequirement {
   id: string;
@@ -29,7 +30,7 @@ export interface ImportRequirement {
   ordered_qty?: number;
   import_container_id?: string | null;
   notes?: string;
-  products?: { product_name: string; product_code: string };
+  products?: { product_name: string; product_code: string; unit?: string };
   sales_orders?: { so_number: string };
   customers?: { company_name: string };
 }
@@ -47,11 +48,24 @@ export const STATUS_OPTIONS = [
 interface ImportRequirementsTableProps {
   requirements: ImportRequirement[];
   containers?: unknown[];
+  poLinks?: ImportReqPoLink[];
   onRefresh: () => void;
+  onCreatePO?: (reqs: ImportRequirement[]) => void;
+  onOpenPO?: (poId: string) => void;
   canEdit: boolean;
+  canCreatePO?: boolean;
 }
 
-export function ImportRequirementsTable({ requirements, onRefresh, canEdit }: ImportRequirementsTableProps) {
+export function ImportRequirementsTable({
+  requirements,
+  poLinks = [],
+  onRefresh,
+  onCreatePO,
+  onOpenPO,
+  canEdit,
+  canCreatePO = false,
+}: ImportRequirementsTableProps) {
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [editingCell, setEditingCell] = useState<{ id: string; field: string } | null>(null);
   const [editValue, setEditValue] = useState<any>('');
   const inputRef = useRef<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(null);
@@ -152,9 +166,49 @@ export function ImportRequirementsTable({ requirements, onRefresh, canEdit }: Im
 
   return (
     <div className="overflow-x-auto border border-gray-200 rounded-lg">
+      {canCreatePO && selectedIds.size > 0 && (
+        <div className="flex items-center justify-between px-4 py-2 bg-blue-50 border-b border-blue-200 text-xs">
+          <span className="font-medium text-blue-900">
+            {selectedIds.size} requirement{selectedIds.size !== 1 ? 's' : ''} selected
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="text-gray-600 hover:text-gray-900"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={() => onCreatePO?.(requirements.filter((r) => selectedIds.has(r.id)))}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 font-medium"
+            >
+              <ShoppingCart className="w-3 h-3" />
+              Create PO ({selectedIds.size})
+            </button>
+          </div>
+        </div>
+      )}
       <table className="w-full">
         <thead className="bg-gray-50 border-b border-gray-200">
           <tr>
+            {canCreatePO && (
+              <th className="px-3 py-3 text-center w-8">
+                <input
+                  type="checkbox"
+                  aria-label="Select all requirements"
+                  checked={requirements.length > 0 && selectedIds.size === requirements.length}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      setSelectedIds(new Set(requirements.map((r) => r.id)));
+                    } else {
+                      setSelectedIds(new Set());
+                    }
+                  }}
+                />
+              </th>
+            )}
             <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Product</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Sales Order</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Customer</th>
@@ -164,7 +218,11 @@ export function ImportRequirementsTable({ requirements, onRefresh, canEdit }: Im
             <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Priority</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Status</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Lead Time</th>
+            <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">PO Number</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Notes</th>
+            {canCreatePO && (
+              <th className="px-4 py-3 text-right text-xs font-semibold text-gray-700 uppercase tracking-wider">Action</th>
+            )}
           </tr>
         </thead>
         <tbody className="bg-white divide-y divide-gray-200">
@@ -172,9 +230,32 @@ export function ImportRequirementsTable({ requirements, onRefresh, canEdit }: Im
             const daysUntil = getDaysUntilDelivery(req.required_delivery_date);
             const priorityStyle = getPriorityStyle(req.priority);
             const statusStyle = getStatusStyle(req.status);
+            const reqPoLinks = Array.from(
+              poLinks
+                .filter((l) => l.import_requirement_id === req.id)
+                .reduce((m, l) => m.set(l.po_id, l), new Map<string, ImportReqPoLink>())
+                .values()
+            );
 
             return (
               <tr key={req.id} className="hover:bg-gray-50">
+                {canCreatePO && (
+                  <td className="px-3 py-3 text-center">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${req.products?.product_name || req.id}`}
+                      checked={selectedIds.has(req.id)}
+                      onChange={(e) => {
+                        setSelectedIds((prev) => {
+                          const next = new Set(prev);
+                          if (e.target.checked) next.add(req.id);
+                          else next.delete(req.id);
+                          return next;
+                        });
+                      }}
+                    />
+                  </td>
+                )}
                 <td className="px-4 py-3">
                   <div className="text-sm font-medium text-gray-900">{req.products?.product_name}</div>
                   <div className="text-xs text-gray-500">{req.products?.product_code}</div>
@@ -297,6 +378,29 @@ export function ImportRequirementsTable({ requirements, onRefresh, canEdit }: Im
                 </td>
 
                 <td className="px-4 py-3">
+                  {reqPoLinks.length === 0 ? (
+                    <span className="text-xs text-gray-400 italic">Not Ordered</span>
+                  ) : (
+                    <div className="flex flex-wrap gap-1">
+                      {reqPoLinks.map((l) => (
+                        <button
+                          key={l.po_id}
+                          type="button"
+                          onClick={() => onOpenPO?.(l.po_id)}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs font-mono bg-blue-50 text-blue-700 hover:bg-blue-100 rounded border border-blue-200"
+                          title={`Open ${l.po_number} (${formatPoStatusLabel(l.po_status, l.supplier_email_status)})`}
+                        >
+                          <span>{l.po_number}</span>
+                          <span className="text-[10px] font-sans text-blue-600">
+                            · {formatPoStatusLabel(l.po_status, l.supplier_email_status)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </td>
+
+                <td className="px-4 py-3">
                   {editingCell?.id === req.id && editingCell.field === 'notes' ? (
                     <textarea name="value" aria-label="Value"
                       ref={inputRef as React.RefObject<HTMLTextAreaElement>}
@@ -316,6 +420,19 @@ export function ImportRequirementsTable({ requirements, onRefresh, canEdit }: Im
                     </div>
                   )}
                 </td>
+
+                {canCreatePO && (
+                  <td className="px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onCreatePO?.([req])}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded transition-colors"
+                    >
+                      <ShoppingCart className="w-3 h-3" />
+                      Create PO
+                    </button>
+                  </td>
+                )}
               </tr>
             );
           })}

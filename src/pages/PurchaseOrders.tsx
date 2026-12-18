@@ -18,6 +18,15 @@ import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/financ
 import { SapRow } from '../components/finance/SapLayout';
 import { useErpSyncListener, emitErpSync } from '../utils/erpSyncBus';
 import { useExchangeRatePrompt } from '../components/finance/ExchangeRatePromptModal';
+import { loadAllRouteRecipients, normalizeUniqueEmails } from '../services/sourcingRecipients';
+import {
+  buildSupplierPoEmailDraft,
+  computePoLineRequirementSplit,
+  isKunalEmail,
+  resolvePoSupplierEmailRoute,
+  type ImportRequirementPrefillItem,
+  type KunalCrmPricingInfo,
+} from '../utils/importRequirementPo';
 
 interface Supplier {
   id: string;
@@ -25,6 +34,7 @@ interface Supplier {
   contact_person?: string;
   email?: string;
   phone?: string;
+  country?: string;
 }
 
 interface Product {
@@ -58,6 +68,15 @@ interface POItem {
   coa_code?: string;
   specification?: string;
   notes?: string;
+  additional_stock_qty?: number;
+  requirementLinks?: Array<{
+    import_requirement_id: string;
+    sales_order_id: string;
+    so_number: string;
+    remaining_qty: number;
+    crm_inquiry_id?: string | null;
+    crm_pricing_option_id?: string | null;
+  }>;
   products?: Product;
   product_sources?: Pick<ProductSource, 'supplier_name' | 'grade'> | null;
 }
@@ -77,6 +96,9 @@ interface PurchaseOrder {
   freight_amount: number;
   total_amount: number;
   status: string;
+  supplier_email_status?: string;
+  supplier_email_sent_at?: string | null;
+  supplier_email_to?: string[] | null;
   payment_terms?: string;
   notes?: string;
   terms_conditions?: string;
@@ -92,9 +114,10 @@ export default function PurchaseOrders() {
   const { user, profile, hasPermission } = useAuth();
   const canManagePO = hasPermission('action.purchase_orders.manage');
   const canApprovePO = profile?.role === 'admin' || profile?.role === 'manager';
+  const isKunalUser = isKunalEmail(profile?.email || user?.email);
   const { t } = useLanguage();
   const { dateRange } = useFinance();
-  const { setCurrentPage, setNavigationData } = useNavigation();
+  const { setCurrentPage, setNavigationData, navigationData, clearNavigationData } = useNavigation();
   const { askForExchangeRate, exchangeRatePromptElement } = useExchangeRatePrompt();
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
   const [filteredPOs, setFilteredPOs] = useState<PurchaseOrder[]>([]);
@@ -109,6 +132,18 @@ export default function PurchaseOrders() {
   const [selectedPO, setSelectedPO] = useState<PurchaseOrder | null>(null);
   const [editingPO, setEditingPO] = useState<PurchaseOrder | null>(null);
   const [expandedMobilePoId, setExpandedMobilePoId] = useState<string | null>(null);
+  const [kunalPricingMap, setKunalPricingMap] = useState<Record<string, KunalCrmPricingInfo>>({});
+  const [sendEmailState, setSendEmailState] = useState<{
+    po: PurchaseOrder;
+    pdfBase64: string;
+    to: string;
+    cc: string;
+    bcc: string;
+    subject: string;
+    body: string;
+    routeLabel: string;
+    sending: boolean;
+  } | null>(null);
 
   // Form state
   const [formData, setFormData] = useState({
@@ -159,6 +194,112 @@ export default function PurchaseOrders() {
     filterPOs();
   }, [searchTerm, statusFilter, purchaseOrders]);
 
+  useEffect(() => {
+    if (!navigationData) return;
+    const openPoId = navigationData.openPurchaseOrderId as string | undefined;
+    const reqPrefill = navigationData.createFromImportRequirements as ImportRequirementPrefillItem[] | undefined;
+
+    if (openPoId) {
+      clearNavigationData();
+      void fetchPurchaseOrderById(openPoId)
+        .then((po) => {
+          setSelectedPO(po);
+          setShowViewModal(true);
+        })
+        .catch(() => {
+          showToast({ type: 'error', title: 'Error', message: 'Could not open Purchase Order' });
+        });
+      return;
+    }
+
+    if (Array.isArray(reqPrefill) && reqPrefill.length > 0) {
+      clearNavigationData();
+      void (async () => {
+        const pricingByReqId: Record<string, KunalCrmPricingInfo> = {};
+        if (isKunalUser) {
+          try {
+            const { data: crmPricing } = await supabase.rpc('get_kunal_import_requirement_crm_pricing', {
+              p_requirement_ids: reqPrefill.map((r) => r.import_requirement_id),
+            });
+            if (Array.isArray(crmPricing)) {
+              for (const row of crmPricing as KunalCrmPricingInfo[]) {
+                pricingByReqId[row.import_requirement_id] = row;
+              }
+            }
+          } catch {
+            // Non-Kunal users or unmigrated DB: keep empty
+          }
+        }
+        setKunalPricingMap(pricingByReqId);
+
+        // Group by product_id so multiple SO requirements for the same product form one clean PO line,
+        // while multiple products form multiple PO lines.
+        const grouped = new Map<string, ImportRequirementPrefillItem[]>();
+        for (const req of reqPrefill) {
+          const list = grouped.get(req.product_id) || [];
+          list.push(req);
+          grouped.set(req.product_id, list);
+        }
+
+        const prefilledItems: POItem[] = [];
+        let lineNo = 1;
+        for (const [productId, group] of grouped.entries()) {
+          const first = group[0];
+          const totalRemaining = group.reduce((s, r) => s + Number(r.remaining_quantity || r.required_quantity || 0), 0);
+          const pricing = pricingByReqId[first.import_requirement_id];
+          prefilledItems.push({
+            line_number: lineNo++,
+            product_id: productId,
+            make_id: first.make_id || null,
+            description: first.product_name,
+            specification: pricing?.specification || first.specification || '',
+            quantity: totalRemaining,
+            unit: first.unit || 'kg',
+            unit_price: 0,
+            discount_percent: 0,
+            discount_amount: 0,
+            line_total: 0,
+            quantity_received: 0,
+            quantity_pending: totalRemaining,
+            coa_code: '',
+            requirementLinks: group.map((r) => {
+              const p = pricingByReqId[r.import_requirement_id];
+              return {
+                import_requirement_id: r.import_requirement_id,
+                sales_order_id: r.sales_order_id,
+                so_number: r.so_number,
+                remaining_qty: Number(r.remaining_quantity || r.required_quantity || 0),
+                crm_inquiry_id: p?.crm_inquiry_id || r.crm_inquiry_id || null,
+                crm_pricing_option_id: p?.crm_pricing_option_id || r.crm_pricing_option_id || null,
+              };
+            }),
+          });
+        }
+
+        const earliestDate = reqPrefill
+          .map((r) => r.required_delivery_date)
+          .filter(Boolean)
+          .sort()[0] || '';
+        const soNumbers = Array.from(new Set(reqPrefill.map((r) => r.so_number).filter(Boolean))).join(', ');
+
+        setEditingPO(null);
+        setFormData({
+          supplier_id: '',
+          po_date: new Date().toISOString().split('T')[0],
+          expected_delivery_date: earliestDate,
+          delivery_address: '',
+          currency: 'USD',
+          exchange_rate: 1,
+          payment_terms: 'Net 30',
+          notes: soNumbers ? `Linked Sales Order(s): ${soNumbers}` : '',
+          terms_conditions: '',
+        });
+        setPOItems(prefilledItems);
+        setShowCreateModal(true);
+      })();
+    }
+  }, [navigationData, isKunalUser]);
+
   const fetchPurchaseOrders = async () => {
     try {
       setLoading(true);
@@ -205,7 +346,7 @@ export default function PurchaseOrders() {
   const fetchPurchaseOrderById = async (id: string): Promise<PurchaseOrder> => {
     const { data, error } = await supabase
       .from('purchase_orders')
-      .select(`*, suppliers (id, company_name, contact_person, email, phone, address), purchase_order_items (*, products (id, product_name, product_code, unit), product_sources!purchase_order_items_make_id_fkey (supplier_name, grade))`)
+      .select(`*, suppliers (id, company_name, contact_person, email, phone, address, country), purchase_order_items (*, products (id, product_name, product_code, unit), product_sources!purchase_order_items_make_id_fkey (supplier_name, grade))`)
       .eq('id', id)
       .single();
     if (error) throw error;
@@ -216,7 +357,7 @@ export default function PurchaseOrders() {
     try {
       const { data, error } = await supabase
         .from('suppliers')
-        .select('id, company_name, contact_person, email, phone')
+        .select('id, company_name, contact_person, email, phone, country')
         .eq('is_active', true)
         .order('company_name');
 
@@ -520,29 +661,73 @@ export default function PurchaseOrders() {
         if (poError) throw poError;
 
         // Insert items (exclude generated and system columns)
-        const itemsToInsert = poItems.map((item, index) => ({
-          po_id: newPO.id,
-          line_number: index + 1,
-          product_id: item.product_id,
-          make_id: item.make_id || null,
-          description: item.description,
-          quantity: item.quantity,
-          unit: item.unit,
-          unit_price: item.unit_price,
-          discount_percent: item.discount_percent || 0,
-          discount_amount: item.discount_amount || 0,
-          line_total: item.line_total,
-          quantity_received: 0,
-          coa_code: item.coa_code || null,
-          specification: item.specification || null,
-          notes: item.notes || null,
-        }));
+        const itemsToInsert = poItems.map((item, index) => {
+          const split = item.requirementLinks?.length
+            ? computePoLineRequirementSplit({
+                totalPoQty: item.quantity,
+                requirements: item.requirementLinks,
+              })
+            : null;
+          return {
+            po_id: newPO.id,
+            line_number: index + 1,
+            product_id: item.product_id,
+            make_id: item.make_id || null,
+            description: item.description,
+            quantity: item.quantity,
+            unit: item.unit,
+            unit_price: item.unit_price,
+            discount_percent: item.discount_percent || 0,
+            discount_amount: item.discount_amount || 0,
+            line_total: item.line_total,
+            quantity_received: 0,
+            additional_stock_qty: split ? split.additionalStockQty : 0,
+            coa_code: item.coa_code || null,
+            specification: item.specification || null,
+            notes: item.notes || null,
+          };
+        });
 
-        const { error: itemsError } = await supabase
+        const { data: insertedItems, error: itemsError } = await supabase
           .from('purchase_order_items')
-          .insert(itemsToInsert);
+          .insert(itemsToInsert)
+          .select('id, line_number, product_id');
 
         if (itemsError) throw itemsError;
+
+        // Persist line-level Import Requirement allocations without altering requirement/SO demand
+        const allocRows: Array<Record<string, unknown>> = [];
+        for (let idx = 0; idx < poItems.length; idx++) {
+          const item = poItems[idx];
+          if (!item.requirementLinks?.length) continue;
+          const insertedLine = (insertedItems || []).find((li: { line_number: number }) => li.line_number === idx + 1);
+          if (!insertedLine) continue;
+          const split = computePoLineRequirementSplit({
+            totalPoQty: item.quantity,
+            requirements: item.requirementLinks,
+          });
+          for (const alloc of split.allocations) {
+            const reqMeta = item.requirementLinks.find((r) => r.import_requirement_id === alloc.import_requirement_id);
+            if (!reqMeta) continue;
+            allocRows.push({
+              po_id: newPO.id,
+              po_item_id: insertedLine.id,
+              import_requirement_id: alloc.import_requirement_id,
+              sales_order_id: reqMeta.sales_order_id,
+              product_id: item.product_id,
+              crm_inquiry_id: reqMeta.crm_inquiry_id || null,
+              crm_pricing_option_id: reqMeta.crm_pricing_option_id || null,
+              allocated_qty: alloc.allocated_qty,
+              created_by: user?.id || null,
+            });
+          }
+        }
+        if (allocRows.length > 0) {
+          const { error: allocErr } = await supabase
+            .from('purchase_order_requirement_allocations')
+            .insert(allocRows);
+          if (allocErr) throw allocErr;
+        }
 
         showToast({ type: 'success', title: 'Success', message: t('success.saved') });
       }
@@ -893,7 +1078,10 @@ export default function PurchaseOrders() {
                   <SearchableSelect
                     value={formData.supplier_id}
                     onChange={(value) => setFormData({ ...formData, supplier_id: value })}
-                    options={suppliers.map(s => ({ value: s.id, label: s.company_name }))}
+                    options={suppliers.map(s => ({
+                      value: s.id,
+                      label: `${s.company_name}${s.country ? ` (${s.country})` : ''}`,
+                    }))}
                     placeholder="Select Supplier"
                     className="text-sm"
                     required
@@ -917,6 +1105,20 @@ export default function PurchaseOrders() {
                   />
                 </FloatingField>
               </SapRow>
+
+              {formData.supplier_id && (() => {
+                const selSup = suppliers.find((s) => s.id === formData.supplier_id);
+                if (!selSup) return null;
+                return (
+                  <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded text-xs flex flex-wrap gap-4 text-slate-700">
+                    <span><strong>Supplier:</strong> {selSup.company_name}</span>
+                    <span><strong>Country:</strong> {selSup.country || '—'}</span>
+                    <span><strong>Contact:</strong> {selSup.contact_person || '—'}</span>
+                    <span><strong>Email:</strong> {selSup.email || 'Not recorded'}</span>
+                    <span><strong>Phone:</strong> {selSup.phone || '—'}</span>
+                  </div>
+                );
+              })()}
 
               {/* Currency and Payment Terms - Compact */}
               <SapRow>
@@ -1114,6 +1316,79 @@ export default function PurchaseOrders() {
               </div>
 
               {/* Totals - Compact */}
+              {poItems.some((it) => it.requirementLinks?.length) && (
+                <div className="space-y-2">
+                  {poItems.map((it, idx) => {
+                    if (!it.requirementLinks?.length) return null;
+                    const split = computePoLineRequirementSplit({
+                      totalPoQty: it.quantity,
+                      requirements: it.requirementLinks,
+                    });
+                    const firstReqId = it.requirementLinks[0].import_requirement_id;
+                    const kunalPricing = isKunalUser ? kunalPricingMap[firstReqId] : undefined;
+                    return (
+                      <div key={idx} className="p-2.5 bg-blue-50/50 border border-blue-200 rounded text-xs space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-blue-900">
+                            Line {idx + 1}: {it.description} — SO(s): {it.requirementLinks.map((r) => r.so_number).join(', ')}
+                          </span>
+                          <div className="flex items-center gap-3 font-mono">
+                            <span className="text-green-700">
+                              Requirement Coverage: {split.totalCoveredQty} {it.unit}
+                            </span>
+                            {split.additionalStockQty > 0 && (
+                              <span className="text-amber-700 font-semibold">
+                                Additional Stock: {split.additionalStockQty} {it.unit}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {isKunalUser && (
+                          <div className="p-2 bg-amber-50 border border-amber-200 rounded flex flex-wrap items-center justify-between gap-2">
+                            {kunalPricing?.price_available && kunalPricing.source_price != null ? (
+                              <>
+                                <div className="flex flex-wrap items-center gap-3 text-amber-950">
+                                  <span className="font-semibold">Kunal Confidential CRM Reference:</span>
+                                  <span>
+                                    Original Source Price: <strong className="font-mono">{kunalPricing.source_currency} {kunalPricing.source_price.toLocaleString()}</strong>/{it.unit}
+                                  </span>
+                                  <span>Internal Margin: <strong>{kunalPricing.margin_pct}%</strong></span>
+                                  <span>
+                                    Calculated Price: <strong className="font-mono">{kunalPricing.source_currency} {kunalPricing.calculated_price?.toLocaleString()}</strong>/{it.unit}
+                                  </span>
+                                  {kunalPricing.offered_make && (
+                                    <span className="text-amber-800">Make: {kunalPricing.offered_make}</span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = [...poItems];
+                                    next[idx] = {
+                                      ...next[idx],
+                                      unit_price: Number(kunalPricing.calculated_price || 0),
+                                    };
+                                    calculateLineTotal(idx, next);
+                                    setPOItems(next);
+                                  }}
+                                  className="px-2 py-0.5 bg-amber-600 text-white rounded hover:bg-amber-700 text-[11px] font-medium"
+                                >
+                                  Use Calculated Price
+                                </button>
+                              </>
+                            ) : (
+                              <span className="text-amber-800">
+                                Kunal Confidential CRM Reference: <strong>Price unavailable</strong> (enter PO unit price manually)
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="border-t pt-2">
                 <div className="flex justify-end">
                   <div className="w-56">
@@ -1165,7 +1440,192 @@ export default function PurchaseOrders() {
               setSelectedPO(null);
             }}
             companyProfile={(selectedPO as any).company_snapshot ?? undefined}
+            onSendEmail={async (pdfBase64) => {
+              const routeRecipients = await loadAllRouteRecipients();
+              const resolved = resolvePoSupplierEmailRoute({
+                supplierCountry: selectedPO.suppliers?.country,
+                supplierEmail: selectedPO.suppliers?.email,
+                routeRecipients,
+              });
+              const draft = buildSupplierPoEmailDraft({
+                poNumber: selectedPO.po_number,
+                supplierName: selectedPO.suppliers?.company_name || '',
+                productNames: (selectedPO.purchase_order_items || []).map(
+                  (i) => i.products?.product_name || i.description
+                ),
+              });
+              setSendEmailState({
+                po: selectedPO,
+                pdfBase64,
+                to: resolved.to.join(', '),
+                cc: resolved.cc.join(', '),
+                bcc: resolved.bcc.join(', '),
+                subject: draft.subject,
+                body: draft.body,
+                routeLabel:
+                  resolved.route === 'india'
+                    ? 'India Sourcing Route'
+                    : resolved.route === 'china'
+                      ? 'China Sourcing Route'
+                      : 'Direct Supplier Email',
+                sending: false,
+              });
+            }}
           />
+        )}
+        {sendEmailState && (
+          <Modal
+            isOpen={!!sendEmailState}
+            onClose={() => !sendEmailState.sending && setSendEmailState(null)}
+            title={`Send Purchase Order ${sendEmailState.po.po_number}`}
+            maxWidth="max-w-2xl"
+          >
+            <div className="space-y-3 text-xs">
+              {sendEmailState.po.supplier_email_status === 'sent' && (
+                <div className="p-2 bg-amber-50 border border-amber-300 rounded text-amber-900">
+                  <strong>Already sent</strong>
+                  {sendEmailState.po.supplier_email_sent_at
+                    ? ` on ${new Date(sendEmailState.po.supplier_email_sent_at).toLocaleString()}`
+                    : ''}. Confirm before sending another email to avoid duplicate orders.
+                </div>
+              )}
+              <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5">
+                <span><strong>From (Authenticated Mailbox):</strong> kunal@avira.co.id</span>
+                <span className="text-blue-700 font-medium">{sendEmailState.routeLabel}</span>
+              </div>
+              <div>
+                <label className="block font-medium text-gray-700 mb-1">To</label>
+                <input
+                  type="text"
+                  value={sendEmailState.to}
+                  onChange={(e) => setSendEmailState({ ...sendEmailState, to: e.target.value })}
+                  placeholder="supplier@example.com"
+                  className="w-full px-2.5 py-1.5 border rounded"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-gray-700 mb-1">CC</label>
+                  <input
+                    type="text"
+                    value={sendEmailState.cc}
+                    onChange={(e) => setSendEmailState({ ...sendEmailState, cc: e.target.value })}
+                    className="w-full px-2.5 py-1.5 border rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-gray-700 mb-1">BCC</label>
+                  <input
+                    type="text"
+                    value={sendEmailState.bcc}
+                    onChange={(e) => setSendEmailState({ ...sendEmailState, bcc: e.target.value })}
+                    className="w-full px-2.5 py-1.5 border rounded"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium text-gray-700 mb-1">Subject</label>
+                <input
+                  type="text"
+                  value={sendEmailState.subject}
+                  onChange={(e) => setSendEmailState({ ...sendEmailState, subject: e.target.value })}
+                  className="w-full px-2.5 py-1.5 border rounded"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-gray-700 mb-1">Message</label>
+                <textarea
+                  rows={8}
+                  value={sendEmailState.body}
+                  onChange={(e) => setSendEmailState({ ...sendEmailState, body: e.target.value })}
+                  className="w-full px-2.5 py-1.5 border rounded font-sans"
+                />
+              </div>
+              <div className="text-[11px] text-gray-600">
+                Attachment: <strong className="font-mono">PO-{sendEmailState.po.po_number}.pdf</strong>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <button
+                  type="button"
+                  disabled={sendEmailState.sending}
+                  onClick={() => setSendEmailState(null)}
+                  className="px-3 py-1.5 border rounded hover:bg-gray-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={sendEmailState.sending}
+                  onClick={async () => {
+                    const toList = normalizeUniqueEmails(sendEmailState.to.split(/[,;]/));
+                    if (toList.length === 0) {
+                      showToast({ type: 'error', title: 'Missing recipient', message: 'Please enter at least one valid TO email.' });
+                      return;
+                    }
+                    if (sendEmailState.po.supplier_email_status === 'sent') {
+                      const ok = await showConfirm({
+                        title: 'Resend Purchase Order Email?',
+                        message: `PO ${sendEmailState.po.po_number} was already emailed. Send again?`,
+                        variant: 'warning',
+                      });
+                      if (!ok) return;
+                    }
+                    setSendEmailState((prev) => (prev ? { ...prev, sending: true } : null));
+                    try {
+                      const ccList = normalizeUniqueEmails(sendEmailState.cc.split(/[,;]/));
+                      const bccList = normalizeUniqueEmails(sendEmailState.bcc.split(/[,;]/));
+                      const htmlBody = `<div style="font-family:Arial,sans-serif;white-space:pre-line;">${sendEmailState.body.replace(/</g, '&lt;')}</div>`;
+                      const { data: fnData, error: fnErr } = await supabase.functions.invoke('send-bulk-email', {
+                        body: {
+                          requiredSenderEmail: 'kunal@avira.co.id',
+                          module: 'purchases',
+                          mode: 'generic',
+                          toEmails: toList,
+                          cc: ccList,
+                          bcc: bccList,
+                          subject: sendEmailState.subject,
+                          body: htmlBody,
+                          isHtml: true,
+                          workflowType: 'po_supplier_email',
+                          attachments: [
+                            {
+                              filename: `PO-${sendEmailState.po.po_number}.pdf`,
+                              mimeType: 'application/pdf',
+                              data: sendEmailState.pdfBase64,
+                            },
+                          ],
+                        },
+                      });
+                      if (fnErr || !fnData?.success) {
+                        throw new Error(fnData?.error || fnErr?.message || 'Failed to send PO email');
+                      }
+                      const nowIso = new Date().toISOString();
+                      await supabase
+                        .from('purchase_orders')
+                        .update({
+                          supplier_email_status: 'sent',
+                          supplier_email_sent_at: nowIso,
+                          supplier_email_sent_by: user?.id || null,
+                          supplier_email_to: toList,
+                          supplier_email_message_id: fnData.messageId || null,
+                          supplier_email_thread_id: fnData.threadId || null,
+                        })
+                        .eq('id', sendEmailState.po.id);
+                      showToast({ type: 'success', title: 'PO Email Sent', message: `Sent PO-${sendEmailState.po.po_number}.pdf from kunal@avira.co.id.` });
+                      setSendEmailState(null);
+                      void fetchPurchaseOrders();
+                    } catch (err: any) {
+                      showToast({ type: 'error', title: 'Send Failed', message: err?.message || 'Failed to send PO email' });
+                      setSendEmailState((prev) => (prev ? { ...prev, sending: false } : null));
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {sendEmailState.sending ? 'Sending...' : 'Send Email'}
+                </button>
+              </div>
+            </div>
+          </Modal>
         )}
         {exchangeRatePromptElement}
       </div>

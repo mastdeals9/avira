@@ -1,4 +1,5 @@
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useState } from 'react';
+import { Mail } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { loadPdfCaptureLibs } from '../utils/lazyPdf';
 import { type CompanySnapshot } from '../types/company';
@@ -58,10 +59,12 @@ interface PurchaseOrderViewProps {
   items: POItem[];
   onClose: () => void;
   companyProfile?: CompanySnapshot | null;
+  onSendEmail?: (pdfBase64: string) => void;
 }
 
-export function PurchaseOrderView({ purchaseOrder: po, items, onClose, companyProfile }: PurchaseOrderViewProps) {
+export function PurchaseOrderView({ purchaseOrder: po, items, onClose, companyProfile, onSendEmail }: PurchaseOrderViewProps) {
   const printRef = useRef<HTMLDivElement>(null);
+  const [generatingEmailPdf, setGeneratingEmailPdf] = useState(false);
   const { ready: logoReady } = useResolvedCompanyLogo(companyProfile?.company_logo_url);
   const { t, language } = useLanguage();
 
@@ -205,50 +208,73 @@ export function PurchaseOrderView({ purchaseOrder: po, items, onClose, companyPr
 
   };
 
-  const handleDownloadPDF = async () => {
-    if (!printRef.current) return;
+  const buildPoPdf = async () => {
+    if (!printRef.current) return null;
     await waitForImages(printRef.current);
-    try {
-      const { jsPDF, html2canvas } = await loadPdfCaptureLibs();
-      const canvas = await html2canvas(printRef.current, {
-        scale: 2,
-        useCORS: true,
-        allowTaint: true,
-        logging: false,
-        backgroundColor: '#ffffff',
-      });
+    const { jsPDF, html2canvas } = await loadPdfCaptureLibs();
+    const canvas = await html2canvas(printRef.current, {
+      scale: 2,
+      useCORS: true,
+      allowTaint: true,
+      logging: false,
+      backgroundColor: '#ffffff',
+    });
 
-      const imgData = canvas.toDataURL('image/jpeg', 0.85);
-      const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4', compress: true });
+    const imgData = canvas.toDataURL('image/jpeg', 0.85);
+    const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4', compress: true });
 
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = pdf.internal.pageSize.getHeight();
-      const imgWidth = canvas.width;
-      const imgHeight = canvas.height;
-      const ratio = pdfWidth / imgWidth;
-      const scaledHeight = imgHeight * ratio;
+    const pdfWidth = pdf.internal.pageSize.getWidth();
+    const pdfHeight = pdf.internal.pageSize.getHeight();
+    const imgWidth = canvas.width;
+    const imgHeight = canvas.height;
+    const ratio = pdfWidth / imgWidth;
+    const scaledHeight = imgHeight * ratio;
 
-      if (scaledHeight > pdfHeight) {
-        let position = 0;
-        let remainingHeight = scaledHeight;
+    if (scaledHeight > pdfHeight) {
+      let position = 0;
+      let remainingHeight = scaledHeight;
 
-        while (remainingHeight > 0) {
-          pdf.addImage(imgData, 'JPEG', 0, position, pdfWidth, scaledHeight);
-          remainingHeight -= pdfHeight;
-          position -= pdfHeight;
+      while (remainingHeight > 0) {
+        pdf.addImage(imgData, 'JPEG', 0, position, pdfWidth, scaledHeight);
+        remainingHeight -= pdfHeight;
+        position -= pdfHeight;
 
-          if (remainingHeight > 0) {
-            pdf.addPage();
-          }
+        if (remainingHeight > 0) {
+          pdf.addPage();
         }
-      } else {
-        pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, scaledHeight);
       }
+    } else {
+      pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, scaledHeight);
+    }
 
+    return pdf;
+  };
+
+  const handleDownloadPDF = async () => {
+    try {
+      const pdf = await buildPoPdf();
+      if (!pdf) return;
       pdf.save(`PO-${po.po_number}.pdf`);
     } catch (error) {
       console.error('Error generating PDF:', error);
       alert('Failed to generate PDF. Please try again.');
+    }
+  };
+
+  const handleSendEmailClick = async () => {
+    if (!onSendEmail) return;
+    setGeneratingEmailPdf(true);
+    try {
+      const pdf = await buildPoPdf();
+      if (!pdf) return;
+      const dataUri = pdf.output('datauristring');
+      const base64 = dataUri.split(',')[1] || '';
+      onSendEmail(base64);
+    } catch (error) {
+      console.error('Error generating PO PDF for email:', error);
+      alert('Failed to generate PO PDF for email.');
+    } finally {
+      setGeneratingEmailPdf(false);
     }
   };
 
@@ -262,6 +288,20 @@ export function PurchaseOrderView({ purchaseOrder: po, items, onClose, companyPr
         onPrint={handlePrint}
         onDownloadPDF={handleDownloadPDF}
         onClose={onClose}
+        extraActions={
+          onSendEmail ? (
+            <button
+              type="button"
+              onClick={handleSendEmailClick}
+              disabled={!logoReady || generatingEmailPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-md disabled:opacity-50"
+              title="Send Purchase Order PDF to supplier via Kunal's Gmail"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              {generatingEmailPdf ? 'Preparing PDF…' : 'Send Email'}
+            </button>
+          ) : undefined
+        }
         disabled={!logoReady}
         disabledTitle="Loading company logo…"
         printLabel="Print"
