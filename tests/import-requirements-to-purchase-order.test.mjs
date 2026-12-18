@@ -8,8 +8,10 @@ import {
   calculateKunalMarginPrice,
   computeKunalPoPricingBreakdown,
   computePoLineRequirementSplit,
+  decodeAndValidatePdfBase64,
   estimateBase64FileSize,
   formatFileSize,
+  formatPoPdfFilename,
   formatPoStatusLabel,
   isKunalEmail,
   resolvePoSupplierEmailRoute,
@@ -120,6 +122,14 @@ test('3. Purchase Order email routing (independent of India/China), draft HTML, 
 
   assert.equal(estimateBase64FileSize('SGVsbG8='), 5);
   assert.equal(formatFileSize(1536), '1.5 KB');
+  assert.equal(formatPoPdfFilename('PO-2612-0005'), 'PO-2612-0005.pdf');
+  assert.equal(formatPoPdfFilename('2612-0005'), 'PO-2612-0005.pdf');
+
+  const validPdf = decodeAndValidatePdfBase64(Buffer.from('%PDF-1.4\ntest').toString('base64'));
+  assert.equal(validPdf.valid, true);
+  assert.ok(validPdf.sizeBytes > 5);
+  assert.equal(decodeAndValidatePdfBase64(Buffer.from('NOTPDF').toString('base64')).valid, false);
+  assert.equal(decodeAndValidatePdfBase64('').valid, false);
 
   assert.equal(formatPoStatusLabel('draft', 'not_sent'), 'Draft');
   assert.equal(formatPoStatusLabel('draft', 'sent'), 'Sent');
@@ -129,12 +139,27 @@ test('3. Purchase Order email routing (independent of India/China), draft HTML, 
   // Supplier-facing PDF must NEVER contain internal CRM source price or 4% margin
   const poViewSrc = read('src/components/PurchaseOrderView.tsx');
   assert.doesNotMatch(poViewSrc, /source_price|calculated_price|Internal Margin|Original Source Price/);
+  assert.match(poViewSrc, /formatPoPdfFilename/);
 
-  // Send Email in Gmail composer uses kunal@avira.co.id, embedded PDF preview, and never auto-approves PO
+  // CRM email formatting for PO includes #073763 table, Warm regards, and buildCompanySignature
+  const emailFmtSrc = read('src/utils/emailFormatting.ts');
+  assert.match(emailFmtSrc, /export function buildPurchaseOrderEmailHtml/);
+  assert.match(emailFmtSrc, /buildCompanySignature/);
+  assert.match(emailFmtSrc, /We are pleased to place our purchase order/);
+
+  // Send Email in Gmail composer uses kunal@avira.co.id, CRM deduplication, PDF preview/open/download, and never offered_make
   const composerSrc = read('src/components/purchases/PurchaseOrderGmailComposer.tsx');
   assert.match(composerSrc, /const SENDER_EMAIL = 'kunal@avira\.co\.id'/);
   assert.match(composerSrc, /requiredSenderEmail:\s*SENDER_EMAIL/);
-  assert.match(composerSrc, /<iframe/);
+  assert.match(composerSrc, /senderEmail:\s*SENDER_EMAIL/);
+  assert.match(composerSrc, /replyTo:\s*SENDER_EMAIL/);
+  assert.match(composerSrc, /deduplicateRecipientsAcrossLists/);
+  assert.match(composerSrc, /loadSenderDisplayNames/);
+  assert.match(composerSrc, /buildPurchaseOrderEmailHtml/);
+  assert.match(composerSrc, /<object/);
+  assert.match(composerSrc, /Open PDF in New Tab/);
+  assert.match(composerSrc, /Download PDF/);
+  assert.doesNotMatch(composerSrc, /\.ilike\(['"]offered_make['"]/);
   assert.doesNotMatch(composerSrc, /source_price|India Margin|Original CRM source price/);
   assert.match(composerSrc, /supplier_email_status:\s*'sent'/);
 });

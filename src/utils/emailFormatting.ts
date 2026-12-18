@@ -941,3 +941,97 @@ export function buildConsolidatedReminderEmail(
   return html;
 }
 
+export interface PurchaseOrderEmailItemRow {
+  productName: string;
+  makeName?: string | null;
+  specification?: string | null;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  lineTotal: number;
+  expectedDeliveryDate?: string | null;
+}
+
+/**
+ * Builds the supplier-facing Purchase Order HTML email using the exact CRM
+ * Arial/Helvetica typography, #073763 table styling, and `buildCompanySignature`.
+ * Never includes internal CRM source pricing or FX calculations.
+ */
+export function buildPurchaseOrderEmailHtml(params: {
+  poNumber: string;
+  supplierName?: string | null;
+  contactPerson?: string | null;
+  currency: string;
+  expectedDeliveryDate?: string | null;
+  items: PurchaseOrderEmailItemRow[];
+  company?: CompanySnapshot | null;
+  senderName?: string;
+}): string {
+  const headerStyle =
+    'padding:10px 12px;border:1px solid #b7c9df;background:#073763;color:#ffffff;text-align:left;font-weight:700;font-size:13px;';
+  const cellBase =
+    'padding:9px 12px;border:1px solid #d1d5db;color:#1f2937;font-size:13px;vertical-align:top;';
+
+  const curr = (params.currency || 'USD').trim().toUpperCase() || 'USD';
+  const formatAmount = (val: number) =>
+    `${curr} ${Number(val || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+
+  const formatDelivery = (raw?: string | null) => {
+    const val = (raw || '').trim();
+    if (!val) return '-';
+    const d = new Date(val);
+    if (Number.isNaN(d.getTime())) return val;
+    return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  };
+
+  const rowsHtml = params.items
+    .map((item, idx) => {
+      const background = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+      const delivery = formatDelivery(item.expectedDeliveryDate || params.expectedDeliveryDate);
+      return `<tr style="background:${background};">
+        <td style="${cellBase}font-weight:600;">${escapeHtml(item.productName || '-')}</td>
+        <td style="${cellBase}">${escapeHtml(item.makeName?.trim() || '-')}</td>
+        <td style="${cellBase}">${escapeHtml(item.specification?.trim() || '-')}</td>
+        <td style="${cellBase}text-align:right;white-space:nowrap;">${escapeHtml(Number(item.quantity || 0).toLocaleString())}</td>
+        <td style="${cellBase}white-space:nowrap;">${escapeHtml(item.unit || '-')}</td>
+        <td style="${cellBase}text-align:right;white-space:nowrap;">${escapeHtml(formatAmount(item.unitPrice))}</td>
+        <td style="${cellBase}text-align:right;font-weight:600;white-space:nowrap;">${escapeHtml(formatAmount(item.lineTotal))}</td>
+        <td style="${cellBase}white-space:nowrap;">${escapeHtml(delivery)}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const table = `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;width:100%;max-width:980px;font-family:Arial,Helvetica,sans-serif;font-size:13px;mso-table-lspace:0pt;mso-table-rspace:0pt;margin:12px 0 16px 0;">
+    <thead><tr>
+      <th style="${headerStyle}">Product</th>
+      <th style="${headerStyle}">Make / Manufacturer</th>
+      <th style="${headerStyle}">Specification</th>
+      <th style="${headerStyle};text-align:right;">Quantity</th>
+      <th style="${headerStyle}">Unit</th>
+      <th style="${headerStyle};text-align:right;">Unit Price</th>
+      <th style="${headerStyle};text-align:right;">Line Total</th>
+      <th style="${headerStyle}">Expected Delivery</th>
+    </tr></thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>`;
+
+  const contact = (params.contactPerson || '').trim();
+  const greeting = contact ? `Dear ${escapeHtml(contact)} / Team,` : 'Dear Team,';
+  const supplierLabel = (params.supplierName || '').trim();
+  const intro = supplierLabel
+    ? `We are pleased to place our purchase order with <strong>${escapeHtml(supplierLabel)}</strong> for the material(s) listed below.`
+    : 'We are pleased to place our purchase order for the material(s) listed below.';
+
+  const signature = buildCompanySignature(params.senderName || 'Kunal Lunkad', params.company);
+
+  return `<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937;font-size:14px;line-height:1.5;">
+    <p style="margin:0 0 12px 0;">${greeting}</p>
+    <p style="margin:0 0 12px 0;">${intro}</p>
+    <p style="margin:0 0 12px 0;">Please find the attached Purchase Order for your reference.</p>
+    ${table}
+    <p style="margin:0 0 12px 0;">Kindly confirm acceptance of the order and advise the expected dispatch date and estimated delivery timeline so that we can plan our procurement and inventory accordingly.</p>
+    <p style="margin:0 0 12px 0;">Please let us know if you require any clarification.</p>
+    ${signature}
+  </div>`;
+}
+

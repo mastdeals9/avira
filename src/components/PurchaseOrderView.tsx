@@ -9,6 +9,7 @@ import { SnapshotMissingError } from './SnapshotMissingError';
 import { DocumentHeader } from './DocumentHeader';
 import { DocumentPrintStyles } from './DocumentPrintStyles';
 import { ResponsiveDocumentPreview } from './ui/ResponsiveDocumentPreview';
+import { formatPoPdfFilename } from '../utils/importRequirementPo';
 interface POItem {
   id?: string;
   product_id: string;
@@ -254,7 +255,7 @@ export function PurchaseOrderView({ purchaseOrder: po, items, onClose, companyPr
     try {
       const pdf = await buildPoPdf();
       if (!pdf) return;
-      pdf.save(`PO-${po.po_number}.pdf`);
+      pdf.save(formatPoPdfFilename(po.po_number));
     } catch (error) {
       console.error('Error generating PDF:', error);
       alert('Failed to generate PDF. Please try again.');

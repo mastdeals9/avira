@@ -294,6 +294,41 @@ export function buildSupplierPoEmailDraft(params: {
   return { subject, body, htmlBody };
 }
 
+export function formatPoPdfFilename(poNumber: string): string {
+  const trimmed = (poNumber || '').trim();
+  if (!trimmed) return 'PO.pdf';
+  return trimmed.toUpperCase().startsWith('PO-') ? `${trimmed}.pdf` : `PO-${trimmed}.pdf`;
+}
+
+export function decodeAndValidatePdfBase64(base64: string): {
+  valid: boolean;
+  bytes: Uint8Array | null;
+  sizeBytes: number;
+  error?: string;
+} {
+  const clean = (base64 || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+  if (!clean) {
+    return { valid: false, bytes: null, sizeBytes: 0, error: 'Generated PDF payload is empty.' };
+  }
+  try {
+    const binary = atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    if (bytes.length < 5) {
+      return { valid: false, bytes: null, sizeBytes: bytes.length, error: 'Generated PDF is truncated.' };
+    }
+    const header = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
+    if (header !== '%PDF-') {
+      return { valid: false, bytes: null, sizeBytes: bytes.length, error: 'Invalid PDF signature (missing %PDF- header).' };
+    }
+    return { valid: true, bytes, sizeBytes: bytes.length };
+  } catch {
+    return { valid: false, bytes: null, sizeBytes: 0, error: 'Failed to decode PDF base64 data.' };
+  }
+}
+
 export function estimateBase64FileSize(base64: string): number {
   const clean = (base64 || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
   if (!clean) return 0;
