@@ -158,12 +158,12 @@ export function PurchaseOrderGmailComposer({
 
     void supabase
       .from('gmail_connections')
-      .select('email, is_connected')
-      .ilike('email', SENDER_EMAIL)
+      .select('email_address, is_connected')
+      .ilike('email_address', SENDER_EMAIL)
       .maybeSingle()
-      .then(({ data }) => {
+      .then(({ data, error }) => {
         if (!active) return;
-        setGmailStatus(data?.is_connected ? 'connected' : 'disconnected');
+        setGmailStatus(!error && data?.is_connected ? 'connected' : 'disconnected');
       }, () => {
         if (active) setGmailStatus('disconnected');
       });
