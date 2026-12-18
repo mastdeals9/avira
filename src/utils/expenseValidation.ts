@@ -236,3 +236,34 @@ export function isPphPeriodFiled(
   return period?.filing_status === 'filed' || period?.filing_status === 'amended';
 }
 
+export interface ResolveExpenseSupplierIdInput {
+  isUtilityCategory: boolean;
+  hideSupplierField: boolean;
+  isPibExpense: boolean;
+  showPayeeField: boolean;
+  isIndividualProvider: boolean;
+  utilitySupplierId?: string | null;
+  formSupplierId?: string | null;
+}
+
+/**
+ * Single source of truth for resolving `finance_expenses.supplier_id`
+ * for both pre-save mandatory tax linkage validation and the persisted save payload.
+ */
+export function resolveExpenseSupplierId(
+  input: ResolveExpenseSupplierIdInput
+): string | null {
+  if (input.isUtilityCategory) {
+    return input.utilitySupplierId || input.formSupplierId || null;
+  }
+  if (
+    input.hideSupplierField ||
+    input.isPibExpense ||
+    input.showPayeeField ||
+    input.isIndividualProvider
+  ) {
+    return null;
+  }
+  return input.formSupplierId || null;
+}
+

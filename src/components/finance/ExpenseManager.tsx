@@ -49,6 +49,7 @@ import {
   validateExpenseMandatoryTaxLinkage,
   evaluateBrokerItemsOnlyEdit,
   isPphPeriodFiled,
+  resolveExpenseSupplierId,
 } from '../../utils/expenseValidation';
 import {
   approveFinanceExpense,
@@ -1314,8 +1315,21 @@ export function ExpenseManager({
       const s = staffRoster.find((x) => x.full_name === name);
       if (s) setSelectedStaffId(s.id);
     } else if (rules.utility === 'show' && !selectedUtilityId) {
-      const u = utilityRoster.find((x) => x.provider_name === name);
-      if (u) setSelectedUtilityId(u.id);
+      const u =
+        utilityRoster.find(
+          (x) =>
+            x.provider_name === name &&
+            (!editingExpense.supplier_id || x.supplier_id === editingExpense.supplier_id)
+        ) || utilityRoster.find((x) => x.provider_name === name);
+      if (u) {
+        setSelectedUtilityId(u.id);
+        if (u.supplier_id && !editingExpense.supplier_id) {
+          setFormData((prev) => ({
+            ...prev,
+            supplier_id: prev.supplier_id || u.supplier_id || '',
+          }));
+        }
+      }
     }
     // Intentional deps: react to roster arrival, not to editingExpense identity churn.
   }, [staffRoster, utilityRoster, editingExpense]);
@@ -2206,13 +2220,17 @@ export function ExpenseManager({
       // Any expense containing PPN or PPh > 0 must have a valid Supplier/Payee selected.
       // If recorded as paid, valid payment details are mandatory.
       const isPibExpense = formData.expense_category === 'pib_import';
-      const resolvedSupplierId =
-        preRules.supplier === 'hide' ||
-        isPibExpense ||
-        preRules.payee === 'show' ||
-        (preRules.providerTypeToggle && providerType === 'individual')
-          ? null
-          : formData.supplier_id || null;
+      const preSelectedUtilityRecord =
+        preRules.utility === 'show' ? utilityRoster.find((u) => u.id === selectedUtilityId) : null;
+      const resolvedSupplierId = resolveExpenseSupplierId({
+        isUtilityCategory: preRules.utility === 'show',
+        hideSupplierField: preRules.supplier === 'hide',
+        isPibExpense,
+        showPayeeField: preRules.payee === 'show',
+        isIndividualProvider: preRules.providerTypeToggle && providerType === 'individual',
+        utilitySupplierId: preSelectedUtilityRecord?.supplier_id || null,
+        formSupplierId: formData.supplier_id || null,
+      });
       const resolvedPayeeId =
         preRules.payee === 'show' || (preRules.providerTypeToggle && providerType === 'individual')
           ? formData.payee_id || null
@@ -2516,15 +2534,15 @@ export function ExpenseManager({
         // Main invoice supplier. NEVER derived from broker_items[i].supplier_id
         // — broker line suppliers are used ONLY for tax invoice / PPN register.
         // PIB import obligations are statutory (Kas Negara) and strictly use supplier_id = null.
-        supplier_id:
-          rules.utility === 'show'
-            ? selectedUtilityRecord?.supplier_id || formData.supplier_id || null
-            : rules.supplier === 'hide' ||
-                isPib ||
-                rules.payee === 'show' ||
-                (rules.providerTypeToggle && providerType === 'individual')
-              ? null
-              : formData.supplier_id || null,
+        supplier_id: resolveExpenseSupplierId({
+          isUtilityCategory: rules.utility === 'show',
+          hideSupplierField: rules.supplier === 'hide',
+          isPibExpense: isPib,
+          showPayeeField: rules.payee === 'show',
+          isIndividualProvider: rules.providerTypeToggle && providerType === 'individual',
+          utilitySupplierId: selectedUtilityRecord?.supplier_id || null,
+          formSupplierId: formData.supplier_id || null,
+        }),
         // Staff FK (salary / overtime / welfare / advance) — the description
         // prefix stays for ledger traceability, but the FK is authoritative.
         staff_id: rules.staff === 'show' ? selectedStaffId || null : null,
@@ -3255,8 +3273,21 @@ export function ExpenseManager({
         const s = staffRoster.find((x) => x.full_name === name.trim());
         if (s) loadedStaffId = s.id;
       } else if (rules.utility === 'show') {
-        const u = utilityRoster.find((x) => x.provider_name === name.trim());
-        if (u) loadedUtilityId = u.id;
+        const u =
+          utilityRoster.find(
+            (x) =>
+              x.provider_name === name.trim() &&
+              (!expense.supplier_id || x.supplier_id === expense.supplier_id)
+          ) || utilityRoster.find((x) => x.provider_name === name.trim());
+        if (u) {
+          loadedUtilityId = u.id;
+          if (u.supplier_id && !expense.supplier_id) {
+            setFormData((prev) => ({
+              ...prev,
+              supplier_id: prev.supplier_id || u.supplier_id || '',
+            }));
+          }
+        }
       }
     }
     // staff_id FK (Phase 2) is authoritative over the description-prefix match
@@ -6054,32 +6085,47 @@ export function ExpenseManager({
                           placeholder="Search staff..."
                         />
                       ) : rules.utility === 'show' ? (
-                        <SearchableSelect
-                          value={selectedUtilityId}
-                          onChange={(val) => {
-                            setSelectedUtilityId(val);
-                            const util = utilityRoster.find((u) => u.id === val);
-                            const mappedCategory = util
-                              ? resolveUtilityExpenseCategory(util.utility_type)
-                              : null;
-                            setFieldErrors((prev) => ({ ...prev, party: '' }));
-                            if (util?.supplier_id) {
-                              handleSupplierSelect(util.supplier_id, {
-                                preserveUtilityCategory: true,
-                                utilityCategory: mappedCategory,
-                              });
-                            } else {
-                              setFormData((prev) => ({
-                                ...prev,
-                                supplier_id: '',
-                                ...(mappedCategory ? { expense_category: mappedCategory } : {}),
-                              }));
-                              setSelectedSupplier(null);
-                            }
-                          }}
-                          options={utilityOptions}
-                          placeholder="Search utility..."
-                        />
+                        <>
+                          <SearchableSelect
+                            value={selectedUtilityId}
+                            onChange={(val) => {
+                              setSelectedUtilityId(val);
+                              const util = utilityRoster.find((u) => u.id === val);
+                              const mappedCategory = util
+                                ? resolveUtilityExpenseCategory(util.utility_type)
+                                : null;
+                              setFieldErrors((prev) => ({ ...prev, party: '' }));
+                              if (util?.supplier_id) {
+                                handleSupplierSelect(util.supplier_id, {
+                                  preserveUtilityCategory: true,
+                                  utilityCategory: mappedCategory,
+                                });
+                              } else {
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  supplier_id: '',
+                                  ...(mappedCategory ? { expense_category: mappedCategory } : {}),
+                                }));
+                                setSelectedSupplier(null);
+                              }
+                            }}
+                            options={utilityOptions}
+                            placeholder="Search utility..."
+                          />
+                          {selectedUtilityId &&
+                            !utilityRoster.find((u) => u.id === selectedUtilityId)?.supplier_id && (
+                              <div className="mt-1">
+                                <SearchableSelect
+                                  value={formData.supplier_id}
+                                  onChange={(val) =>
+                                    handleSupplierSelect(val, { preserveUtilityCategory: true })
+                                  }
+                                  options={supplierOptions}
+                                  placeholder="Optional: link supplier manually..."
+                                />
+                              </div>
+                            )}
+                        </>
                       ) : rules.payee === 'show' ||
                         (rules.providerTypeToggle && providerType === 'individual') ? (
                         <SearchableSelect
