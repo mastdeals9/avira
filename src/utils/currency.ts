@@ -157,16 +157,18 @@ export const parseIndonesianNumber = (value: string | number | null | undefined)
     cleaned = cleaned.replace(/,/g, '');
   } else if (dotCount === 1 && commaCount === 0) {
     const parts = cleaned.split('.');
-    // If decimal part is exactly 3 digits and preceded by 1-3 digits, treat as thousands separator (e.g. 20.000)
-    // Note: if user types "15019.50" or "0.85" or "15.5", it stays as decimal
-    if (parts[1].length === 3 && parts[0].length >= 1 && parts[0].length <= 3) {
+    const intDigits = parts[0].replace(/^-/, '');
+    // If decimal part is exactly 3 digits and preceded by 1-3 non-zero digits, treat as thousands separator (e.g. 20.000)
+    // Leading zero (e.g. "0.025") is always a decimal, never a thousands separator.
+    if (parts[1].length === 3 && intDigits.length >= 1 && intDigits.length <= 3 && intDigits !== '0') {
       cleaned = cleaned.replace(/\./g, '');
     }
   } else if (commaCount === 1 && dotCount === 0) {
     const parts = cleaned.split(',');
-    // If preceded by 1-3 digits and exactly 3 digits after, treat as thousands (e.g. 187,500)
-    // Otherwise it's an Indonesian decimal (e.g. 15019,50 or 0,85 or 15,5)
-    if (parts[1].length === 3 && parts[0].length >= 1 && parts[0].length <= 3) {
+    const intDigits = parts[0].replace(/^-/, '');
+    // If preceded by 1-3 non-zero digits and exactly 3 digits after, treat as thousands (e.g. 187,500)
+    // Otherwise it's an Indonesian decimal (e.g. 15019,50 or 0,025 or 15,5)
+    if (parts[1].length === 3 && intDigits.length >= 1 && intDigits.length <= 3 && intDigits !== '0') {
       cleaned = cleaned.replace(/,/g, '');
     } else {
       cleaned = cleaned.replace(/,/g, '.');

@@ -9,6 +9,8 @@ export interface VoucherBankLinkIndicatorProps {
   bankAccountId?: string | null;
   onOpenBankReconciliation?: (bankAccountId?: string, statementLineId?: string) => void;
   onDirectLink?: () => void;
+  directLinkLabel?: string;
+  onUnlink?: (bankLineId: string) => void;
   className?: string;
 }
 
@@ -18,6 +20,8 @@ export function VoucherBankLinkIndicator({
   bankAccountId,
   onOpenBankReconciliation,
   onDirectLink,
+  directLinkLabel = 'Link to Bank Deposit',
+  onUnlink,
   className = '',
 }: VoucherBankLinkIndicatorProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -229,7 +233,7 @@ export function VoucherBankLinkIndicator({
           )}
 
           {/* Direct Linking Popup or Action button to Bank Reconciliation */}
-          {onDirectLink && status !== 'linked' ? (
+          {onDirectLink && status !== 'linked' && (
             <div className="pt-1.5 border-t border-gray-100">
               <button
                 type="button"
@@ -240,10 +244,41 @@ export function VoucherBankLinkIndicator({
                 className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded shadow-xs transition-colors"
               >
                 <Link2 className="w-3.5 h-3.5" />
-                <span>Link to Bank Deposit</span>
+                <span>{directLinkLabel}</span>
               </button>
             </div>
-          ) : onOpenBankReconciliation ? (
+          )}
+          {onUnlink && (primaryLine?.id || primaryAllocation?.bank_statement_line_id) && (
+            <div className="pt-1.5 border-t border-gray-100 flex items-center gap-1.5">
+              {onDirectLink && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOpen(false);
+                    onDirectLink();
+                  }}
+                  className="flex-1 flex items-center justify-center gap-1 py-1 px-2 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded border border-blue-200 transition-colors"
+                >
+                  <Link2 className="w-3 h-3" />
+                  <span>Change</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const targetLineId = primaryLine?.id || primaryAllocation?.bank_statement_line_id || '';
+                  if (!targetLineId) return;
+                  setIsOpen(false);
+                  onUnlink(targetLineId);
+                }}
+                className="flex-1 flex items-center justify-center gap-1 py-1 px-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded border border-red-200 transition-colors"
+              >
+                <Unlink className="w-3 h-3" />
+                <span>Unlink</span>
+              </button>
+            </div>
+          )}
+          {onOpenBankReconciliation && (status === 'linked' || !onDirectLink) && (
             <div className="pt-1.5 border-t border-gray-100">
               <button
                 type="button"
@@ -256,7 +291,7 @@ export function VoucherBankLinkIndicator({
                 <ExternalLink className="w-3 h-3" />
               </button>
             </div>
-          ) : null}
+          )}
         </div>
       )}
     </div>

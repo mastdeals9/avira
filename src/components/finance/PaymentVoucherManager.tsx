@@ -12,13 +12,14 @@ import { FinanceModal } from './FinanceModal';
 import { F_BTN_PRIMARY, F_BTN_SECONDARY } from './FinanceForm';
 import { supabaseErrorMessage } from '../../utils/supabaseError';
 import { formatCurrency } from '../../utils/currency';
-import { linkBankStatementLine, savePaymentVoucher, applySettlementAdjustment, getPartyBalanceSummary, type PartyType, type PartyBalanceSummary } from '../../services/financeCommands';
+import { linkBankStatementLine, unlinkBankStatementLine, savePaymentVoucher, applySettlementAdjustment, getPartyBalanceSummary, type PartyType, type PartyBalanceSummary } from '../../services/financeCommands';
 import { BankTransactionLinkField } from './BankTransactionLinkField';
 import { FinanceActionButton, FinanceBadge } from './FinanceUI';
 import {
   type BankTransactionLine,
   FINANCE_RECONCILIATION_REFRESH_EVENT,
   linkBankTransaction,
+  loadUnmatchedDebitBankTransactions,
   notifyFinanceReconciliationRefresh,
   unlinkBankTransaction,
 } from './bankTransactionLinking';
@@ -40,6 +41,13 @@ import {
   isSettledSalaryAdvance,
   getSettledSalaryAdvanceSummary,
 } from '../../utils/paymentVoucherPartyResolver';
+import {
+  computeInvoiceAvailableBalance,
+  computeInvoiceFinalBalance,
+  decodePendingAllocAdjustments,
+  encodePendingAllocAdjustments,
+  roundAmount,
+} from '../../utils/paymentVoucherAllocations';
 
 interface Supplier {
   id: string;
@@ -313,6 +321,12 @@ export function PaymentVoucherManager({
     });
   };
   const [allocations, setAllocations] = useState<InvoiceAllocationItem[]>([]);
+  const [initialPersistedAllocations, setInitialPersistedAllocations] = useState<Record<string, { amount: number; adjustment: number }>>({});
+  const [directBankLinkVoucher, setDirectBankLinkVoucher] = useState<PaymentVoucher | null>(null);
+  const [directBankLines, setDirectBankLines] = useState<BankTransactionLine[]>([]);
+  const [directBankLinesLoading, setDirectBankLinesLoading] = useState(false);
+  const [selectedDirectBankLineId, setSelectedDirectBankLineId] = useState('');
+  const [directLinkingLoading, setDirectLinkingLoading] = useState(false);
   const [roundingTolerance, setRoundingTolerance] = useState<number>(100);
   const [expenseBillAllocations, setExpenseBillAllocations] = useState<{ expenseId: string; amount: number }[]>([]);
   const [outstandingExpenseBills, setOutstandingExpenseBills] = useState<OutstandingExpenseBillForPV[]>([]);
@@ -486,6 +500,7 @@ export function PaymentVoucherManager({
     setBankReconExpectedAmount(prefillFromBankReconciliation.amount);
     setBankReconBankAccountId(prefillFromBankReconciliation.bankAccountId);
     setAllocations([]);
+    setInitialPersistedAllocations({});
     setExpenseBillAllocations([]);
 
     const pType: PartyType = prefillFromBankReconciliation.partyType || 'supplier';
@@ -532,6 +547,7 @@ export function PaymentVoucherManager({
       // Staff payee: no purchase invoices, only the staff member's outstanding bills
       setPendingInvoices([]);
       setAllocations([]);
+    setInitialPersistedAllocations({});
       if (formData.staff_id) {
         loadOutstandingExpenseBillsForPayee(null, formData.staff_id);
       } else {
@@ -551,6 +567,7 @@ export function PaymentVoucherManager({
     } else {
       setPendingInvoices([]);
       setAllocations([]);
+    setInitialPersistedAllocations({});
     }
   }, [formData.supplier_id, formData.staff_id, formData.payee_type, editingVoucher]);
 
@@ -895,6 +912,7 @@ export function PaymentVoucherManager({
     setPartyBalanceSummary(null);
     setPendingInvoices([]);
     setAllocations([]);
+    setInitialPersistedAllocations({});
     setExpenseBillAllocations([]);
     setOutstandingExpenseBills([]);
   };
@@ -940,6 +958,7 @@ export function PaymentVoucherManager({
     } else {
       setPendingInvoices([]);
       setAllocations([]);
+    setInitialPersistedAllocations({});
       setExpenseBillAllocations([]);
       setOutstandingExpenseBills([]);
     }
@@ -1017,6 +1036,7 @@ export function PaymentVoucherManager({
       setAllocations([{ invoiceId: preSelectId, amount: preSelectAmount, currency: preSelectCurrency || 'IDR' }]);
     } else {
       setAllocations([]);
+    setInitialPersistedAllocations({});
     }
 
     // Also load outstanding expense bills for this supplier
@@ -1058,11 +1078,15 @@ export function PaymentVoucherManager({
   ) => {
     setAllocations(prev => {
       const existing = prev.find(a => a.invoiceId === invoice.id);
-      const safeAmount = Math.max(0, Math.round(amount * 100) / 100);
-      const availableBalance = editingVoucher
-        ? Math.round((invoice.balance_amount + (existing?.amount || 0)) * 100) / 100
-        : invoice.balance_amount;
-      const residual = Math.max(0, Math.round((availableBalance - safeAmount) * 100) / 100);
+      const safeAmount = Math.max(0, roundAmount(amount, 4));
+      const persisted = initialPersistedAllocations[invoice.id];
+      const availableBalance = computeInvoiceAvailableBalance({
+        invoiceBalance: invoice.balance_amount,
+        isEditingPostedVoucher: Boolean(editingVoucher?.is_posted),
+        persistedAllocationAmount: persisted?.amount || 0,
+        persistedAdjustmentAmount: persisted?.adjustment || 0,
+      });
+      const residual = Math.max(0, roundAmount(availableBalance - safeAmount, 4));
 
       let roundOff = existing?.roundOffAmount ?? 0;
       let discount = existing?.discountAmount ?? 0;
@@ -1070,8 +1094,8 @@ export function PaymentVoucherManager({
       let adjReason = existing?.adjustmentReason || '';
 
       if (patch) {
-        if (patch.roundOffAmount !== undefined) roundOff = patch.roundOffAmount;
-        if (patch.discountAmount !== undefined) discount = patch.discountAmount;
+        if (patch.roundOffAmount !== undefined) roundOff = roundAmount(patch.roundOffAmount, 4);
+        if (patch.discountAmount !== undefined) discount = roundAmount(patch.discountAmount, 4);
         if (patch.adjustmentType !== undefined) adjType = patch.adjustmentType;
         if (patch.adjustmentReason !== undefined) adjReason = patch.adjustmentReason;
       } else if (!existing || existing.discountAmount === undefined || existing.discountAmount === 0) {
@@ -1084,7 +1108,7 @@ export function PaymentVoucherManager({
         }
       }
 
-      if (safeAmount <= 0 && roundOff <= 0 && discount <= 0) {
+      if (safeAmount <= 0 && roundOff === 0 && discount <= 0) {
         return prev.filter(a => a.invoiceId !== invoice.id);
       }
 
@@ -1173,6 +1197,7 @@ export function PaymentVoucherManager({
     setPartyType('supplier');
     setPartyBalanceSummary(null);
     setAllocations([]);
+    setInitialPersistedAllocations({});
     setExpenseBillAllocations([]);
     setOutstandingExpenseBills([]);
     setPendingInvoices([]);
@@ -1197,6 +1222,24 @@ export function PaymentVoucherManager({
         p_posted_by: profile.id,
       });
       if (error) throw error;
+      const { adjustments: pendingAdjs } = decodePendingAllocAdjustments(v.adjustment_notes);
+      for (const adj of pendingAdjs) {
+        const totalAdj = roundAmount((adj.roundOffAmount || 0) + (adj.discountAmount || 0), 4);
+        if (totalAdj !== 0) {
+          const adjType = adj.discountAmount > 0 ? (adj.adjustmentType || 'discount') : 'rounding';
+          const reason = adj.discountAmount > 0
+            ? (adj.adjustmentReason?.trim() || 'Commercial discount')
+            : 'invoice_rounding_tolerance';
+          await applySettlementAdjustment({
+            documentType: 'purchase',
+            invoiceId: adj.invoiceId,
+            voucherId: v.id,
+            amount: totalAdj,
+            adjustmentType: adjType,
+            reason,
+          });
+        }
+      }
       emitErpSync('vouchers', 'approved', { entityId: v.id });
       emitErpSync('expenses', 'updated');
       loadVouchers();
@@ -1271,7 +1314,7 @@ export function PaymentVoucherManager({
       settlement_against: (v.settlement_against as any) || (vPartyType === 'supplier' ? 'specific_document' : 'outstanding_balance'),
       settlement_discount: Number(v.settlement_discount || 0),
       adjustment_reason: v.adjustment_reason || 'purchase_discount',
-      adjustment_notes: v.adjustment_notes || '',
+      adjustment_notes: decodePendingAllocAdjustments(v.adjustment_notes).cleanNotes,
       bank_account_id: v.bank_account_id || '',
       reference_number: v.reference_number || '',
       amount: v.amount,
@@ -1323,6 +1366,13 @@ export function PaymentVoucherManager({
       return acc;
     }, {});
 
+    const { adjustments: pendingAdjs } = decodePendingAllocAdjustments(v.adjustment_notes);
+    const pendingAdjMap = pendingAdjs.reduce<Record<string, typeof pendingAdjs[number]>>((acc, adj) => {
+      acc[adj.invoiceId] = adj;
+      return acc;
+    }, {});
+
+    const persistedMap: Record<string, { amount: number; adjustment: number }> = {};
     setAllocations((allocs || []).filter(a => a.purchase_invoice_id).map(a => {
       // Always use invoice currency for allocation amounts.
       // If stored currency doesn't match the invoice currency (e.g. IDR bank debit was
@@ -1336,16 +1386,24 @@ export function PaymentVoucherManager({
         ? Math.min(a.allocated_amount, matchedInv!.total_amount)
         : a.allocated_amount;
       const adj = adjMap[a.purchase_invoice_id];
+      const pendingAdj = pendingAdjMap[a.purchase_invoice_id];
+      const roundOffVal = adj ? (adj.type === 'rounding' ? adj.amount : 0) : (pendingAdj?.roundOffAmount || 0);
+      const discountVal = adj ? (adj.type === 'discount' || adj.type === 'write_off' ? adj.amount : 0) : (pendingAdj?.discountAmount || 0);
+      persistedMap[a.purchase_invoice_id] = {
+        amount: safeAmount,
+        adjustment: adj ? adj.amount : 0,
+      };
       return {
         invoiceId: a.purchase_invoice_id,
         amount: safeAmount,
         currency: invCurrency,
-        roundOffAmount: adj?.type === 'rounding' ? adj.amount : 0,
-        discountAmount: adj?.type === 'discount' || adj?.type === 'write_off' ? adj.amount : 0,
-        adjustmentType: adj?.type || 'rounding',
-        adjustmentReason: adj?.reason || '',
+        roundOffAmount: roundOffVal,
+        discountAmount: discountVal,
+        adjustmentType: adj?.type || pendingAdj?.adjustmentType || 'rounding',
+        adjustmentReason: adj?.reason || pendingAdj?.adjustmentReason || '',
       };
     }));
+    setInitialPersistedAllocations(persistedMap);
     // Expense-bill allocations: restore them and show the payee's bills so
     // they remain editable (previously they were dropped on edit).
     const expenseAllocs = (allocs || []).filter(a => a.finance_expense_id);
@@ -1452,12 +1510,25 @@ export function PaymentVoucherManager({
       return acc;
     }, {});
 
+    const { adjustments: pendingAdjs } = decodePendingAllocAdjustments(v.adjustment_notes);
+    const pendingAdjMap = pendingAdjs.reduce<Record<string, { amount: number; type: string; reason: string }>>((acc, adj) => {
+      const total = roundAmount((adj.roundOffAmount || 0) + (adj.discountAmount || 0), 4);
+      if (total !== 0) {
+        acc[adj.invoiceId] = {
+          amount: total,
+          type: adj.discountAmount > 0 ? (adj.adjustmentType || 'discount') : 'rounding',
+          reason: adj.adjustmentReason || 'invoice_rounding_tolerance',
+        };
+      }
+      return acc;
+    }, {});
+
     setViewAllocations(
       rawAllocs.map((a) => {
         const inv = Array.isArray(a.purchase_invoices) ? a.purchase_invoices[0] : a.purchase_invoices;
         const exp = Array.isArray(a.finance_expenses) ? a.finance_expenses[0] : a.finance_expenses;
         const invId = a.purchase_invoice_id || inv?.id || '';
-        const adj = invId ? adjMap[invId] : undefined;
+        const adj = invId ? (adjMap[invId] || pendingAdjMap[invId]) : undefined;
         return {
           invoice_id: invId || exp?.id || '',
           invoice_number: inv?.invoice_number
@@ -1764,7 +1835,18 @@ export function PaymentVoucherManager({
         settlement_against: formData.settlement_against,
         settlement_discount: Number(formData.settlement_discount || 0),
         adjustment_reason: formData.settlement_discount > 0 ? formData.adjustment_reason : undefined,
-        adjustment_notes: formData.settlement_discount > 0 ? formData.adjustment_notes : undefined,
+        adjustment_notes: encodePendingAllocAdjustments(
+          formData.settlement_discount > 0 ? formData.adjustment_notes : '',
+          editingVoucher?.is_posted
+            ? []
+            : allocations.map((alloc) => ({
+                invoiceId: alloc.invoiceId,
+                roundOffAmount: alloc.roundOffAmount || 0,
+                discountAmount: alloc.discountAmount || 0,
+                adjustmentType: alloc.adjustmentType || 'rounding',
+                adjustmentReason: alloc.adjustmentReason || '',
+              }))
+        ) ?? undefined,
         bank_account_id: formData.payment_method === 'bank_transfer' ? (formData.bank_account_id || null) : null,
         reference_number: formData.reference_number || null,
         amount: formData.amount,
@@ -1803,25 +1885,31 @@ export function PaymentVoucherManager({
           })),
         ]);
 
-      // Persist settlement round-off or commercial discount adjustments
-      for (const alloc of allocations) {
-        const roundOff = alloc.roundOffAmount || 0;
-        const discount = alloc.discountAmount || 0;
-        const totalAdj = Math.round((roundOff + discount) * 100) / 100;
-        if (totalAdj > 0) {
-          const adjType = discount > 0 ? (alloc.adjustmentType || 'discount') : 'rounding';
-          const reason = discount > 0
-            ? (alloc.adjustmentReason?.trim() || 'Commercial discount')
-            : 'invoice_rounding_tolerance';
-          await applySettlementAdjustment({
-            documentType: 'purchase',
-            invoiceId: alloc.invoiceId,
-            voucherId: savedVoucher.id,
-            amount: totalAdj,
-            adjustmentType: adjType,
-            reason,
-          });
+      // Persist settlement round-off or commercial discount adjustments on posted vouchers
+      const applyAllocAdjustmentsForPostedVoucher = async (voucherId: string) => {
+        for (const alloc of allocations) {
+          const roundOff = alloc.roundOffAmount || 0;
+          const discount = alloc.discountAmount || 0;
+          const totalAdj = roundAmount(roundOff + discount, 4);
+          if (totalAdj !== 0) {
+            const adjType = discount > 0 ? (alloc.adjustmentType || 'discount') : 'rounding';
+            const reason = discount > 0
+              ? (alloc.adjustmentReason?.trim() || 'Commercial discount')
+              : 'invoice_rounding_tolerance';
+            await applySettlementAdjustment({
+              documentType: 'purchase',
+              invoiceId: alloc.invoiceId,
+              voucherId,
+              amount: totalAdj,
+              adjustmentType: adjType,
+              reason,
+            });
+          }
         }
+      };
+
+      if (editingVoucher?.is_posted) {
+        await applyAllocAdjustmentsForPostedVoucher(savedVoucher.id);
       }
 
       if (bankReconStatementLineId && !editingVoucher) {
@@ -1840,6 +1928,7 @@ export function PaymentVoucherManager({
           p_posted_by: user.id,
         });
         if (postError) throw postError;
+        await applyAllocAdjustmentsForPostedVoucher(savedVoucher.id);
         await linkBankStatementLine(bankReconStatementLineId, 'payment', savedVoucher.id);
         const lineId = bankReconStatementLineId;
         setBankReconStatementLineId(null);
@@ -1891,6 +1980,79 @@ export function PaymentVoucherManager({
         return <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-800">Other</span>;
       default:
         return <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">Supplier</span>;
+    }
+  };
+
+  const openDirectBankLink = async (voucher: PaymentVoucher) => {
+    setDirectBankLinkVoucher(voucher);
+    setSelectedDirectBankLineId('');
+    setDirectBankLines([]);
+    if (!voucher?.bank_account_id) {
+      alert('This payment voucher has no bank account assigned. Please select a bank account first.');
+      setDirectBankLinkVoucher(null);
+      return;
+    }
+    setDirectBankLinesLoading(true);
+    try {
+      const candidates = await loadUnmatchedDebitBankTransactions({
+        bankAccountId: voucher.bank_account_id,
+        direction: 'debit',
+      });
+      setDirectBankLines(candidates);
+      const expectedAmt = Number(voucher.actual_bank_debit || voucher.bank_amount || voucher.net_amount || voucher.amount || 0);
+      const exactMatches = candidates.filter((line) =>
+        Math.abs(Number(line.remainingAmount ?? line.debit_amount ?? 0) - expectedAmt) <= 0.01
+      );
+      if (exactMatches.length === 1) {
+        setSelectedDirectBankLineId(exactMatches[0].id);
+      }
+    } catch (err) {
+      alert('Could not load bank statement transactions: ' + supabaseErrorMessage(err));
+    } finally {
+      setDirectBankLinesLoading(false);
+    }
+  };
+
+  const handleConfirmDirectBankLink = async () => {
+    if (!directBankLinkVoucher || !selectedDirectBankLineId) return;
+    const line = directBankLines.find((item) => item.id === selectedDirectBankLineId);
+    if (!line) return;
+    const existingLineId =
+      directBankLinkVoucher.bank_link_evaluation?.allocations?.[0]?.bank_statement_line_id ||
+      directBankLinkVoucher.bank_statement_line_id ||
+      null;
+    setDirectLinkingLoading(true);
+    try {
+      if (existingLineId && existingLineId !== line.id) {
+        await unlinkBankStatementLine(existingLineId);
+      }
+      await linkBankStatementLine(line.id, 'payment', directBankLinkVoucher.id);
+      setDirectBankLinkVoucher(null);
+      setDirectBankLines([]);
+      setSelectedDirectBankLineId('');
+      notifyFinanceReconciliationRefresh();
+      await loadVouchers();
+    } catch (err) {
+      alert('Could not link bank transaction: ' + supabaseErrorMessage(err));
+    } finally {
+      setDirectLinkingLoading(false);
+    }
+  };
+
+  const handleUnlinkDirectBankLine = async (voucher: PaymentVoucher, bankLineId: string) => {
+    if (!bankLineId) return;
+    if (!confirm(`Unlink bank statement transaction from ${voucher.voucher_number}? The posted journal will not be changed.`)) {
+      return;
+    }
+    setDirectLinkingLoading(true);
+    try {
+      await unlinkBankStatementLine(bankLineId);
+      notifyFinanceReconciliationRefresh();
+      await loadVouchers();
+    } catch (err) {
+      alert('Could not unlink bank transaction: ' + supabaseErrorMessage(err));
+    } finally {
+      setDirectLinkingLoading(false);
     }
   };
 
@@ -2124,6 +2286,9 @@ export function PaymentVoucherManager({
                       voucherNumber={v.voucher_number}
                       evaluation={v.bank_link_evaluation}
                       bankAccountId={v.bank_account_id}
+                      onDirectLink={() => openDirectBankLink(v)}
+                      directLinkLabel="Link Bank Transaction"
+                      onUnlink={(lineId) => handleUnlinkDirectBankLine(v, lineId)}
                       onOpenBankReconciliation={onOpenBankReconciliation}
                     />
                     <FinanceActionButton action="view" onClick={(e) => { e.stopPropagation(); handleView(v); }} />
@@ -2293,6 +2458,9 @@ export function PaymentVoucherManager({
                           voucherNumber={voucher.voucher_number}
                           evaluation={voucher.bank_link_evaluation}
                           bankAccountId={voucher.bank_account_id}
+                          onDirectLink={() => openDirectBankLink(voucher)}
+                          directLinkLabel="Link Bank Transaction"
+                          onUnlink={(lineId) => handleUnlinkDirectBankLine(voucher, lineId)}
                           onOpenBankReconciliation={onOpenBankReconciliation}
                         />
                         <div className="flex items-center gap-1 ml-auto">
@@ -3126,13 +3294,22 @@ export function PaymentVoucherManager({
                         const invCcy = inv.currency || 'IDR';
                         const thisAlloc = allocations.find(a => a.invoiceId === inv.id);
                         const allocatedAmount = thisAlloc?.amount || 0;
-                        const availableBalance = editingVoucher
-                          ? Math.round((inv.balance_amount + allocatedAmount) * 100) / 100
-                          : inv.balance_amount;
+                        const persisted = initialPersistedAllocations[inv.id];
+                        const availableBalance = computeInvoiceAvailableBalance({
+                          invoiceBalance: inv.balance_amount,
+                          isEditingPostedVoucher: Boolean(editingVoucher?.is_posted),
+                          persistedAllocationAmount: persisted?.amount || 0,
+                          persistedAdjustmentAmount: persisted?.adjustment || 0,
+                        });
                         const roundOff = thisAlloc?.roundOffAmount || 0;
                         const discount = thisAlloc?.discountAmount || 0;
-                        const finalRemaining = Math.max(0, Math.round((availableBalance - allocatedAmount - roundOff - discount) * 100) / 100);
-                        const isSettled = finalRemaining <= 0 && (allocatedAmount > 0 || roundOff > 0 || discount > 0);
+                        const finalRemaining = computeInvoiceFinalBalance({
+                          availableBalance,
+                          allocatedAmount,
+                          roundOffAmount: roundOff,
+                          discountAmount: discount,
+                        });
+                        const isSettled = finalRemaining <= 0 && (allocatedAmount > 0 || roundOff !== 0 || discount > 0);
 
                         return (
                           <tr key={inv.id} className="hover:bg-gray-50/50">
@@ -3162,8 +3339,10 @@ export function PaymentVoucherManager({
                             <td className="px-2 py-1.5 text-right">
                               <MoneyInput
                                 decimal
-                                min={0}
-                                max={Math.min(roundingTolerance, Math.max(0, availableBalance - allocatedAmount))}
+                                minimumFractionDigits={0}
+                                maximumFractionDigits={4}
+                                min={-roundingTolerance}
+                                max={roundingTolerance}
                                 value={roundOff}
                                 onChange={(r) => handleAllocationChange(inv, allocatedAmount, { roundOffAmount: r, adjustmentType: 'rounding' })}
                                 className="w-20 px-1.5 py-1 border rounded text-right text-amber-700 bg-amber-50/30"
@@ -3469,7 +3648,7 @@ export function PaymentVoucherManager({
                             {fmt(a.allocated_amount, a.allocated_currency)}
                           </td>
                           <td className="px-3 py-2 text-right">
-                            {Number(a.settlement_adjustment) > 0 ? (
+                            {Number(a.settlement_adjustment) !== 0 ? (
                               <span className="text-amber-700 font-medium">
                                 {fmt(Number(a.settlement_adjustment), a.allocated_currency)} ({a.adjustment_type || 'adj'})
                               </span>
@@ -3550,6 +3729,115 @@ export function PaymentVoucherManager({
         </>
       )}
       {exchangeRatePromptElement}
+      {directBankLinkVoucher && (
+        <FinanceModal
+          isOpen={!!directBankLinkVoucher}
+          onClose={() => {
+            if (directLinkingLoading) return;
+            setDirectBankLinkVoucher(null);
+            setDirectBankLines([]);
+            setSelectedDirectBankLineId('');
+          }}
+          title={`Link Bank Statement Transaction — ${directBankLinkVoucher.voucher_number}`}
+          maxWidth="max-w-2xl"
+        >
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded p-2.5">
+              <div>
+                <div className="text-[11px] text-gray-500">Voucher</div>
+                <div className="font-semibold text-gray-900">
+                  {directBankLinkVoucher.voucher_number} · {getPartyDisplayName(directBankLinkVoucher)}
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-[11px] text-gray-500">Expected Bank Debit</div>
+                <div className="font-mono font-semibold text-red-700">
+                  {fmt(
+                    Number(directBankLinkVoucher.actual_bank_debit || directBankLinkVoucher.bank_amount || directBankLinkVoucher.net_amount || directBankLinkVoucher.amount || 0),
+                    directBankLinkVoucher.bank_currency || directBankLinkVoucher.payment_currency || 'IDR'
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {directBankLinesLoading ? (
+              <div className="py-6 text-center text-gray-500">Searching unmatched bank statement transactions...</div>
+            ) : directBankLines.length === 0 ? (
+              <div className="py-6 text-center text-gray-500 border border-dashed rounded">
+                No unmatched debit transactions found for this bank account.
+              </div>
+            ) : (
+              <div className="max-h-72 overflow-y-auto border border-gray-200 rounded divide-y">
+                {directBankLines.map((line) => {
+                  const lineAmt = Number(line.remainingAmount ?? line.debit_amount ?? 0);
+                  const expectedAmt = Number(directBankLinkVoucher.actual_bank_debit || directBankLinkVoucher.bank_amount || directBankLinkVoucher.net_amount || directBankLinkVoucher.amount || 0);
+                  const isExact = Math.abs(lineAmt - expectedAmt) <= 0.01;
+                  const isSelected = selectedDirectBankLineId === line.id;
+                  const bankLabel = line.bank_accounts?.alias || line.bank_accounts?.bank_name || 'Bank';
+                  return (
+                    <label
+                      key={line.id}
+                      className={`flex items-start gap-2.5 p-2.5 cursor-pointer hover:bg-blue-50/40 ${isSelected ? 'bg-blue-50' : ''}`}
+                    >
+                      <input
+                        type="radio"
+                        name="direct_bank_line"
+                        checked={isSelected}
+                        onChange={() => setSelectedDirectBankLineId(line.id)}
+                        className="mt-1"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-gray-900">
+                            {new Date(line.transaction_date).toLocaleDateString('id-ID')} · {bankLabel}
+                          </span>
+                          <span className="font-mono font-semibold text-gray-900">
+                            {fmt(lineAmt, line.bank_accounts?.currency || 'IDR')}
+                            {isExact && (
+                              <span className="ml-1.5 px-1.5 py-0.5 text-[10px] rounded bg-green-100 text-green-800 font-semibold">
+                                Exact Match
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                        <div className="text-gray-600 truncate mt-0.5" title={line.description || undefined}>
+                          {line.description || '—'}
+                        </div>
+                        <div className="text-[11px] text-gray-400">
+                          Ref: {line.reference || '—'}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t">
+              <button
+                type="button"
+                disabled={directLinkingLoading}
+                onClick={() => {
+                  setDirectBankLinkVoucher(null);
+                  setDirectBankLines([]);
+                  setSelectedDirectBankLineId('');
+                }}
+                className={F_BTN_SECONDARY}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!selectedDirectBankLineId || directLinkingLoading}
+                onClick={handleConfirmDirectBankLink}
+                className={F_BTN_PRIMARY}
+              >
+                {directLinkingLoading ? 'Linking...' : 'Confirm Link'}
+              </button>
+            </div>
+          </div>
+        </FinanceModal>
+      )}
     </>
   );
 }

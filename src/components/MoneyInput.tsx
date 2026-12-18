@@ -148,11 +148,21 @@ export const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function
       }}
       onChange={(event) => {
         const nextDraft = event.currentTarget.value;
-        // Locale separators are valid draft characters. Invalid characters or
-        // a second comma are rejected without disturbing the current draft.
-        if (nextDraft !== '' && parseIndonesianMoneyInput(nextDraft, decimal) === null) return;
+        // Allow intermediate decimal/sign drafts (e.g. ".", "-", "-.") so keyboard
+        // entry like ".25" or "-0.25" works naturally without blocking the first key.
+        const allowsNegative = finiteBound(min) === null || (finiteBound(min) ?? 0) < 0;
+        const isIntermediateDraft =
+          nextDraft === '' ||
+          (allowsNegative && nextDraft === '-') ||
+          (decimal &&
+            (nextDraft === '.' ||
+              nextDraft === ',' ||
+              (allowsNegative && (nextDraft === '-.' || nextDraft === '-,'))));
+        if (!isIntermediateDraft && parseIndonesianMoneyInput(nextDraft, decimal) === null) return;
         setDraft(nextDraft);
-        commitDraft(nextDraft, false);
+        if (!isIntermediateDraft) {
+          commitDraft(nextDraft, false);
+        }
       }}
       className={className}
     />
