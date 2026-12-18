@@ -233,47 +233,41 @@ export function formatPoStatusLabel(status: string, emailStatus?: string | null)
 export function resolvePoSupplierEmailRoute(params: {
   supplierCountry?: string | null;
   supplierEmail?: string | null;
-  routeRecipients: Record<EmailRecipientRoute, RouteRecipients>;
+  routeRecipients: Partial<Record<EmailRecipientRoute, RouteRecipients>>;
 }): {
-  route: 'india' | 'china' | 'other';
+  route: 'purchase_order';
   to: string[];
   cc: string[];
   bcc: string[];
+  supplierEmailMissing: boolean;
 } {
-  const country = (params.supplierCountry || '').trim().toLowerCase();
-  const supEmail = (params.supplierEmail || '').trim();
+  const supEmails = normalizeUniqueEmails(
+    (params.supplierEmail || '').split(/[,;\n]+/).map((s) => s.trim())
+  );
+  const poCfg = params.routeRecipients.purchase_order;
 
-  if (country === 'india') {
-    const cfg = params.routeRecipients.india;
-    return {
-      route: 'india',
-      to: normalizeUniqueEmails([...(supEmail ? [supEmail] : []), ...(cfg?.to || [])]),
-      cc: normalizeUniqueEmails(cfg?.cc || []),
-      bcc: normalizeUniqueEmails(cfg?.bcc || []),
-    };
-  }
-  if (country === 'china') {
-    const cfg = params.routeRecipients.china;
-    return {
-      route: 'china',
-      to: normalizeUniqueEmails([...(supEmail ? [supEmail] : []), ...(cfg?.to || [])]),
-      cc: normalizeUniqueEmails(cfg?.cc || []),
-      bcc: normalizeUniqueEmails(cfg?.bcc || []),
-    };
-  }
   return {
-    route: 'other',
-    to: normalizeUniqueEmails(supEmail ? [supEmail] : []),
-    cc: [],
-    bcc: [],
+    route: 'purchase_order',
+    to: normalizeUniqueEmails([...supEmails, ...(poCfg?.to || [])]),
+    cc: normalizeUniqueEmails(poCfg?.cc || []),
+    bcc: normalizeUniqueEmails(poCfg?.bcc || []),
+    supplierEmailMissing: supEmails.length === 0,
   };
+}
+
+function escapeHtmlBasic(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 export function buildSupplierPoEmailDraft(params: {
   poNumber: string;
   supplierName: string;
   productNames: string[];
-}): { subject: string; body: string } {
+}): { subject: string; body: string; htmlBody: string } {
   const uniqueNames = Array.from(new Set(params.productNames.map((n) => n.trim()).filter(Boolean)));
   const productLabel =
     uniqueNames.length === 0
@@ -283,8 +277,33 @@ export function buildSupplierPoEmailDraft(params: {
         : 'Multiple Products';
 
   const subject = `Purchase Order ${params.poNumber} – ${productLabel}`;
-  const greetingName = (params.supplierName || '').trim() || 'Team';
-  const body = `Dear ${greetingName},\n\nWe would like to confirm our order for the following material(s).\n\nKindly find the attached Purchase Order for your reference.\n\nPlease confirm the order acceptance and advise the expected dispatch date and delivery timeline so that we can plan accordingly.\n\nPlease let us know if you require any clarification.\n\nBest regards,\nKunal\nPT. Avira Parama Farma`;
+  const supplierLabel = (params.supplierName || '').trim();
+  const productSummary = uniqueNames.length > 0 ? uniqueNames.join(', ') : 'the requested material(s)';
 
-  return { subject, body };
+  const body = `Dear Team,\n\nWe would like to confirm our purchase order ${params.poNumber}${supplierLabel ? ` with ${supplierLabel}` : ''} for the following product(s): ${productSummary}.\n\nKindly find the attached Purchase Order for your reference.\n\nPlease confirm acceptance of the order and advise the expected dispatch date and estimated delivery timeline so that we can plan accordingly.\n\nPlease let us know if you require any clarification.\n\nBest regards,\nKunal\nPT. Avira Parama Farma`;
+
+  const htmlBody = [
+    '<p>Dear Team,</p>',
+    `<p>We would like to confirm our purchase order <strong>${escapeHtmlBasic(params.poNumber)}</strong>${supplierLabel ? ` with <strong>${escapeHtmlBasic(supplierLabel)}</strong>` : ''} for the following product(s): <strong>${escapeHtmlBasic(productSummary)}</strong>.</p>`,
+    '<p>Kindly find the attached Purchase Order for your reference.</p>',
+    '<p>Please confirm acceptance of the order and advise the expected dispatch date and estimated delivery timeline so that we can plan accordingly.</p>',
+    '<p>Please let us know if you require any clarification.</p>',
+    '<p>Best regards,<br/>Kunal<br/>PT. Avira Parama Farma</p>',
+  ].join('');
+
+  return { subject, body, htmlBody };
+}
+
+export function estimateBase64FileSize(base64: string): number {
+  const clean = (base64 || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+  if (!clean) return 0;
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }

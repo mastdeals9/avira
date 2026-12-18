@@ -40,19 +40,36 @@ export async function searchUnifiedEmailContacts(params: {
 
   if (safeTerm.length >= 2) {
     const pattern = `%${safeTerm}%`;
-    const { data, error } = await supabase
-      .from('crm_contacts')
-      .select('id, company_name, contact_person, email')
-      .not('email', 'is', null)
-      .or(
-        `company_name.ilike.${pattern},contact_person.ilike.${pattern},email.ilike.${pattern}`
-      )
-      .order('company_name', { ascending: true })
-      .limit(20);
+    const [crmRes, supRes] = await Promise.all([
+      supabase
+        .from('crm_contacts')
+        .select('id, company_name, contact_person, email')
+        .not('email', 'is', null)
+        .or(
+          `company_name.ilike.${pattern},contact_person.ilike.${pattern},email.ilike.${pattern}`
+        )
+        .order('company_name', { ascending: true })
+        .limit(20),
+      supabase
+        .from('suppliers')
+        .select('id, company_name, contact_person, email')
+        .not('email', 'is', null)
+        .eq('is_active', true)
+        .or(
+          `company_name.ilike.${pattern},contact_person.ilike.${pattern},email.ilike.${pattern}`
+        )
+        .order('company_name', { ascending: true })
+        .limit(10),
+    ]);
 
-    if (!error && Array.isArray(data)) {
-      crmRows = data as CrmContactSearchRow[];
+    const combined: CrmContactSearchRow[] = [];
+    if (!crmRes.error && Array.isArray(crmRes.data)) {
+      combined.push(...(crmRes.data as CrmContactSearchRow[]));
     }
+    if (!supRes.error && Array.isArray(supRes.data)) {
+      combined.push(...(supRes.data as CrmContactSearchRow[]));
+    }
+    crmRows = combined;
   }
 
   return buildUnifiedEmailSuggestions({

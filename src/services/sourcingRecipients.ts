@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase';
  */
 
 export type SourcingRoute = 'india' | 'china' | 'local';
-export type EmailRecipientRoute = SourcingRoute | 'customer';
+export type EmailRecipientRoute = SourcingRoute | 'customer' | 'purchase_order';
 
 export interface RouteRecipients {
   route: EmailRecipientRoute;
@@ -61,6 +61,7 @@ export async function loadAllRouteRecipients(): Promise<Record<EmailRecipientRou
     china: emptyRecipients('china'),
     local: emptyRecipients('local'),
     customer: emptyRecipients('customer'),
+    purchase_order: emptyRecipients('purchase_order'),
   };
   try {
     const { data, error } = await supabase
@@ -73,7 +74,13 @@ export async function loadAllRouteRecipients(): Promise<Record<EmailRecipientRou
       cc_emails: string[] | null;
       bcc_emails: string[] | null;
     }>) {
-      if (r.route === 'india' || r.route === 'china' || r.route === 'local' || r.route === 'customer') {
+      if (
+        r.route === 'india' ||
+        r.route === 'china' ||
+        r.route === 'local' ||
+        r.route === 'customer' ||
+        r.route === 'purchase_order'
+      ) {
         blank[r.route] = {
           route: r.route,
           to: normalizeUniqueEmails(r.to_emails || []),

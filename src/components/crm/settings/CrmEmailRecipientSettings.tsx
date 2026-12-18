@@ -171,6 +171,7 @@ export function CrmEmailRecipientSettings() {
   const [india, setIndia] = useState<RouteRecipients>({ route: 'india', to: [], cc: [], bcc: [] });
   const [china, setChina] = useState<RouteRecipients>({ route: 'china', to: [], cc: [], bcc: [] });
   const [customer, setCustomer] = useState<RouteRecipients>({ route: 'customer', to: [], cc: [], bcc: [] });
+  const [purchaseOrder, setPurchaseOrder] = useState<RouteRecipients>({ route: 'purchase_order', to: [], cc: [], bcc: [] });
   const [senderNames, setSenderNames] = useState<SenderDisplayNames>({ ...DEFAULT_SENDER_DISPLAY_NAMES });
   const [savedContacts, setSavedContacts] = useState<SavedEmailContact[]>([]);
   const [contactNameDraft, setContactNameDraft] = useState('');
@@ -187,6 +188,7 @@ export function CrmEmailRecipientSettings() {
         setIndia(all.india);
         setChina(all.china);
         setCustomer(all.customer);
+        setPurchaseOrder(all.purchase_order);
         setSenderNames(loadedSenderNames);
         setSavedContacts(loadedContacts);
       })
@@ -257,6 +259,7 @@ export function CrmEmailRecipientSettings() {
         saveRouteRecipients(india, profile?.id || null),
         saveRouteRecipients(china, profile?.id || null),
         saveRouteRecipients({ ...customer, to: [], bcc: [] }, profile?.id || null),
+        saveRouteRecipients(purchaseOrder, profile?.id || null),
         saveSenderDisplayNames(normalizedSenderNames, profile?.id || null),
         saveSavedEmailContacts(savedContacts, profile?.id || null),
       ]);
@@ -462,6 +465,45 @@ export function CrmEmailRecipientSettings() {
             disabled={!canEdit}
             placeholder="e.g. manager@avira.co.id"
           />
+        </div>
+
+        {/* 3b. Send Purchase Order Email */}
+        <div className="p-3 border border-gray-200 rounded-lg bg-gray-50/50 space-y-2">
+          <div className="flex items-baseline justify-between gap-2 flex-wrap">
+            <h3 className="text-xs font-semibold text-gray-900">Send Purchase Order Email</h3>
+            <p className="text-[11px] text-gray-500">
+              Default recipients merged alongside the selected supplier&apos;s email when sending Purchase Orders (independent of India/China sourcing).
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <EmailChipInput
+              id="crm-po-to"
+              label="TO"
+              inlineLabel
+              emails={purchaseOrder.to}
+              onChange={(to) => setPurchaseOrder((prev) => ({ ...prev, to }))}
+              disabled={!canEdit}
+              placeholder="Add default PO TO recipients..."
+            />
+            <EmailChipInput
+              id="crm-po-cc"
+              label="CC"
+              inlineLabel
+              emails={purchaseOrder.cc}
+              onChange={(cc) => setPurchaseOrder((prev) => ({ ...prev, cc }))}
+              disabled={!canEdit}
+              placeholder="Add default PO CC recipients..."
+            />
+            <EmailChipInput
+              id="crm-po-bcc"
+              label="BCC"
+              inlineLabel
+              emails={purchaseOrder.bcc}
+              onChange={(bcc) => setPurchaseOrder((prev) => ({ ...prev, bcc }))}
+              disabled={!canEdit}
+              placeholder="Add default PO BCC recipients..."
+            />
+          </div>
         </div>
 
         {/* 4. Sender Display Names */}

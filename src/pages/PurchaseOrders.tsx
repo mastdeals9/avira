@@ -18,7 +18,7 @@ import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/financ
 import { SapRow } from '../components/finance/SapLayout';
 import { useErpSyncListener, emitErpSync } from '../utils/erpSyncBus';
 import { useExchangeRatePrompt } from '../components/finance/ExchangeRatePromptModal';
-import { loadAllRouteRecipients, normalizeUniqueEmails } from '../services/sourcingRecipients';
+import { PurchaseOrderGmailComposer } from '../components/purchases/PurchaseOrderGmailComposer';
 import {
   loadPricingConfig,
   getInrRateMetadata,
@@ -27,11 +27,9 @@ import {
   type InrRateMetadata,
 } from '../services/pricingService';
 import {
-  buildSupplierPoEmailDraft,
   computeKunalPoPricingBreakdown,
   computePoLineRequirementSplit,
   isKunalEmail,
-  resolvePoSupplierEmailRoute,
   type ImportRequirementPrefillItem,
   type KunalCrmPricingInfo,
   type KunalPoFxBreakdown,
@@ -164,13 +162,6 @@ export default function PurchaseOrders() {
   const [sendEmailState, setSendEmailState] = useState<{
     po: PurchaseOrder;
     pdfBase64: string;
-    to: string;
-    cc: string;
-    bcc: string;
-    subject: string;
-    body: string;
-    routeLabel: string;
-    sending: boolean;
   } | null>(null);
 
   // Form state
@@ -1720,192 +1711,35 @@ export default function PurchaseOrders() {
               setSelectedPO(null);
             }}
             companyProfile={(selectedPO as any).company_snapshot ?? undefined}
-            onSendEmail={async (pdfBase64) => {
-              const routeRecipients = await loadAllRouteRecipients();
-              const resolved = resolvePoSupplierEmailRoute({
-                supplierCountry: selectedPO.suppliers?.country,
-                supplierEmail: selectedPO.suppliers?.email,
-                routeRecipients,
-              });
-              const draft = buildSupplierPoEmailDraft({
-                poNumber: selectedPO.po_number,
-                supplierName: selectedPO.suppliers?.company_name || '',
-                productNames: (selectedPO.purchase_order_items || []).map(
-                  (i) => i.products?.product_name || i.description
-                ),
-              });
+            onSendEmail={(pdfBase64) => {
               setSendEmailState({
                 po: selectedPO,
                 pdfBase64,
-                to: resolved.to.join(', '),
-                cc: resolved.cc.join(', '),
-                bcc: resolved.bcc.join(', '),
-                subject: draft.subject,
-                body: draft.body,
-                routeLabel:
-                  resolved.route === 'india'
-                    ? 'India Sourcing Route'
-                    : resolved.route === 'china'
-                      ? 'China Sourcing Route'
-                      : 'Direct Supplier Email',
-                sending: false,
               });
             }}
           />
         )}
         {sendEmailState && (
-          <Modal
-            isOpen={!!sendEmailState}
-            onClose={() => !sendEmailState.sending && setSendEmailState(null)}
-            title={`Send Purchase Order ${sendEmailState.po.po_number}`}
-            maxWidth="max-w-2xl"
-          >
-            <div className="space-y-3 text-xs">
-              {sendEmailState.po.supplier_email_status === 'sent' && (
-                <div className="p-2 bg-amber-50 border border-amber-300 rounded text-amber-900">
-                  <strong>Already sent</strong>
-                  {sendEmailState.po.supplier_email_sent_at
-                    ? ` on ${new Date(sendEmailState.po.supplier_email_sent_at).toLocaleString()}`
-                    : ''}. Confirm before sending another email to avoid duplicate orders.
-                </div>
-              )}
-              <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5">
-                <span><strong>From (Authenticated Mailbox):</strong> kunal@avira.co.id</span>
-                <span className="text-blue-700 font-medium">{sendEmailState.routeLabel}</span>
-              </div>
-              <div>
-                <label className="block font-medium text-gray-700 mb-1">To</label>
-                <input
-                  type="text"
-                  value={sendEmailState.to}
-                  onChange={(e) => setSendEmailState({ ...sendEmailState, to: e.target.value })}
-                  placeholder="supplier@example.com"
-                  className="w-full px-2.5 py-1.5 border rounded"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-medium text-gray-700 mb-1">CC</label>
-                  <input
-                    type="text"
-                    value={sendEmailState.cc}
-                    onChange={(e) => setSendEmailState({ ...sendEmailState, cc: e.target.value })}
-                    className="w-full px-2.5 py-1.5 border rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-gray-700 mb-1">BCC</label>
-                  <input
-                    type="text"
-                    value={sendEmailState.bcc}
-                    onChange={(e) => setSendEmailState({ ...sendEmailState, bcc: e.target.value })}
-                    className="w-full px-2.5 py-1.5 border rounded"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block font-medium text-gray-700 mb-1">Subject</label>
-                <input
-                  type="text"
-                  value={sendEmailState.subject}
-                  onChange={(e) => setSendEmailState({ ...sendEmailState, subject: e.target.value })}
-                  className="w-full px-2.5 py-1.5 border rounded"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-gray-700 mb-1">Message</label>
-                <textarea
-                  rows={8}
-                  value={sendEmailState.body}
-                  onChange={(e) => setSendEmailState({ ...sendEmailState, body: e.target.value })}
-                  className="w-full px-2.5 py-1.5 border rounded font-sans"
-                />
-              </div>
-              <div className="text-[11px] text-gray-600">
-                Attachment: <strong className="font-mono">PO-{sendEmailState.po.po_number}.pdf</strong>
-              </div>
-              <div className="flex justify-end gap-2 pt-2 border-t">
-                <button
-                  type="button"
-                  disabled={sendEmailState.sending}
-                  onClick={() => setSendEmailState(null)}
-                  className="px-3 py-1.5 border rounded hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={sendEmailState.sending}
-                  onClick={async () => {
-                    const toList = normalizeUniqueEmails(sendEmailState.to.split(/[,;]/));
-                    if (toList.length === 0) {
-                      showToast({ type: 'error', title: 'Missing recipient', message: 'Please enter at least one valid TO email.' });
-                      return;
-                    }
-                    if (sendEmailState.po.supplier_email_status === 'sent') {
-                      const ok = await showConfirm({
-                        title: 'Resend Purchase Order Email?',
-                        message: `PO ${sendEmailState.po.po_number} was already emailed. Send again?`,
-                        variant: 'warning',
-                      });
-                      if (!ok) return;
-                    }
-                    setSendEmailState((prev) => (prev ? { ...prev, sending: true } : null));
-                    try {
-                      const ccList = normalizeUniqueEmails(sendEmailState.cc.split(/[,;]/));
-                      const bccList = normalizeUniqueEmails(sendEmailState.bcc.split(/[,;]/));
-                      const htmlBody = `<div style="font-family:Arial,sans-serif;white-space:pre-line;">${sendEmailState.body.replace(/</g, '&lt;')}</div>`;
-                      const { data: fnData, error: fnErr } = await supabase.functions.invoke('send-bulk-email', {
-                        body: {
-                          requiredSenderEmail: 'kunal@avira.co.id',
-                          module: 'purchases',
-                          mode: 'generic',
-                          toEmails: toList,
-                          cc: ccList,
-                          bcc: bccList,
-                          subject: sendEmailState.subject,
-                          body: htmlBody,
-                          isHtml: true,
-                          workflowType: 'po_supplier_email',
-                          attachments: [
-                            {
-                              filename: `PO-${sendEmailState.po.po_number}.pdf`,
-                              mimeType: 'application/pdf',
-                              data: sendEmailState.pdfBase64,
-                            },
-                          ],
-                        },
-                      });
-                      if (fnErr || !fnData?.success) {
-                        throw new Error(fnData?.error || fnErr?.message || 'Failed to send PO email');
-                      }
-                      const nowIso = new Date().toISOString();
-                      await supabase
-                        .from('purchase_orders')
-                        .update({
-                          supplier_email_status: 'sent',
-                          supplier_email_sent_at: nowIso,
-                          supplier_email_sent_by: user?.id || null,
-                          supplier_email_to: toList,
-                          supplier_email_message_id: fnData.messageId || null,
-                          supplier_email_thread_id: fnData.threadId || null,
-                        })
-                        .eq('id', sendEmailState.po.id);
-                      showToast({ type: 'success', title: 'PO Email Sent', message: `Sent PO-${sendEmailState.po.po_number}.pdf from kunal@avira.co.id.` });
-                      setSendEmailState(null);
-                      void fetchPurchaseOrders();
-                    } catch (err: any) {
-                      showToast({ type: 'error', title: 'Send Failed', message: err?.message || 'Failed to send PO email' });
-                      setSendEmailState((prev) => (prev ? { ...prev, sending: false } : null));
-                    }
-                  }}
-                  className="px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  {sendEmailState.sending ? 'Sending...' : 'Send Email'}
-                </button>
-              </div>
-            </div>
-          </Modal>
+          <PurchaseOrderGmailComposer
+            po={sendEmailState.po}
+            pdfBase64={sendEmailState.pdfBase64}
+            userId={user?.id || null}
+            onClose={() => setSendEmailState(null)}
+            onSent={() => {
+              setSendEmailState(null);
+              void fetchPurchaseOrders();
+            }}
+            onSupplierEmailSaved={(supplierId, savedEmail) => {
+              setSuppliers((prev) =>
+                prev.map((s) => (s.id === supplierId ? { ...s, email: savedEmail } : s))
+              );
+              setSelectedPO((prev) =>
+                prev && prev.supplier_id === supplierId && prev.suppliers
+                  ? { ...prev, suppliers: { ...prev.suppliers, email: savedEmail } }
+                  : prev
+              );
+            }}
+          />
         )}
         {exchangeRatePromptElement}
       </div>

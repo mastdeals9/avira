@@ -8,6 +8,8 @@ import {
   calculateKunalMarginPrice,
   computeKunalPoPricingBreakdown,
   computePoLineRequirementSplit,
+  estimateBase64FileSize,
+  formatFileSize,
   formatPoStatusLabel,
   isKunalEmail,
   resolvePoSupplierEmailRoute,
@@ -71,33 +73,53 @@ test('2. Requirement coverage & additional stock split handles exact 150kg, 200k
   ]);
 });
 
-test('3. Supplier email routing, draft subject/body, status labels, and PDF confidentiality', () => {
+test('3. Purchase Order email routing (independent of India/China), draft HTML, file size, and status labels', () => {
   const routeRecipients = {
     india: { route: 'india', to: ['sonal@shubham.co.in'], cc: ['aanvi@anzen.co.in'], bcc: ['sales@avira.co.id'] },
     china: { route: 'china', to: ['china@supplier.cn'], cc: ['kunal@avira.co.id'], bcc: [] },
     local: { route: 'local', to: [], cc: [], bcc: [] },
     customer: { route: 'customer', to: [], cc: [], bcc: [] },
+    purchase_order: {
+      route: 'purchase_order',
+      to: ['procurement@avira.co.id'],
+      cc: ['accounts@avira.co.id', 'vendor@in.com'],
+      bcc: ['audit@avira.co.id'],
+    },
   };
 
-  const india = resolvePoSupplierEmailRoute({ supplierCountry: 'India', supplierEmail: 'vendor@in.com', routeRecipients });
-  assert.equal(india.route, 'india');
-  assert.ok(india.to.includes('vendor@in.com') && india.to.includes('sonal@shubham.co.in'));
+  // Supplier email is merged first + deduplicated with purchase_order defaults, independent of India/China
+  const withSupplier = resolvePoSupplierEmailRoute({
+    supplierCountry: 'India',
+    supplierEmail: 'vendor@in.com',
+    routeRecipients,
+  });
+  assert.equal(withSupplier.route, 'purchase_order');
+  assert.equal(withSupplier.supplierEmailMissing, false);
+  assert.deepEqual(withSupplier.to, ['vendor@in.com', 'procurement@avira.co.id']);
+  assert.deepEqual(withSupplier.cc, ['accounts@avira.co.id', 'vendor@in.com']);
+  assert.deepEqual(withSupplier.bcc, ['audit@avira.co.id']);
+  assert.equal(withSupplier.to.includes('sonal@shubham.co.in'), false);
 
-  const china = resolvePoSupplierEmailRoute({ supplierCountry: 'China', supplierEmail: 'sales@cn.com', routeRecipients });
-  assert.equal(china.route, 'china');
-  assert.ok(china.to.includes('sales@cn.com') && china.to.includes('china@supplier.cn'));
-
-  const general = resolvePoSupplierEmailRoute({ supplierCountry: 'Germany', supplierEmail: 'orders@de.com', routeRecipients });
-  assert.equal(general.route, 'other');
-  assert.deepEqual(general.to, ['orders@de.com']);
-  assert.deepEqual(general.cc, []);
+  const missingSupplier = resolvePoSupplierEmailRoute({
+    supplierCountry: 'Germany',
+    supplierEmail: '',
+    routeRecipients,
+  });
+  assert.equal(missingSupplier.supplierEmailMissing, true);
+  assert.deepEqual(missingSupplier.to, ['procurement@avira.co.id']);
 
   const singleDraft = buildSupplierPoEmailDraft({ poNumber: 'PO-26-001', supplierName: 'PT Test', productNames: ['PEG 1000'] });
   assert.equal(singleDraft.subject, 'Purchase Order PO-26-001 – PEG 1000');
-  assert.match(singleDraft.body, /Dear PT Test,/);
+  assert.match(singleDraft.body, /Dear Team,/);
+  assert.match(singleDraft.htmlBody, /<strong>PO-26-001<\/strong>/);
+  assert.match(singleDraft.htmlBody, /<strong>PT Test<\/strong>/);
+  assert.match(singleDraft.htmlBody, /<strong>PEG 1000<\/strong>/);
 
   const multiDraft = buildSupplierPoEmailDraft({ poNumber: 'PO-26-002', supplierName: 'PT Test', productNames: ['PEG 1000', 'PEG 1500'] });
   assert.equal(multiDraft.subject, 'Purchase Order PO-26-002 – Multiple Products');
+
+  assert.equal(estimateBase64FileSize('SGVsbG8='), 5);
+  assert.equal(formatFileSize(1536), '1.5 KB');
 
   assert.equal(formatPoStatusLabel('draft', 'not_sent'), 'Draft');
   assert.equal(formatPoStatusLabel('draft', 'sent'), 'Sent');
@@ -108,10 +130,13 @@ test('3. Supplier email routing, draft subject/body, status labels, and PDF conf
   const poViewSrc = read('src/components/PurchaseOrderView.tsx');
   assert.doesNotMatch(poViewSrc, /source_price|calculated_price|Internal Margin|Original Source Price/);
 
-  // Send Email updates only email fields, never auto-approves PO
-  const poPageSrc = read('src/pages/PurchaseOrders.tsx');
-  assert.match(poPageSrc, /requiredSenderEmail:\s*'kunal@avira\.co\.id'/);
-  assert.match(poPageSrc, /supplier_email_status:\s*'sent'/);
+  // Send Email in Gmail composer uses kunal@avira.co.id, embedded PDF preview, and never auto-approves PO
+  const composerSrc = read('src/components/purchases/PurchaseOrderGmailComposer.tsx');
+  assert.match(composerSrc, /const SENDER_EMAIL = 'kunal@avira\.co\.id'/);
+  assert.match(composerSrc, /requiredSenderEmail:\s*SENDER_EMAIL/);
+  assert.match(composerSrc, /<iframe/);
+  assert.doesNotMatch(composerSrc, /source_price|India Margin|Original CRM source price/);
+  assert.match(composerSrc, /supplier_email_status:\s*'sent'/);
 });
 
 test('4. DB integration (ROLLBACK): PO-to-requirement allocations, additional stock, multiple POs, and Kunal-only CRM pricing RLS', { skip: !getDbUrl() }, () => {
@@ -393,4 +418,53 @@ test('6. DB integration (ROLLBACK): SO-2026-0113 -> INQ-26-0142 option 471c0b25,
   assert.equal(res.source_currency, 'INR');
   assert.equal(Number(res.snapshot_rate), 91);
   assert.equal(res.supplier_notes_clean, true);
+});
+
+test('7. DB integration (ROLLBACK): purchase_order route in sourcing_email_recipients & PO CC/BCC tracking', (t) => {
+  const dbUrl = process.env.SUPABASE_DB_URL;
+  if (!dbUrl) {
+    t.skip('SUPABASE_DB_URL not set');
+    return;
+  }
+
+  const sql1 = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/migrations/20261218100000_import_requirements_to_purchase_orders.sql'),
+    'utf8'
+  );
+  const sql3 = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/migrations/20261218120000_add_purchase_order_email_route.sql'),
+    'utf8'
+  );
+
+  const script = `
+    BEGIN;
+    ${sql1}
+    ${sql3}
+
+    INSERT INTO public.sourcing_email_recipients (route, to_emails, cc_emails, bcc_emails)
+    VALUES ('purchase_order', ARRAY['po-to@avira.co.id'], ARRAY['po-cc@avira.co.id'], ARRAY['po-bcc@avira.co.id'])
+    ON CONFLICT (route) DO UPDATE
+      SET to_emails = EXCLUDED.to_emails,
+          cc_emails = EXCLUDED.cc_emails,
+          bcc_emails = EXCLUDED.bcc_emails;
+
+    SELECT json_build_object(
+      'po_route_to', (SELECT to_emails[1] FROM public.sourcing_email_recipients WHERE route = 'purchase_order'),
+      'india_intact', (SELECT count(*) >= 0 FROM public.sourcing_email_recipients WHERE route = 'india'),
+      'has_cc_col', (SELECT count(*) = 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'purchase_orders' AND column_name = 'supplier_email_cc'),
+      'has_bcc_col', (SELECT count(*) = 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'purchase_orders' AND column_name = 'supplier_email_bcc')
+    )::text;
+
+    ROLLBACK;
+  `;
+
+  const out = execFileSync('psql', [dbUrl, '-v', 'ON_ERROR_STOP=1', '-At', '-c', script], { encoding: 'utf8' });
+  const jsonLine = out.trim().split('\n').find((l) => l.includes('"po_route_to"'));
+  assert.ok(jsonLine, `Expected JSON output from psql, got: ${out}`);
+  const res = JSON.parse(jsonLine);
+
+  assert.equal(res.po_route_to, 'po-to@avira.co.id');
+  assert.equal(res.india_intact, true);
+  assert.equal(res.has_cc_col, true);
+  assert.equal(res.has_bcc_col, true);
 });
