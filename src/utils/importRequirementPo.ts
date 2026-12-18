@@ -1,4 +1,5 @@
 import type { EmailRecipientRoute, RouteRecipients } from '../services/sourcingRecipients';
+import type { InrRateMetadata } from '../services/pricingService';
 
 function normalizeUniqueEmails(list: string[]): string[] {
   const seen = new Set<string>();
@@ -73,6 +74,26 @@ export function isKunalEmail(email?: string | null): boolean {
   return normalized === 'kunal@avira.co.id' || normalized === 'kunal@avira.com';
 }
 
+export interface KunalPoFxBreakdown {
+  sourcePrice: number;
+  sourceCurrency: string;
+  unit: string;
+  isInrSource: boolean;
+  fxMode: 'auto' | 'manual';
+  fxSource: 'manual' | 'live' | 'cache' | 'stale_cache';
+  effectiveInrRate: number | null;
+  cachedInrRate: number | null;
+  inrBuffer: number;
+  cachedAt: number | null;
+  isStale: boolean;
+  convertedSourceUsd: number;
+  marginPct: number;
+  marginAmountUsd: number;
+  referencePriceUsd: number;
+  narration: string;
+  calculatedAt: string;
+}
+
 export function calculateKunalMarginPrice(
   sourcePrice: number | null | undefined,
   marginPct = 4
@@ -80,6 +101,83 @@ export function calculateKunalMarginPrice(
   const num = Number(sourcePrice);
   if (!Number.isFinite(num) || num <= 0) return null;
   return Math.round(num * (1 + marginPct / 100) * 10000) / 10000;
+}
+
+export function computeKunalPoPricingBreakdown(params: {
+  sourcePrice: number | null | undefined;
+  sourceCurrency: string | null | undefined;
+  marginPct?: number;
+  unit?: string;
+  fxMeta?: InrRateMetadata | null;
+  calculatedAt?: string;
+}): KunalPoFxBreakdown | null {
+  const rawPrice = Number(params.sourcePrice);
+  if (!Number.isFinite(rawPrice) || rawPrice <= 0) return null;
+
+  const currency = (params.sourceCurrency || 'USD').trim().toUpperCase();
+  const unit = (params.unit || 'kg').trim() || 'kg';
+  const marginPct = Number.isFinite(Number(params.marginPct)) ? Number(params.marginPct) : 4;
+  const isInrSource = currency === 'INR';
+  const calculatedAt = params.calculatedAt || new Date().toISOString();
+
+  if (isInrSource) {
+    const effectiveRate = Number(params.fxMeta?.effectiveRate);
+    if (!Number.isFinite(effectiveRate) || effectiveRate <= 0) {
+      return null;
+    }
+    const rawConvertedUsd = rawPrice / effectiveRate;
+    const convertedSourceUsd = Math.round(rawConvertedUsd * 10000) / 10000;
+    const marginAmountUsd = Math.round(rawConvertedUsd * (marginPct / 100) * 10000) / 10000;
+    const referencePriceUsd = Math.round(rawConvertedUsd * (1 + marginPct / 100) * 10000) / 10000;
+    const sourcePriceLabel = Number.isInteger(rawPrice) ? String(rawPrice) : rawPrice.toFixed(2);
+    const narration = `CRM Source: INR ${sourcePriceLabel}/${unit} | FX Rate: 1 USD = INR ${effectiveRate.toFixed(2)} | Converted Source Price: USD ${convertedSourceUsd.toFixed(4)}/${unit} | India Margin: ${marginPct}% | Reference Price: USD ${referencePriceUsd.toFixed(4)}/${unit}`;
+
+    return {
+      sourcePrice: rawPrice,
+      sourceCurrency: 'INR',
+      unit,
+      isInrSource: true,
+      fxMode: params.fxMeta?.mode || 'auto',
+      fxSource: params.fxMeta?.source || 'cache',
+      effectiveInrRate: effectiveRate,
+      cachedInrRate: params.fxMeta?.cachedRate ?? null,
+      inrBuffer: params.fxMeta?.buffer ?? 0,
+      cachedAt: params.fxMeta?.cachedAt ?? null,
+      isStale: Boolean(params.fxMeta?.isStale),
+      convertedSourceUsd,
+      marginPct,
+      marginAmountUsd,
+      referencePriceUsd,
+      narration,
+      calculatedAt,
+    };
+  }
+
+  const convertedSourceUsd = Math.round(rawPrice * 10000) / 10000;
+  const marginAmountUsd = Math.round(rawPrice * (marginPct / 100) * 10000) / 10000;
+  const referencePriceUsd = Math.round(rawPrice * (1 + marginPct / 100) * 10000) / 10000;
+  const sourcePriceLabel = Number.isInteger(rawPrice) ? String(rawPrice) : rawPrice.toFixed(4);
+  const narration = `CRM Source: ${currency} ${sourcePriceLabel}/${unit} | India Margin: ${marginPct}% | Reference Price: USD ${referencePriceUsd.toFixed(4)}/${unit}`;
+
+  return {
+    sourcePrice: rawPrice,
+    sourceCurrency: currency,
+    unit,
+    isInrSource: false,
+    fxMode: params.fxMeta?.mode || 'auto',
+    fxSource: params.fxMeta?.source || 'cache',
+    effectiveInrRate: params.fxMeta?.effectiveRate ?? null,
+    cachedInrRate: params.fxMeta?.cachedRate ?? null,
+    inrBuffer: params.fxMeta?.buffer ?? 0,
+    cachedAt: params.fxMeta?.cachedAt ?? null,
+    isStale: false,
+    convertedSourceUsd,
+    marginPct,
+    marginAmountUsd,
+    referencePriceUsd,
+    narration,
+    calculatedAt,
+  };
 }
 
 export function computePoLineRequirementSplit(params: {

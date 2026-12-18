@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import {
   buildSupplierPoEmailDraft,
   calculateKunalMarginPrice,
+  computeKunalPoPricingBreakdown,
   computePoLineRequirementSplit,
   formatPoStatusLabel,
   isKunalEmail,
@@ -211,4 +212,185 @@ test('4. DB integration (ROLLBACK): PO-to-requirement allocations, additional st
   assert.equal(result.po_link_count, 2);
   assert.equal(result.req_qty_unchanged, true);
   assert.equal(result.kunal_pricing_rows, 1);
+});
+
+test('5. Price Calculator FX sequence: INR 900/kg -> USD conversion -> 4% margin, USD direct 4%, narration & stale flags', () => {
+  // INR 900/kg at effective rate 91 -> USD 9.8901/kg -> 4% = 0.3956 -> Reference USD 10.2857/kg
+  const inrBreakdown = computeKunalPoPricingBreakdown({
+    sourcePrice: 900,
+    sourceCurrency: 'INR',
+    marginPct: 4,
+    unit: 'kg',
+    fxMeta: {
+      mode: 'auto',
+      source: 'live',
+      effectiveRate: 91,
+      cachedRate: 92.5,
+      buffer: 1.5,
+      cachedAt: 1789657015359,
+      isStale: false,
+    },
+    calculatedAt: '2026-12-18T12:00:00.000Z',
+  });
+  assert.ok(inrBreakdown);
+  assert.equal(inrBreakdown.isInrSource, true);
+  assert.equal(inrBreakdown.convertedSourceUsd, 9.8901);
+  assert.equal(inrBreakdown.marginAmountUsd, 0.3956);
+  assert.equal(inrBreakdown.referencePriceUsd, 10.2857);
+  assert.equal(inrBreakdown.isStale, false);
+  assert.equal(
+    inrBreakdown.narration,
+    'CRM Source: INR 900/kg | FX Rate: 1 USD = INR 91.00 | Converted Source Price: USD 9.8901/kg | India Margin: 4% | Reference Price: USD 10.2857/kg'
+  );
+
+  // Stale FX flag is preserved for UI confirmation gate
+  const staleBreakdown = computeKunalPoPricingBreakdown({
+    sourcePrice: 900,
+    sourceCurrency: 'INR',
+    marginPct: 4,
+    unit: 'kg',
+    fxMeta: {
+      mode: 'auto',
+      source: 'stale_cache',
+      effectiveRate: 94.52,
+      cachedRate: 96.02,
+      buffer: 1.5,
+      cachedAt: 1000,
+      isStale: true,
+    },
+  });
+  assert.ok(staleBreakdown);
+  assert.equal(staleBreakdown.isStale, true);
+  assert.equal(staleBreakdown.fxSource, 'stale_cache');
+
+  // USD source skips INR conversion and applies 4% directly
+  const usdBreakdown = computeKunalPoPricingBreakdown({
+    sourcePrice: 10,
+    sourceCurrency: 'USD',
+    marginPct: 4,
+    unit: 'kg',
+    fxMeta: null,
+  });
+  assert.ok(usdBreakdown);
+  assert.equal(usdBreakdown.isInrSource, false);
+  assert.equal(usdBreakdown.convertedSourceUsd, 10);
+  assert.equal(usdBreakdown.referencePriceUsd, 10.4);
+  assert.equal(
+    usdBreakdown.narration,
+    'CRM Source: USD 10/kg | India Margin: 4% | Reference Price: USD 10.4000/kg'
+  );
+});
+
+test('6. DB integration (ROLLBACK): SO-2026-0113 -> INQ-26-0142 option 471c0b25, immutable FX snapshot, and Kunal-only RLS', (t) => {
+  const dbUrl = process.env.SUPABASE_DB_URL;
+  if (!dbUrl) {
+    t.skip('SUPABASE_DB_URL not set');
+    return;
+  }
+
+  const sql1 = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/migrations/20261218100000_import_requirements_to_purchase_orders.sql'),
+    'utf8'
+  );
+  const sql2 = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/migrations/20261218110000_po_fx_snapshot_and_so_0113_crm_link.sql'),
+    'utf8'
+  );
+
+  const script = `
+    BEGIN;
+    ${sql1}
+    ${sql2}
+
+    SELECT set_config('request.jwt.claims', json_build_object('sub', '1075a773-bb55-4296-bc71-af2eab9a0780', 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    CREATE TEMP TABLE tmp_so113_pricing ON COMMIT DROP AS
+      SELECT * FROM public.get_kunal_import_requirement_crm_pricing(ARRAY['54f7ee86-8edf-4287-8964-a1e2c180b6a1'::uuid]);
+
+    RESET ROLE;
+    CREATE TEMP TABLE tmp_snap_test ON COMMIT DROP AS
+      WITH sup AS (SELECT id FROM public.suppliers LIMIT 1),
+      ins_po AS (
+        INSERT INTO public.purchase_orders (supplier_id, po_date, currency, exchange_rate, subtotal, total_amount, status, notes, created_by)
+        SELECT sup.id, '2026-12-18', 'USD', 1, 1285.71, 1285.71, 'draft', 'Linked Sales Order(s): SO-2026-0113', '1075a773-bb55-4296-bc71-af2eab9a0780'
+        FROM sup
+        RETURNING id
+      ),
+      ins_item AS (
+        INSERT INTO public.purchase_order_items (po_id, line_number, product_id, description, quantity, unit, unit_price, line_total)
+        SELECT ins_po.id, 1, '8588c9c8-f1e4-4017-834c-e40d8c10da14', 'Choline Bitartrate', 125, 'kg', 10.2857, 1285.71
+        FROM ins_po
+        RETURNING id, po_id
+      ),
+      ins_snap AS (
+        INSERT INTO public.purchase_order_kunal_pricing_snapshots (
+          po_id, po_item_id, import_requirement_id, crm_inquiry_id, crm_pricing_option_id,
+          source_price, source_currency, fx_mode, fx_source, fx_effective_rate,
+          converted_source_usd, india_margin_pct, india_margin_amount_usd, reference_price_usd,
+          applied_unit_price, internal_narration, created_by
+        )
+        SELECT ins_item.po_id, ins_item.id, '54f7ee86-8edf-4287-8964-a1e2c180b6a1',
+               '008d77b7-794d-4939-a1a7-21dd87f8da8e', '471c0b25-60f8-49b3-b916-50899c8bc1a5',
+               900, 'INR', 'auto', 'live', 91,
+               9.8901, 4, 0.3956, 10.2857,
+               10.2857, 'CRM Source: INR 900/kg | FX Rate: 1 USD = INR 91.00 | Converted Source Price: USD 9.8901/kg | India Margin: 4% | Reference Price: USD 10.2857/kg',
+               '1075a773-bb55-4296-bc71-af2eab9a0780'
+        FROM ins_item
+        RETURNING id, po_id, po_item_id
+      )
+      SELECT * FROM ins_snap;
+
+    -- Verify immutability trigger prevents silent FX recalculation/mutation
+    DO $$
+    BEGIN
+      UPDATE public.purchase_order_kunal_pricing_snapshots
+      SET fx_effective_rate = 99.00
+      WHERE po_id = (SELECT po_id FROM tmp_snap_test);
+      RAISE EXCEPTION 'Expected immutability trigger to block update';
+    EXCEPTION WHEN insufficient_privilege THEN
+      -- expected
+    END $$;
+
+    -- Verify non-Kunal user cannot read snapshot rows
+    DO $$
+    DECLARE
+      v_other uuid;
+      v_po_id uuid;
+      v_cnt int;
+    BEGIN
+      SELECT po_id INTO v_po_id FROM tmp_snap_test LIMIT 1;
+      SELECT id INTO v_other FROM public.user_profiles WHERE is_active = true AND lower(email) NOT IN ('kunal@avira.co.id', 'kunal@avira.com') LIMIT 1;
+      PERFORM set_config('request.jwt.claims', json_build_object('sub', v_other, 'role', 'authenticated')::text, true);
+      SET LOCAL ROLE authenticated;
+      SELECT count(*) INTO v_cnt FROM public.purchase_order_kunal_pricing_snapshots WHERE po_id = v_po_id;
+      IF v_cnt <> 0 THEN
+        RAISE EXCEPTION 'Expected 0 snapshot rows for non-Kunal user, got %', v_cnt;
+      END IF;
+      RESET ROLE;
+    END $$;
+
+    SELECT json_build_object(
+      'crm_inquiry_number', (SELECT crm_inquiry_number FROM tmp_so113_pricing LIMIT 1),
+      'crm_pricing_option_id', (SELECT crm_pricing_option_id::text FROM tmp_so113_pricing LIMIT 1),
+      'source_price', (SELECT source_price::numeric FROM tmp_so113_pricing LIMIT 1),
+      'source_currency', (SELECT source_currency FROM tmp_so113_pricing LIMIT 1),
+      'snapshot_rate', (SELECT fx_effective_rate::numeric FROM public.purchase_order_kunal_pricing_snapshots WHERE po_id = (SELECT po_id FROM tmp_snap_test)),
+      'supplier_notes_clean', (SELECT position('India Margin' in coalesce(notes, '')) = 0 FROM public.purchase_orders WHERE id = (SELECT po_id FROM tmp_snap_test))
+    )::text;
+
+    ROLLBACK;
+  `;
+
+  const out = execFileSync('psql', [dbUrl, '-v', 'ON_ERROR_STOP=1', '-At', '-c', script], { encoding: 'utf8' });
+  const jsonLine = out.trim().split('\n').find((l) => l.includes('"crm_pricing_option_id"'));
+  assert.ok(jsonLine, `Expected JSON output from psql, got: ${out}`);
+  const res = JSON.parse(jsonLine);
+
+  assert.equal(res.crm_inquiry_number, 'INQ-26-0142');
+  assert.equal(res.crm_pricing_option_id, '471c0b25-60f8-49b3-b916-50899c8bc1a5');
+  assert.equal(Number(res.source_price), 900);
+  assert.equal(res.source_currency, 'INR');
+  assert.equal(Number(res.snapshot_rate), 91);
+  assert.equal(res.supplier_notes_clean, true);
 });

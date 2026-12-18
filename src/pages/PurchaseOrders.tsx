@@ -20,12 +20,21 @@ import { useErpSyncListener, emitErpSync } from '../utils/erpSyncBus';
 import { useExchangeRatePrompt } from '../components/finance/ExchangeRatePromptModal';
 import { loadAllRouteRecipients, normalizeUniqueEmails } from '../services/sourcingRecipients';
 import {
+  loadPricingConfig,
+  getInrRateMetadata,
+  refreshLiveINRRateForConfig,
+  type PricingConfig,
+  type InrRateMetadata,
+} from '../services/pricingService';
+import {
   buildSupplierPoEmailDraft,
+  computeKunalPoPricingBreakdown,
   computePoLineRequirementSplit,
   isKunalEmail,
   resolvePoSupplierEmailRoute,
   type ImportRequirementPrefillItem,
   type KunalCrmPricingInfo,
+  type KunalPoFxBreakdown,
 } from '../utils/importRequirementPo';
 
 interface Supplier {
@@ -133,6 +142,25 @@ export default function PurchaseOrders() {
   const [editingPO, setEditingPO] = useState<PurchaseOrder | null>(null);
   const [expandedMobilePoId, setExpandedMobilePoId] = useState<string | null>(null);
   const [kunalPricingMap, setKunalPricingMap] = useState<Record<string, KunalCrmPricingInfo>>({});
+  const [pricingConfig, setPricingConfig] = useState<PricingConfig | null>(null);
+  const [fxMetadata, setFxMetadata] = useState<InrRateMetadata | null>(null);
+  const [staleFxConfirmed, setStaleFxConfirmed] = useState(false);
+  const [refreshingFx, setRefreshingFx] = useState(false);
+  const [kunalInternalNarration, setKunalInternalNarration] = useState('');
+  const [kunalSnapshots, setKunalSnapshots] = useState<Array<{
+    po_item_id: string;
+    source_price: number | null;
+    source_currency: string | null;
+    fx_mode: string | null;
+    fx_source: string | null;
+    fx_effective_rate: number | null;
+    converted_source_usd: number | null;
+    india_margin_pct: number;
+    reference_price_usd: number | null;
+    applied_unit_price: number | null;
+    internal_narration: string | null;
+    calculated_at: string;
+  }>>([]);
   const [sendEmailState, setSendEmailState] = useState<{
     po: PurchaseOrder;
     pdfBase64: string;
@@ -216,21 +244,30 @@ export default function PurchaseOrders() {
       clearNavigationData();
       void (async () => {
         const pricingByReqId: Record<string, KunalCrmPricingInfo> = {};
+        let loadedMeta: InrRateMetadata | null = null;
         if (isKunalUser) {
           try {
-            const { data: crmPricing } = await supabase.rpc('get_kunal_import_requirement_crm_pricing', {
-              p_requirement_ids: reqPrefill.map((r) => r.import_requirement_id),
-            });
-            if (Array.isArray(crmPricing)) {
-              for (const row of crmPricing as KunalCrmPricingInfo[]) {
+            const [crmRes, loadedCfg] = await Promise.all([
+              supabase.rpc('get_kunal_import_requirement_crm_pricing', {
+                p_requirement_ids: reqPrefill.map((r) => r.import_requirement_id),
+              }),
+              loadPricingConfig(),
+            ]);
+            if (Array.isArray(crmRes.data)) {
+              for (const row of crmRes.data as KunalCrmPricingInfo[]) {
                 pricingByReqId[row.import_requirement_id] = row;
               }
             }
+            setPricingConfig(loadedCfg);
+            loadedMeta = getInrRateMetadata(loadedCfg);
+            setFxMetadata(loadedMeta);
           } catch {
             // Non-Kunal users or unmigrated DB: keep empty
           }
         }
         setKunalPricingMap(pricingByReqId);
+        setStaleFxConfirmed(false);
+        setKunalSnapshots([]);
 
         // Group by product_id so multiple SO requirements for the same product form one clean PO line,
         // while multiple products form multiple PO lines.
@@ -281,6 +318,29 @@ export default function PurchaseOrders() {
           .filter(Boolean)
           .sort()[0] || '';
         const soNumbers = Array.from(new Set(reqPrefill.map((r) => r.so_number).filter(Boolean))).join(', ');
+
+        const narrationLines: string[] = [];
+        if (isKunalUser) {
+          for (const item of prefilledItems) {
+            const firstReqId = item.requirementLinks?.[0]?.import_requirement_id;
+            const pricing = firstReqId ? pricingByReqId[firstReqId] : undefined;
+            if (pricing?.price_available && pricing.source_price != null) {
+              const bd = computeKunalPoPricingBreakdown({
+                sourcePrice: pricing.source_price,
+                sourceCurrency: pricing.source_currency,
+                marginPct: pricing.margin_pct,
+                unit: item.unit,
+                fxMeta: loadedMeta,
+              });
+              if (bd) {
+                narrationLines.push(
+                  prefilledItems.length > 1 ? `${item.description}: ${bd.narration}` : bd.narration
+                );
+              }
+            }
+          }
+        }
+        setKunalInternalNarration(narrationLines.join('\n'));
 
         setEditingPO(null);
         setFormData({
@@ -475,6 +535,27 @@ export default function PurchaseOrders() {
     try {
       const currentPO = await fetchPurchaseOrderById(po.id);
       setEditingPO(currentPO);
+      setKunalPricingMap({});
+      setFxMetadata(null);
+      setStaleFxConfirmed(false);
+      setKunalSnapshots([]);
+      setKunalInternalNarration('');
+      if (isKunalUser) {
+        try {
+          const { data: snapRows } = await supabase
+            .from('purchase_order_kunal_pricing_snapshots')
+            .select('po_item_id, source_price, source_currency, fx_mode, fx_source, fx_effective_rate, converted_source_usd, india_margin_pct, reference_price_usd, applied_unit_price, internal_narration, calculated_at')
+            .eq('po_id', po.id);
+          if (Array.isArray(snapRows) && snapRows.length > 0) {
+            setKunalSnapshots(snapRows);
+            setKunalInternalNarration(
+              snapRows.map((s) => s.internal_narration).filter(Boolean).join('\n')
+            );
+          }
+        } catch {
+          // Table may not exist yet before migration
+        }
+      }
       setFormData({
         supplier_id: currentPO.supplier_id,
         po_date: currentPO.po_date,
@@ -556,8 +637,78 @@ export default function PurchaseOrders() {
     return { subtotal, tax, total };
   };
 
+  const handleRefreshLiveInrRate = async () => {
+    if (!pricingConfig) return;
+    setRefreshingFx(true);
+    try {
+      const refreshed = await refreshLiveINRRateForConfig(pricingConfig);
+      setPricingConfig(refreshed);
+      const nextMeta = getInrRateMetadata(refreshed);
+      setFxMetadata(nextMeta);
+      setStaleFxConfirmed(false);
+
+      const narrationLines: string[] = [];
+      for (const item of poItems) {
+        const firstReqId = item.requirementLinks?.[0]?.import_requirement_id;
+        const pricing = firstReqId ? kunalPricingMap[firstReqId] : undefined;
+        if (pricing?.price_available && pricing.source_price != null) {
+          const bd = computeKunalPoPricingBreakdown({
+            sourcePrice: pricing.source_price,
+            sourceCurrency: pricing.source_currency,
+            marginPct: pricing.margin_pct,
+            unit: item.unit,
+            fxMeta: nextMeta,
+          });
+          if (bd) {
+            narrationLines.push(
+              poItems.length > 1 ? `${item.description}: ${bd.narration}` : bd.narration
+            );
+          }
+        }
+      }
+      if (narrationLines.length > 0) {
+        setKunalInternalNarration(narrationLines.join('\n'));
+      }
+      showToast({ type: 'success', title: 'FX Rate Refreshed', message: `1 USD = INR ${nextMeta.effectiveRate.toFixed(2)}` });
+    } catch {
+      showToast({ type: 'error', title: 'Refresh Failed', message: 'Could not fetch live INR/USD rate. Confirm stale/fallback rate or update in Price Calculator.' });
+    } finally {
+      setRefreshingFx(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    const lineBreakdowns: Array<{ index: number; pricing: KunalCrmPricingInfo; breakdown: KunalPoFxBreakdown }> = [];
+    if (!editingPO && isKunalUser) {
+      for (let idx = 0; idx < poItems.length; idx++) {
+        const it = poItems[idx];
+        const firstReqId = it.requirementLinks?.[0]?.import_requirement_id;
+        const pricing = firstReqId ? kunalPricingMap[firstReqId] : undefined;
+        if (pricing?.price_available && pricing.source_price != null) {
+          const bd = computeKunalPoPricingBreakdown({
+            sourcePrice: pricing.source_price,
+            sourceCurrency: pricing.source_currency,
+            marginPct: pricing.margin_pct,
+            unit: it.unit,
+            fxMeta: fxMetadata,
+          });
+          if (bd) {
+            lineBreakdowns.push({ index: idx, pricing, breakdown: bd });
+          }
+        }
+      }
+      const hasUnconfirmedStaleInr = lineBreakdowns.some(({ breakdown }) => breakdown.isInrSource && breakdown.isStale) && !staleFxConfirmed;
+      if (hasUnconfirmedStaleInr) {
+        showToast({
+          type: 'error',
+          title: 'Stale or Unavailable FX Rate',
+          message: 'Please refresh the live INR/USD rate or confirm using the stale/fallback rate before saving.',
+        });
+        return;
+      }
+    }
 
     if (!formData.supplier_id) {
       showToast({ type: 'error', title: 'Error', message: t('validation.selectSupplier') });
@@ -727,6 +878,49 @@ export default function PurchaseOrders() {
             .from('purchase_order_requirement_allocations')
             .insert(allocRows);
           if (allocErr) throw allocErr;
+        }
+
+        if (isKunalUser && lineBreakdowns.length > 0) {
+          const snapshotRows = lineBreakdowns
+            .map(({ index, pricing, breakdown }) => {
+              const insertedLine = (insertedItems || []).find((li: { line_number: number }) => li.line_number === index + 1);
+              if (!insertedLine) return null;
+              const item = poItems[index];
+              const firstReqId = item.requirementLinks?.[0]?.import_requirement_id || null;
+              return {
+                po_id: newPO.id,
+                po_item_id: insertedLine.id,
+                import_requirement_id: firstReqId,
+                crm_inquiry_id: pricing.crm_inquiry_id || null,
+                crm_pricing_option_id: pricing.crm_pricing_option_id || null,
+                source_price: breakdown.sourcePrice,
+                source_currency: breakdown.sourceCurrency,
+                fx_mode: breakdown.fxMode,
+                fx_source: breakdown.fxSource,
+                fx_effective_rate: breakdown.effectiveInrRate,
+                fx_cached_rate: breakdown.cachedInrRate,
+                fx_buffer: breakdown.inrBuffer,
+                fx_cached_at: breakdown.cachedAt ? new Date(breakdown.cachedAt).toISOString() : null,
+                fx_is_stale: breakdown.isStale,
+                fx_stale_confirmed: staleFxConfirmed,
+                converted_source_usd: breakdown.convertedSourceUsd,
+                india_margin_pct: breakdown.marginPct,
+                india_margin_amount_usd: breakdown.marginAmountUsd,
+                reference_price_usd: breakdown.referencePriceUsd,
+                applied_unit_price: item.unit_price,
+                internal_narration: kunalInternalNarration || breakdown.narration,
+                calculated_at: breakdown.calculatedAt,
+                created_by: user?.id || null,
+              };
+            })
+            .filter((r): r is NonNullable<typeof r> => r !== null);
+
+          if (snapshotRows.length > 0) {
+            const { error: snapErr } = await supabase
+              .from('purchase_order_kunal_pricing_snapshots')
+              .insert(snapshotRows);
+            if (snapErr) throw snapErr;
+          }
         }
 
         showToast({ type: 'success', title: 'Success', message: t('success.saved') });
@@ -1343,46 +1537,108 @@ export default function PurchaseOrders() {
                             )}
                           </div>
                         </div>
-                        {isKunalUser && (
-                          <div className="p-2 bg-amber-50 border border-amber-200 rounded flex flex-wrap items-center justify-between gap-2">
-                            {kunalPricing?.price_available && kunalPricing.source_price != null ? (
-                              <>
-                                <div className="flex flex-wrap items-center gap-3 text-amber-950">
-                                  <span className="font-semibold">Kunal Confidential CRM Reference:</span>
-                                  <span>
-                                    Original Source Price: <strong className="font-mono">{kunalPricing.source_currency} {kunalPricing.source_price.toLocaleString()}</strong>/{it.unit}
-                                  </span>
-                                  <span>Internal Margin: <strong>{kunalPricing.margin_pct}%</strong></span>
-                                  <span>
-                                    Calculated Price: <strong className="font-mono">{kunalPricing.source_currency} {kunalPricing.calculated_price?.toLocaleString()}</strong>/{it.unit}
-                                  </span>
-                                  {kunalPricing.offered_make && (
-                                    <span className="text-amber-800">Make: {kunalPricing.offered_make}</span>
+                        {isKunalUser && (() => {
+                          const breakdown = !editingPO && kunalPricing?.price_available && kunalPricing.source_price != null
+                            ? computeKunalPoPricingBreakdown({
+                                sourcePrice: kunalPricing.source_price,
+                                sourceCurrency: kunalPricing.source_currency,
+                                marginPct: kunalPricing.margin_pct,
+                                unit: it.unit,
+                                fxMeta: fxMetadata,
+                              })
+                            : null;
+                          const needsStaleConfirm = Boolean(breakdown?.isInrSource && breakdown.isStale && !staleFxConfirmed);
+                          return (
+                            <div className="p-2.5 bg-amber-50 border border-amber-200 rounded space-y-2">
+                              {breakdown ? (
+                                <>
+                                  {breakdown.isInrSource && breakdown.isStale && (
+                                    <div className="p-2 bg-red-50 border border-red-200 rounded text-[11px] text-red-900 flex flex-wrap items-center justify-between gap-2">
+                                      <div>
+                                        <strong>Warning — Stale/Unavailable Live INR Rate:</strong>{' '}
+                                        Using {breakdown.fxSource === 'stale_cache' ? 'cached/fallback' : breakdown.fxSource} rate (1 USD = ₹{breakdown.effectiveInrRate?.toFixed(2)}). Confirm before applying or saving.
+                                      </div>
+                                      <div className="flex items-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => { void handleRefreshLiveInrRate(); }}
+                                          disabled={refreshingFx}
+                                          className="px-2 py-0.5 bg-white border border-red-300 text-red-800 rounded hover:bg-red-100 font-medium disabled:opacity-50"
+                                        >
+                                          {refreshingFx ? 'Refreshing...' : 'Refresh Live Rate'}
+                                        </button>
+                                        <label className="inline-flex items-center gap-1 cursor-pointer font-medium">
+                                          <input
+                                            type="checkbox"
+                                            checked={staleFxConfirmed}
+                                            onChange={(e) => setStaleFxConfirmed(e.target.checked)}
+                                          />
+                                          Confirm stale rate
+                                        </label>
+                                      </div>
+                                    </div>
                                   )}
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const next = [...poItems];
-                                    next[idx] = {
-                                      ...next[idx],
-                                      unit_price: Number(kunalPricing.calculated_price || 0),
-                                    };
-                                    calculateLineTotal(idx, next);
-                                    setPOItems(next);
-                                  }}
-                                  className="px-2 py-0.5 bg-amber-600 text-white rounded hover:bg-amber-700 text-[11px] font-medium"
-                                >
-                                  Use Calculated Price
-                                </button>
-                              </>
-                            ) : (
-                              <span className="text-amber-800">
-                                Kunal Confidential CRM Reference: <strong>Price unavailable</strong> (enter PO unit price manually)
-                              </span>
-                            )}
-                          </div>
-                        )}
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-amber-950">
+                                      <span className="font-semibold">Kunal Confidential CRM Reference:</span>
+                                      <span>
+                                        Original CRM source price:{' '}
+                                        <strong className="font-mono">
+                                          {breakdown.sourceCurrency === 'INR' ? '₹' : `${breakdown.sourceCurrency} `}
+                                          {breakdown.sourcePrice.toLocaleString()}/{breakdown.unit}
+                                        </strong>
+                                      </span>
+                                      {breakdown.isInrSource && breakdown.effectiveInrRate != null && (
+                                        <span>
+                                          Exchange rate:{' '}
+                                          <strong className="font-mono">1 USD = ₹{breakdown.effectiveInrRate.toFixed(2)}</strong>
+                                          <span className="text-[10px] text-amber-800 ml-1">
+                                            ({breakdown.fxMode}{breakdown.inrBuffer ? `, buffer ₹${breakdown.inrBuffer}` : ''})
+                                          </span>
+                                        </span>
+                                      )}
+                                      <span>
+                                        Converted source price:{' '}
+                                        <strong className="font-mono">${breakdown.convertedSourceUsd.toFixed(4)}/{breakdown.unit}</strong>
+                                      </span>
+                                      <span>
+                                        India margin:{' '}
+                                        <strong>{breakdown.marginPct}% (${breakdown.marginAmountUsd.toFixed(4)}/{breakdown.unit})</strong>
+                                      </span>
+                                      <span>
+                                        Final reference price:{' '}
+                                        <strong className="font-mono">${breakdown.referencePriceUsd.toFixed(4)}/{breakdown.unit}</strong>
+                                      </span>
+                                      {kunalPricing?.offered_make && (
+                                        <span className="text-amber-800">Make: {kunalPricing.offered_make}</span>
+                                      )}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={needsStaleConfirm}
+                                      onClick={() => {
+                                        const next = [...poItems];
+                                        next[idx] = {
+                                          ...next[idx],
+                                          unit_price: breakdown.referencePriceUsd,
+                                        };
+                                        calculateLineTotal(idx, next);
+                                        setPOItems(next);
+                                      }}
+                                      className="px-2 py-0.5 bg-amber-600 text-white rounded hover:bg-amber-700 text-[11px] font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                                    >
+                                      Use Reference Price
+                                    </button>
+                                  </div>
+                                </>
+                              ) : (
+                                <span className="text-amber-800">
+                                  Kunal Confidential CRM Reference: <strong>Price unavailable</strong> (enter PO unit price manually)
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     );
                   })}
@@ -1411,6 +1667,30 @@ export default function PurchaseOrders() {
                   />
                 </FloatingField>
               </SapRow>
+
+              {isKunalUser && (kunalInternalNarration || kunalSnapshots.length > 0) && (
+                <div className="p-2.5 bg-amber-50/80 border border-amber-200 rounded space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-semibold text-amber-950">
+                    <span>Internal PO Narration / Remarks (Kunal Only — Excluded from Supplier PDF & Email)</span>
+                    {editingPO && kunalSnapshots.length > 0 && (
+                      <span className="text-[11px] font-normal text-amber-800">
+                        Immutable FX Snapshot ({new Date(kunalSnapshots[0].calculated_at).toLocaleString()})
+                      </span>
+                    )}
+                  </div>
+                  <textarea
+                    name="kunal_internal_narration"
+                    aria-label="Internal PO Narration"
+                    value={kunalInternalNarration}
+                    onChange={(e) => {
+                      if (!editingPO) setKunalInternalNarration(e.target.value);
+                    }}
+                    readOnly={Boolean(editingPO)}
+                    rows={2}
+                    className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-amber-300 rounded text-amber-950"
+                  />
+                </div>
+              )}
 
               <div className="flex justify-end gap-3">
                 <button
