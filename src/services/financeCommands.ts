@@ -184,6 +184,12 @@ export const getReportingUsdRate = async (): Promise<number> => {
 
 export const saveFinanceExpense = (expenseId: string | null, payload: FinanceExpensePayload) => {
   const validation = validateExpenseMandatoryTaxLinkage(payload as any);
+  console.info('[UtilityTrace][saveFinanceExpense]', {
+    expenseId,
+    payloadSupplierId: payload.supplier_id ?? null,
+    isValid: validation.isValid,
+    firstErrorField: validation.firstErrorField ?? null,
+  });
   if (!validation.isValid) {
     throw new Error(validation.firstErrorMessage || 'Please select a Supplier/Payee and complete the required payment details before saving this tax expense.');
   }

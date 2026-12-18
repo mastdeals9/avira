@@ -227,3 +227,83 @@ test('3. DB integration (ROLLBACK): Telkom Internet, Telkom Phone, PLN, and PAM 
   assert.equal(telkomNet.saved_supplier_id, TELKOM_SUPPLIER_ID);
   assert.equal(telkomPhone.saved_supplier_id, TELKOM_SUPPLIER_ID);
 });
+
+test('4. Acceptance test (screenshot values): Telkom Internet 405,150 + PPN 44,567 + Bank Charges 3,000 + Outstanding IDR passes both validation layers and persists in DB', { skip: !getDbUrl() }, () => {
+  const resolvedSupplierId = resolveExpenseSupplierId({
+    isUtilityCategory: true,
+    hideSupplierField: true,
+    isPibExpense: false,
+    showPayeeField: false,
+    isIndividualProvider: false,
+    utilitySupplierId: TELKOM_SUPPLIER_ID,
+    formSupplierId: TELKOM_SUPPLIER_ID,
+  });
+  assert.equal(resolvedSupplierId, TELKOM_SUPPLIER_ID);
+
+  // Layer 1: ExpenseManager pre-save validation
+  const layer1 = validateExpenseMandatoryTaxLinkage({
+    expense_category: 'internet_phone',
+    amount: 405150,
+    ppn_amount: 44567,
+    pph_amount: 0,
+    supplier_id: resolvedSupplierId,
+    payee_id: null,
+    staff_id: null,
+    payment_method: null,
+    bank_account_id: null,
+  });
+  assert.equal(layer1.isValid, true);
+
+  // Layer 2: saveFinanceExpense final payload validation
+  const finalPayload = {
+    expense_category: 'internet_phone',
+    amount: 405150,
+    ppn_amount: 44567,
+    pph_amount: 0,
+    bank_charges_amount: 3000,
+    currency_code: 'IDR',
+    supplier_id: resolvedSupplierId,
+    payee_id: null,
+    staff_id: null,
+    payment_method: null,
+    bank_account_id: null,
+  };
+  const layer2 = validateExpenseMandatoryTaxLinkage(finalPayload);
+  assert.equal(layer2.isValid, true);
+
+  // DB persistence verification inside ROLLBACK
+  const dbUrl = getDbUrl();
+  const sql = `
+    BEGIN;
+    SET LOCAL ROLE authenticated;
+    SELECT set_config('request.jwt.claims', json_build_object('sub', '1075a773-bb55-4296-bc71-af2eab9a0780', 'role', 'authenticated')::text, true);
+
+    WITH ins AS (
+      INSERT INTO public.finance_expenses (
+        voucher_number, expense_category, amount, ppn_amount, ppn_rate, ppn_calc_mode,
+        bank_charges_amount, currency_code, transaction_currency,
+        expense_date, description, supplier_id, payment_method
+      )
+      SELECT
+        'EXP/TEST/UTL-ACCEPT', 'internet_phone', 405150, 44567, 11, 'standard',
+        3000, 'IDR', 'IDR',
+        '2026-12-18', '[PT. TELKOM INDONESIA (PERSERO) · Dec 2026] Acceptance test', u.supplier_id, NULL
+      FROM public.finance_utility_master u
+      WHERE u.id = '56f84fe6-160a-4209-87d6-b0e057ff559f'
+      RETURNING id, supplier_id, amount, ppn_amount, bank_charges_amount, currency_code, payment_method
+    )
+    SELECT row_to_json(ins)::text FROM ins;
+    ROLLBACK;
+  `;
+  const out = execFileSync('psql', [dbUrl, '-v', 'ON_ERROR_STOP=1', '-At', '-c', sql], { encoding: 'utf8' });
+  const jsonLine = out.trim().split('\n').find((l) => l.includes('"supplier_id"'));
+  assert.ok(jsonLine, `Expected JSON row from psql, got: ${out}`);
+  const row = JSON.parse(jsonLine);
+
+  assert.equal(row.supplier_id, TELKOM_SUPPLIER_ID);
+  assert.equal(Number(row.amount), 405150);
+  assert.equal(Number(row.ppn_amount), 44567);
+  assert.equal(Number(row.bank_charges_amount), 3000);
+  assert.equal(row.currency_code, 'IDR');
+  assert.equal(row.payment_method, null);
+});

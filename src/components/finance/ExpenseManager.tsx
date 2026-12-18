@@ -2231,6 +2231,13 @@ export function ExpenseManager({
         utilitySupplierId: preSelectedUtilityRecord?.supplier_id || null,
         formSupplierId: formData.supplier_id || null,
       });
+      console.info('[UtilityTrace][PreSave]', {
+        selectedUtilityId,
+        selectedUtilityRecord: preSelectedUtilityRecord ?? null,
+        utilitySupplierId: preSelectedUtilityRecord?.supplier_id ?? null,
+        formDataSupplierId: formData.supplier_id || null,
+        resolvedSupplierId,
+      });
       const resolvedPayeeId =
         preRules.payee === 'show' || (preRules.providerTypeToggle && providerType === 'individual')
           ? formData.payee_id || null
@@ -2269,6 +2276,11 @@ export function ExpenseManager({
       });
 
       if (!taxValidation.isValid) {
+        console.warn('[UtilityTrace][PreSaveValidationFailed]', {
+          isValid: taxValidation.isValid,
+          firstErrorField: taxValidation.firstErrorField ?? null,
+          resolvedSupplierId,
+        });
         setFieldErrors(taxValidation.errors);
         isSubmittingRef.current = false;
         setIsSubmitting(false);
@@ -3011,6 +3023,13 @@ export function ExpenseManager({
             ? { originating_bank_statement_line_id: selectedBankTransactionId }
             : {}),
         };
+        console.info('[UtilityTrace][ExpenseData]', {
+          selectedUtilityId,
+          selectedUtilityRecord: selectedUtilityRecord ?? null,
+          utilitySupplierId: selectedUtilityRecord?.supplier_id ?? null,
+          formDataSupplierId: formData.supplier_id || null,
+          expenseDataSupplierId: expenseData.supplier_id ?? null,
+        });
         // Ensure new expense is saved without premature posting: const newExpenseId = await saveFinanceExpense(null, newExpensePayload);
         const expenseToSaveId = inFlightExpenseIdRef.current || null;
         const newExpenseId = await saveFinanceExpense(expenseToSaveId, newExpensePayload);
@@ -6094,6 +6113,11 @@ export function ExpenseManager({
                               const mappedCategory = util
                                 ? resolveUtilityExpenseCategory(util.utility_type)
                                 : null;
+                              console.info('[UtilityTrace][SelectChange]', {
+                                selectedUtilityId: val,
+                                selectedUtilityRecord: util ?? null,
+                                utilitySupplierId: util?.supplier_id ?? null,
+                              });
                               setFieldErrors((prev) => ({ ...prev, party: '' }));
                               if (util?.supplier_id) {
                                 handleSupplierSelect(util.supplier_id, {
