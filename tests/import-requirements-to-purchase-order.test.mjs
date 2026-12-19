@@ -176,6 +176,9 @@ test('3. Purchase Order email routing (independent of India/China), draft HTML, 
   assert.match(composerSrc, /deduplicateRecipientsAcrossLists/);
   assert.match(composerSrc, /loadSenderDisplayNames/);
   assert.match(composerSrc, /buildPurchaseOrderEmailHtml/);
+  assert.match(composerSrc, /attachmentUrls/);
+  assert.match(composerSrc, /createSignedUrl/);
+  assert.match(composerSrc, /sendAttemptId/);
   assert.match(composerSrc, /PurchaseOrderPdfCanvasPreview/);
   assert.match(composerSrc, /window\.open\(url,\s*'_blank'\)/);
   assert.doesNotMatch(composerSrc, /window\.open\([^)]*noopener/);

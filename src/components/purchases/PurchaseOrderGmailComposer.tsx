@@ -495,6 +495,46 @@ export function PurchaseOrderGmailComposer({
         ? DOMPurify.sanitize(editorRef.current.innerHTML, { ADD_ATTR: ['target'] })
         : sanitizedHtml;
 
+      // Upload the exact validated PDF bytes to crm-documents storage and send via signed attachmentUrls
+      // (matches GmailLikeComposer.tsx and avoids oversized raw base64 JSON payloads to send-bulk-email).
+      const attachmentUrls: Array<{
+        url: string;
+        filename: string;
+        mimeType: string;
+        storagePath: string;
+      }> = [];
+      if (pdfAttached && pdfValidation.valid && pdfValidation.bytes) {
+        const safeFolder = userId || 'po';
+        const storagePath = `email-attachments/${safeFolder}/${Date.now()}_${pdfFileName}`;
+        const pdfBlob = createPdfBlob(pdfValidation.bytes);
+        const { error: uploadErr } = await supabase.storage
+          .from('crm-documents')
+          .upload(storagePath, pdfBlob, {
+            contentType: 'application/pdf',
+            upsert: false,
+          });
+        if (uploadErr) {
+          throw new Error(`Failed to upload ${pdfFileName} for sending: ${uploadErr.message}`);
+        }
+        const { data: signedData, error: signedErr } = await supabase.storage
+          .from('crm-documents')
+          .createSignedUrl(storagePath, 3600);
+        if (signedErr || !signedData?.signedUrl) {
+          throw new Error(`Failed to create signed URL for ${pdfFileName}: ${signedErr?.message || 'Unknown error'}`);
+        }
+        attachmentUrls.push({
+          url: signedData.signedUrl,
+          filename: pdfFileName,
+          mimeType: 'application/pdf',
+          storagePath,
+        });
+      }
+
+      const sendAttemptId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `po-${po.id}-${Date.now()}`;
+
       const { data: fnData, error: fnErr } = await supabase.functions.invoke('send-bulk-email', {
         body: {
           requiredSenderEmail: SENDER_EMAIL,
@@ -510,21 +550,33 @@ export function PurchaseOrderGmailComposer({
           subject: subject.trim() || initialSubject,
           body: currentHtml,
           isHtml: true,
-          attachments: pdfAttached && pdfValidation.valid
-            ? [
-                {
-                  filename: pdfFileName,
-                  mimeType: 'application/pdf',
-                  data: pdfBase64,
-                },
-              ]
-            : [],
+          attachmentUrls,
+          sendAttemptId,
         },
       });
 
       if (fnErr || !fnData?.success) {
-        const edgeErrMsg = fnData?.error || fnErr?.message || 'Failed to send PO email via Gmail.';
-        throw new Error(edgeErrMsg);
+        let edgeErrMsg = fnData?.error || '';
+        if (!edgeErrMsg && fnErr) {
+          const ctx = (fnErr as { context?: Response }).context;
+          if (ctx && typeof ctx.text === 'function') {
+            const status = ctx.status;
+            const rawText = await ctx.text().catch(() => '');
+            let parsedMsg = '';
+            try {
+              const parsed = JSON.parse(rawText);
+              parsedMsg = parsed?.error || parsed?.message || '';
+            } catch {
+              parsedMsg = rawText.slice(0, 300);
+            }
+            edgeErrMsg = parsedMsg
+              ? `[HTTP ${status}] ${parsedMsg}`
+              : `[HTTP ${status}] ${fnErr.message}`;
+          } else {
+            edgeErrMsg = fnErr.message || 'Failed to send PO email via Gmail.';
+          }
+        }
+        throw new Error(edgeErrMsg || 'Failed to send PO email via Gmail.');
       }
 
       const nowIso = new Date().toISOString();
