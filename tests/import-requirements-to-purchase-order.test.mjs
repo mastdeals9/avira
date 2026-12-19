@@ -10,9 +10,11 @@ import {
   computePoLineRequirementSplit,
   decodeAndValidatePdfBase64,
   estimateBase64FileSize,
+  filterExternalSupplierEmailCandidates,
   formatFileSize,
   formatPoPdfFilename,
   formatPoStatusLabel,
+  isInternalAviraEmail,
   isKunalEmail,
   resolvePoSupplierEmailRoute,
 } from '../src/utils/importRequirementPo.ts';
@@ -147,7 +149,25 @@ test('3. Purchase Order email routing (independent of India/China), draft HTML, 
   assert.match(emailFmtSrc, /buildCompanySignature/);
   assert.match(emailFmtSrc, /We are pleased to place our purchase order/);
 
-  // Send Email in Gmail composer uses kunal@avira.co.id, CRM deduplication, PDF preview/open/download, and never offered_make
+  // External supplier candidate filter excludes internal Avira addresses & preserves source labels
+  assert.equal(isInternalAviraEmail('kunal@avira.co.id'), true);
+  assert.equal(isInternalAviraEmail('sales@sapharmajaya.co.id'), true);
+  assert.equal(isInternalAviraEmail('aanvi@anzen.co.in'), false);
+  const filteredCandidates = filterExternalSupplierEmailCandidates({
+    candidates: [
+      { email: 'kunal@avira.co.id', sourceLabel: 'Linked inquiry email history (INQ-26-0142)' },
+      { email: 'sales@sapharmajaya.co.id', sourceLabel: 'CRM contact (PT Shubham Anzen Pharma Jaya)' },
+      { email: 'aanvi@anzen.co.in', sourceLabel: 'Linked inquiry email history (INQ-26-0142)' },
+      { email: 'devansh@shubham.co.in', sourceLabel: 'Linked inquiry email history (INQ-26-0142)' },
+    ],
+    excludeEmails: ['kunal@avira.co.id'],
+  });
+  assert.deepEqual(filteredCandidates, [
+    { email: 'aanvi@anzen.co.in', sourceLabel: 'Linked inquiry email history (INQ-26-0142)' },
+    { email: 'devansh@shubham.co.in', sourceLabel: 'Linked inquiry email history (INQ-26-0142)' },
+  ]);
+
+  // Send Email in Gmail composer uses kunal@avira.co.id, PDF.js preview, Safari-safe open, and never blocks internal test send
   const composerSrc = read('src/components/purchases/PurchaseOrderGmailComposer.tsx');
   assert.match(composerSrc, /const SENDER_EMAIL = 'kunal@avira\.co\.id'/);
   assert.match(composerSrc, /requiredSenderEmail:\s*SENDER_EMAIL/);
@@ -156,7 +176,11 @@ test('3. Purchase Order email routing (independent of India/China), draft HTML, 
   assert.match(composerSrc, /deduplicateRecipientsAcrossLists/);
   assert.match(composerSrc, /loadSenderDisplayNames/);
   assert.match(composerSrc, /buildPurchaseOrderEmailHtml/);
-  assert.match(composerSrc, /<object/);
+  assert.match(composerSrc, /PurchaseOrderPdfCanvasPreview/);
+  assert.match(composerSrc, /window\.open\(url,\s*'_blank'\)/);
+  assert.doesNotMatch(composerSrc, /window\.open\([^)]*noopener/);
+  assert.match(composerSrc, /Supplier email not available\. Please enter recipient email\./);
+  assert.doesNotMatch(composerSrc, /hasExternalOrAddedRecipient/);
   assert.match(composerSrc, /Open PDF in New Tab/);
   assert.match(composerSrc, /Download PDF/);
   assert.doesNotMatch(composerSrc, /\.ilike\(['"]offered_make['"]/);

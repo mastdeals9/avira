@@ -294,6 +294,41 @@ export function buildSupplierPoEmailDraft(params: {
   return { subject, body, htmlBody };
 }
 
+const INTERNAL_SENDER_DOMAINS = ['@avira.co.id', '@avira.com', '@sapharmajaya.co.id'];
+
+export interface SupplierEmailCandidate {
+  email: string;
+  sourceLabel: string;
+}
+
+export function isInternalAviraEmail(email: string): boolean {
+  const lower = (email || '').trim().toLowerCase();
+  if (!lower) return false;
+  return INTERNAL_SENDER_DOMAINS.some((domain) => lower.endsWith(domain));
+}
+
+export function filterExternalSupplierEmailCandidates(params: {
+  candidates: Array<{ email: string; sourceLabel: string }>;
+  excludeEmails?: string[];
+}): SupplierEmailCandidate[] {
+  const excluded = new Set(
+    (params.excludeEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean)
+  );
+  const seen = new Set<string>();
+  const out: SupplierEmailCandidate[] = [];
+
+  for (const item of params.candidates) {
+    const raw = (item.email || '').trim();
+    if (!raw || !raw.includes('@')) continue;
+    const lower = raw.toLowerCase();
+    if (isInternalAviraEmail(lower)) continue;
+    if (excluded.has(lower) || seen.has(lower)) continue;
+    seen.add(lower);
+    out.push({ email: raw, sourceLabel: item.sourceLabel });
+  }
+  return out;
+}
+
 export function formatPoPdfFilename(poNumber: string): string {
   const trimmed = (poNumber || '').trim();
   if (!trimmed) return 'PO.pdf';

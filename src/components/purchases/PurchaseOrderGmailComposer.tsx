@@ -11,6 +11,7 @@ import {
   FileText,
   Italic,
   List,
+  Loader2,
   Maximize2,
   Minimize2,
   Paperclip,
@@ -34,10 +35,13 @@ import { FALLBACK_COMPANY, type CompanySnapshot } from '../../types/company';
 import {
   buildSupplierPoEmailDraft,
   decodeAndValidatePdfBase64,
+  filterExternalSupplierEmailCandidates,
   formatFileSize,
   formatPoPdfFilename,
   resolvePoSupplierEmailRoute,
+  type SupplierEmailCandidate,
 } from '../../utils/importRequirementPo';
+import { PurchaseOrderPdfCanvasPreview } from './PurchaseOrderPdfCanvasPreview';
 
 export interface PurchaseOrderGmailComposerProps {
   po: {
@@ -75,6 +79,12 @@ export interface PurchaseOrderGmailComposerProps {
 }
 
 const SENDER_EMAIL = 'kunal@avira.co.id';
+
+function createPdfBlob(bytes: Uint8Array): Blob {
+  const copy = new Uint8Array(bytes.length);
+  copy.set(bytes);
+  return new Blob([copy], { type: 'application/pdf' });
+}
 
 export function PurchaseOrderGmailComposer({
   po,
@@ -151,13 +161,15 @@ export function PurchaseOrderGmailComposer({
   const [pdfAttached, setPdfAttached] = useState(true);
   const [showPdfPreview, setShowPdfPreview] = useState(true);
   const [sending, setSending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [gmailStatus, setGmailStatus] = useState<'checking' | 'connected' | 'disconnected'>('checking');
   const [supplierEmailMissing, setSupplierEmailMissing] = useState(!existingSupplierEmail);
-  const [discoveredEmails, setDiscoveredEmails] = useState<string[]>([]);
+  const [discoveredCandidates, setDiscoveredCandidates] = useState<SupplierEmailCandidate[]>([]);
   const [selectedDiscoveredEmail, setSelectedDiscoveredEmail] = useState<string>('');
   const [savingSupplierEmail, setSavingSupplierEmail] = useState(false);
 
+  const modalRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const bodyEditedRef = useRef(false);
   const toEditedRef = useRef(false);
@@ -166,26 +178,7 @@ export function PurchaseOrderGmailComposer({
 
   const pdfFileName = useMemo(() => formatPoPdfFilename(po.po_number), [po.po_number]);
 
-  // Build one Blob URL from the exact validated PDF bytes so Preview, Open, Download, and Email Attachment are 100% identical
-  const pdfBlobUrl = useMemo(() => {
-    if (!pdfValidation.valid || !pdfValidation.bytes) return null;
-    try {
-      const copy = new Uint8Array(pdfValidation.bytes.length);
-      copy.set(pdfValidation.bytes);
-      const blob = new Blob([copy], { type: 'application/pdf' });
-      return URL.createObjectURL(blob);
-    } catch {
-      return null;
-    }
-  }, [pdfValidation]);
-
-  useEffect(() => {
-    return () => {
-      if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
-    };
-  }, [pdfBlobUrl]);
-
-  // Load PO recipients, CRM sender display name, company snapshot, and verify Gmail connection
+  // Load PO default recipients, CRM sender display name, company snapshot, and verify Gmail connection
   useEffect(() => {
     let active = true;
 
@@ -199,7 +192,10 @@ export function PurchaseOrderGmailComposer({
             .select('company_name, company_address, company_email, company_phone, company_npwp')
             .limit(1)
             .maybeSingle()
-            .then(({ data }) => (data ? (data as unknown as CompanySnapshot) : FALLBACK_COMPANY), () => FALLBACK_COMPANY),
+            .then(
+              ({ data }) => (data ? (data as unknown as CompanySnapshot) : FALLBACK_COMPANY),
+              () => FALLBACK_COMPANY
+            ),
     ]).then(([routeRecipients, displayNames, resolvedCompany]) => {
       if (!active) return;
 
@@ -233,63 +229,94 @@ export function PurchaseOrderGmailComposer({
       .select('email_address, is_connected')
       .ilike('email_address', SENDER_EMAIL)
       .maybeSingle()
-      .then(({ data, error }) => {
-        if (!active) return;
-        setGmailStatus(!error && data?.is_connected ? 'connected' : 'disconnected');
-      }, () => {
-        if (active) setGmailStatus('disconnected');
-      });
+      .then(
+        ({ data, error }) => {
+          if (!active) return;
+          setGmailStatus(!error && data?.is_connected ? 'connected' : 'disconnected');
+        },
+        () => {
+          if (active) setGmailStatus('disconnected');
+        }
+      );
 
-    // Discover verified supplier emails ONLY when supplier master email is blank,
-    // using CRM contacts & linked PO->CRM inquiry email history (never offered_make).
+    // Discover external supplier email candidates ONLY when supplier master email is blank.
+    // Excludes kunal@avira.co.id and all internal Avira sender addresses.
+    // Never auto-assigns or auto-saves an unconfirmed candidate.
     if (!existingSupplierEmail && (supplierName || po.id)) {
       const safeName = supplierName.replace(/[%_,()]/g, ' ').trim();
       void (async () => {
-        const rawList: string[] = [];
-        if (safeName.length >= 3) {
-          const { data: contacts } = await supabase
-            .from('crm_contacts')
-            .select('email')
-            .ilike('company_name', `%${safeName}%`)
-            .not('email', 'is', null)
-            .limit(10);
-          for (const row of (contacts || []) as Array<{ email?: string | null }>) {
-            if (row.email) rawList.push(...row.email.split(/[,;\n]+/));
-          }
-        }
+        const rawCandidates: Array<{ email: string; sourceLabel: string }> = [];
 
+        // 1. Prioritize incoming external sender addresses from the PO's linked CRM inquiry history
         const { data: allocs } = await supabase
           .from('purchase_order_requirement_allocations')
-          .select('crm_inquiry_id')
+          .select('crm_inquiry_id, crm_inquiries(inquiry_number)')
           .eq('po_id', po.id)
           .not('crm_inquiry_id', 'is', null);
 
-        const inquiryIds = Array.from(
-          new Set(
-            ((allocs || []) as Array<{ crm_inquiry_id?: string | null }>)
-              .map((a) => a.crm_inquiry_id)
-              .filter((id): id is string => Boolean(id))
-          )
-        );
+        const inqLabelById = new Map<string, string>();
+        for (const a of (allocs || []) as Array<{
+          crm_inquiry_id?: string | null;
+          crm_inquiries?: { inquiry_number?: string | null } | Array<{ inquiry_number?: string | null }> | null;
+        }>) {
+          if (!a.crm_inquiry_id) continue;
+          const rel = Array.isArray(a.crm_inquiries) ? a.crm_inquiries[0] : a.crm_inquiries;
+          inqLabelById.set(
+            a.crm_inquiry_id,
+            rel?.inquiry_number ? `Linked inquiry email history (${rel.inquiry_number})` : 'Linked inquiry email history'
+          );
+        }
+
+        const inquiryIds = Array.from(inqLabelById.keys());
         if (inquiryIds.length > 0) {
           const { data: reviews } = await supabase
             .from('kunal_ai_email_reviews')
-            .select('from_email')
+            .select('from_email, matched_inquiry_id')
             .in('matched_inquiry_id', inquiryIds)
             .not('from_email', 'is', null)
+            .limit(20);
+          for (const row of (reviews || []) as Array<{
+            from_email?: string | null;
+            matched_inquiry_id?: string | null;
+          }>) {
+            if (!row.from_email) continue;
+            const m = row.from_email.match(/<([^>]+)>/);
+            const emailAddr = (m ? m[1] : row.from_email).trim();
+            const sourceLabel =
+              (row.matched_inquiry_id && inqLabelById.get(row.matched_inquiry_id)) ||
+              'Linked inquiry email history';
+            rawCandidates.push({ email: emailAddr, sourceLabel });
+          }
+        }
+
+        // 2. Also check CRM contacts matching supplier company name
+        if (safeName.length >= 3) {
+          const { data: contacts } = await supabase
+            .from('crm_contacts')
+            .select('email, company_name')
+            .ilike('company_name', `%${safeName}%`)
+            .not('email', 'is', null)
             .limit(10);
-          for (const row of (reviews || []) as Array<{ from_email?: string | null }>) {
-            if (row.from_email) {
-              const m = row.from_email.match(/<([^>]+)>/);
-              rawList.push(m ? m[1] : row.from_email);
+          for (const row of (contacts || []) as Array<{ email?: string | null; company_name?: string | null }>) {
+            if (!row.email) continue;
+            const label = row.company_name ? `CRM contact (${row.company_name})` : 'CRM supplier contact';
+            for (const part of row.email.split(/[,;\n]+/)) {
+              if (part.trim()) {
+                rawCandidates.push({ email: part.trim(), sourceLabel: label });
+              }
             }
           }
         }
 
         if (!active) return;
-        const unique = normalizeUniqueEmails(rawList);
-        setDiscoveredEmails(unique);
-        if (unique.length > 0) setSelectedDiscoveredEmail(unique[0]);
+        const filtered = filterExternalSupplierEmailCandidates({
+          candidates: rawCandidates,
+          excludeEmails: [SENDER_EMAIL],
+        });
+        setDiscoveredCandidates(filtered);
+        if (filtered.length > 0) {
+          setSelectedDiscoveredEmail(filtered[0].email);
+        }
       })();
     }
 
@@ -313,50 +340,83 @@ export function PurchaseOrderGmailComposer({
     }
   };
 
+  /**
+   * Safari-safe Open PDF in New Tab:
+   * Never pass `noopener,noreferrer` when opening a same-origin blob: URL in Safari/WebKit,
+   * because that isolates the new tab and triggers `WebKitBlobResource error 1`.
+   */
   const handleOpenPdfNewTab = () => {
-    if (!pdfBlobUrl) {
-      showToast({
-        type: 'error',
-        title: 'PDF Unavailable',
-        message: pdfValidation.error || 'Could not open PDF.',
-      });
+    setActionError(null);
+    if (!pdfValidation.valid || !pdfValidation.bytes) {
+      const msg = pdfValidation.error || 'PDF data is invalid and cannot be opened.';
+      setActionError(msg);
+      showToast({ type: 'error', title: 'PDF Unavailable', message: msg });
       return;
     }
-    window.open(pdfBlobUrl, '_blank', 'noopener,noreferrer');
+    try {
+      const blob = createPdfBlob(pdfValidation.bytes);
+      const url = URL.createObjectURL(blob);
+      const win = window.open(url, '_blank');
+      if (!win) {
+        URL.revokeObjectURL(url);
+        const msg = 'Browser blocked opening the PDF in a new tab. Please allow pop-ups or use Download PDF.';
+        setActionError(msg);
+        showToast({ type: 'error', title: 'Pop-up Blocked', message: msg });
+        return;
+      }
+      // Keep the blob URL alive long enough for Safari to finish loading the PDF viewer
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to open PDF in a new tab.';
+      setActionError(msg);
+      showToast({ type: 'error', title: 'Open PDF Failed', message: msg });
+    }
   };
 
   const handleDownloadPdf = () => {
-    if (!pdfBlobUrl) {
-      showToast({
-        type: 'error',
-        title: 'PDF Unavailable',
-        message: pdfValidation.error || 'Could not download PDF.',
-      });
+    setActionError(null);
+    if (!pdfValidation.valid || !pdfValidation.bytes) {
+      const msg = pdfValidation.error || 'PDF data is invalid and cannot be downloaded.';
+      setActionError(msg);
+      showToast({ type: 'error', title: 'PDF Unavailable', message: msg });
       return;
     }
-    const a = document.createElement('a');
-    a.href = pdfBlobUrl;
-    a.download = pdfFileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    try {
+      const blob = createPdfBlob(pdfValidation.bytes);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = pdfFileName;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      // Delay revocation so Safari finishes reading the blob stream before cleanup
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to download PDF.';
+      setActionError(msg);
+      showToast({ type: 'error', title: 'Download Failed', message: msg });
+    }
   };
 
   const handleUseDiscoveredEmail = (email: string) => {
     const merged = normalizeUniqueEmails([email, ...toEmail.split(/[,;\n]+/)]);
     toEditedRef.current = true;
     setToEmail(merged.join(', '));
+    setActionError(null);
   };
 
   const handleSaveDiscoveredToSupplier = async (email: string) => {
     if (!po.supplier_id || existingSupplierEmail) return;
     setSavingSupplierEmail(true);
+    setActionError(null);
     try {
       const { error } = await supabase
         .from('suppliers')
         .update({ email })
         .eq('id', po.supplier_id)
-        .is('email', null);
+        .or('email.is.null,email.eq.');
       if (error) throw error;
       setSupplierEmailMissing(false);
       handleUseDiscoveredEmail(email);
@@ -368,47 +428,46 @@ export function PurchaseOrderGmailComposer({
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to save supplier email';
+      setActionError(msg);
       showToast({ type: 'error', title: 'Error', message: msg });
     } finally {
       setSavingSupplierEmail(false);
     }
   };
 
+  const readFieldWithPendingDraft = (stateVal: string, inputName: string): string => {
+    const inputEl = modalRef.current?.querySelector<HTMLInputElement>(`input[name="${inputName}"]`);
+    const draft = (inputEl?.value || '').trim();
+    return draft ? `${stateVal},${draft}` : stateVal;
+  };
+
   const handleSend = async () => {
-    const rawTo = normalizeUniqueEmails(toEmail.split(/[,;\n]+/));
+    setActionError(null);
+
+    // Include any typed-but-not-yet-committed draft text in To/Cc/Bcc (normal Gmail behaviour)
+    const effectiveToRaw = readFieldWithPendingDraft(toEmail, 'po_to_email');
+    const effectiveCcRaw = readFieldWithPendingDraft(ccEmail, 'po_cc_email');
+    const effectiveBccRaw = readFieldWithPendingDraft(bccEmail, 'po_bcc_email');
+
+    const rawTo = normalizeUniqueEmails(effectiveToRaw.split(/[,;\n]+/));
     if (rawTo.length === 0) {
-      showToast({
-        type: 'error',
-        title: 'Missing Recipient',
-        message: 'Please enter at least one valid TO email address.',
-      });
+      const msg = 'Please enter at least one valid TO email address.';
+      setActionError(msg);
+      showToast({ type: 'error', title: 'Missing Recipient', message: msg });
       return;
     }
 
-    const rawCc = normalizeUniqueEmails(ccEmail.split(/[,;\n]+/));
-    const rawBcc = normalizeUniqueEmails(bccEmail.split(/[,;\n]+/));
+    // Keep state synced with any committed draft
+    if (rawTo.join(', ') !== toEmail) setToEmail(rawTo.join(', '));
+
+    const rawCc = normalizeUniqueEmails(effectiveCcRaw.split(/[,;\n]+/));
+    const rawBcc = normalizeUniqueEmails(effectiveBccRaw.split(/[,;\n]+/));
     const deduped = deduplicateRecipientsAcrossLists({ to: rawTo, cc: rawCc, bcc: rawBcc });
 
-    if (supplierEmailMissing) {
-      const hasExternalOrAddedRecipient = deduped.to.some(
-        (addr) => !addr.toLowerCase().endsWith('@avira.co.id')
-      );
-      if (!hasExternalOrAddedRecipient) {
-        showToast({
-          type: 'error',
-          title: 'Supplier Email Missing',
-          message: 'The selected supplier has no email on file. Enter or select a verified supplier email in To before sending.',
-        });
-        return;
-      }
-    }
-
     if (pdfAttached && !pdfValidation.valid) {
-      showToast({
-        type: 'error',
-        title: 'Invalid PO PDF',
-        message: pdfValidation.error || 'Cannot attach an invalid PDF.',
-      });
+      const msg = pdfValidation.error || 'Cannot attach an invalid PDF.';
+      setActionError(msg);
+      showToast({ type: 'error', title: 'Invalid PO PDF', message: msg });
       return;
     }
 
@@ -464,7 +523,8 @@ export function PurchaseOrderGmailComposer({
       });
 
       if (fnErr || !fnData?.success) {
-        throw new Error(fnData?.error || fnErr?.message || 'Failed to send PO email');
+        const edgeErrMsg = fnData?.error || fnErr?.message || 'Failed to send PO email via Gmail.';
+        throw new Error(edgeErrMsg);
       }
 
       const nowIso = new Date().toISOString();
@@ -489,20 +549,24 @@ export function PurchaseOrderGmailComposer({
       showToast({
         type: 'success',
         title: 'PO Email Sent',
-        message: `Sent ${pdfFileName} from ${SENDER_EMAIL}.`,
+        message: `Sent ${pdfFileName} from ${SENDER_EMAIL} to ${deduped.to.join(', ')}.`,
       });
       onSent();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to send PO email';
+      setActionError(msg);
       showToast({ type: 'error', title: 'Send Failed', message: msg });
     } finally {
       setSending(false);
     }
   };
 
+  const selectedCandidate = discoveredCandidates.find((c) => c.email === selectedDiscoveredEmail) || discoveredCandidates[0];
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-0 sm:p-4">
       <div
+        ref={modalRef}
         className={`bg-white flex flex-col shadow-2xl border border-gray-200 overflow-hidden transition-all ${
           fullscreen
             ? 'w-full h-full rounded-none'
@@ -565,7 +629,7 @@ export function PurchaseOrderGmailComposer({
           </div>
         </div>
 
-        {/* Warnings & Discovered Email Banners */}
+        {/* Duplicate-Send Confirmation Banner */}
         {po.supplier_email_status === 'sent' && (
           <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 flex items-center gap-2 shrink-0">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
@@ -578,24 +642,23 @@ export function PurchaseOrderGmailComposer({
           </div>
         )}
 
+        {/* Non-blocking Missing Supplier Email Warning */}
         {supplierEmailMissing && (
-          <div className="px-4 py-2 bg-red-50 border-b border-red-200 text-xs text-red-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-              <span>
-                <strong>Supplier email missing:</strong> {supplierName || 'This supplier'} has no email in Supplier Master. Enter or select a verified supplier email in <strong>To</strong> before sending.
-              </span>
-            </div>
+          <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 flex items-center gap-2 shrink-0">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>Supplier email not available. Please enter recipient email.</span>
           </div>
         )}
 
-        {supplierEmailMissing && discoveredEmails.length > 0 && (
+        {/* Optional External Supplier Email Candidates (never includes Avira internal addresses) */}
+        {supplierEmailMissing && discoveredCandidates.length > 0 && selectedCandidate && (
           <div className="px-4 py-2 bg-blue-50 border-b border-blue-200 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium">Verified contact email(s) found for this supplier/inquiry:</span>
-              {discoveredEmails.length === 1 ? (
-                <span className="font-mono bg-white px-2 py-0.5 rounded border border-blue-200">
-                  {discoveredEmails[0]}
+              <span className="font-medium">Suggested external contact(s):</span>
+              {discoveredCandidates.length === 1 ? (
+                <span className="inline-flex items-center gap-1.5 font-mono bg-white px-2 py-0.5 rounded border border-blue-200">
+                  {selectedCandidate.email}
+                  <span className="font-sans text-[10px] text-blue-700">({selectedCandidate.sourceLabel})</span>
                 </span>
               ) : (
                 <select
@@ -603,9 +666,9 @@ export function PurchaseOrderGmailComposer({
                   onChange={(e) => setSelectedDiscoveredEmail(e.target.value)}
                   className="px-2 py-0.5 bg-white border border-blue-300 rounded text-xs"
                 >
-                  {discoveredEmails.map((em) => (
-                    <option key={em} value={em}>
-                      {em}
+                  {discoveredCandidates.map((c) => (
+                    <option key={c.email} value={c.email}>
+                      {c.email} — {c.sourceLabel}
                     </option>
                   ))}
                 </select>
@@ -614,7 +677,7 @@ export function PurchaseOrderGmailComposer({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => handleUseDiscoveredEmail(selectedDiscoveredEmail || discoveredEmails[0])}
+                onClick={() => handleUseDiscoveredEmail(selectedCandidate.email)}
                 className="px-2 py-0.5 bg-white border border-blue-300 text-blue-800 rounded hover:bg-blue-100 text-[11px] font-medium"
               >
                 Use in To
@@ -623,7 +686,7 @@ export function PurchaseOrderGmailComposer({
                 type="button"
                 disabled={savingSupplierEmail}
                 onClick={() => {
-                  void handleSaveDiscoveredToSupplier(selectedDiscoveredEmail || discoveredEmails[0]);
+                  void handleSaveDiscoveredToSupplier(selectedCandidate.email);
                 }}
                 className="px-2 py-0.5 bg-blue-600 text-white rounded hover:bg-blue-700 text-[11px] font-medium disabled:opacity-50"
               >
@@ -644,8 +707,9 @@ export function PurchaseOrderGmailComposer({
               onChange={(val) => {
                 toEditedRef.current = true;
                 setToEmail(val);
+                setActionError(null);
               }}
-              placeholder="Recipients (supplier name, contact, or email)"
+              placeholder="Enter any valid email (e.g. supplier@company.com)"
             />
             <div className="flex gap-2 ml-2 shrink-0">
               <button
@@ -710,7 +774,7 @@ export function PurchaseOrderGmailComposer({
           </div>
         </div>
 
-        {/* Rich Text Editor + Embedded PDF Preview Split Pane */}
+        {/* Rich Text Editor + Safari-Safe PDF.js Canvas Preview Split Pane */}
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
           <div className={`flex flex-col min-h-0 min-w-0 overflow-hidden ${showPdfPreview ? 'lg:w-1/2 border-b lg:border-b-0 lg:border-r border-gray-200' : 'w-full'}`}>
             <div className="px-4 py-1.5 border-b border-gray-100 bg-gray-50/70 flex items-center gap-1 shrink-0">
@@ -773,7 +837,7 @@ export function PurchaseOrderGmailComposer({
                   <button
                     type="button"
                     onClick={handleOpenPdfNewTab}
-                    disabled={!pdfBlobUrl}
+                    disabled={!pdfValidation.valid}
                     className="inline-flex items-center gap-1 px-2 py-0.5 bg-white border border-gray-300 rounded hover:bg-gray-50 text-[11px] font-medium disabled:opacity-50"
                   >
                     <ExternalLink className="w-3 h-3" />
@@ -782,7 +846,7 @@ export function PurchaseOrderGmailComposer({
                   <button
                     type="button"
                     onClick={handleDownloadPdf}
-                    disabled={!pdfBlobUrl}
+                    disabled={!pdfValidation.valid}
                     className="inline-flex items-center gap-1 px-2 py-0.5 bg-white border border-gray-300 rounded hover:bg-gray-50 text-[11px] font-medium disabled:opacity-50"
                   >
                     <Download className="w-3 h-3" />
@@ -797,38 +861,11 @@ export function PurchaseOrderGmailComposer({
                   </button>
                 </div>
               </div>
-              {pdfBlobUrl && pdfValidation.valid ? (
-                <object
-                  data={pdfBlobUrl}
-                  type="application/pdf"
-                  aria-label={`Preview ${pdfFileName}`}
-                  className="w-full flex-1 min-h-[380px] bg-white"
-                >
-                  <iframe
-                    title={`Preview ${pdfFileName}`}
-                    src={pdfBlobUrl}
-                    className="w-full h-full min-h-[380px] border-0 bg-white"
-                  />
-                  <div className="p-4 text-xs text-gray-700 space-y-2">
-                    <p>Inline PDF preview is not supported in this browser view.</p>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={handleOpenPdfNewTab}
-                        className="px-2.5 py-1 bg-blue-600 text-white rounded text-xs font-medium"
-                      >
-                        Open PDF in New Tab
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDownloadPdf}
-                        className="px-2.5 py-1 bg-white border border-gray-300 rounded text-xs font-medium"
-                      >
-                        Download PDF
-                      </button>
-                    </div>
-                  </div>
-                </object>
+              {pdfValidation.valid && pdfValidation.bytes ? (
+                <PurchaseOrderPdfCanvasPreview
+                  bytes={pdfValidation.bytes}
+                  fileName={pdfFileName}
+                />
               ) : (
                 <div className="flex-1 flex flex-col items-center justify-center text-xs text-red-700 p-4 text-center gap-1">
                   <AlertTriangle className="w-5 h-5" />
@@ -839,6 +876,24 @@ export function PurchaseOrderGmailComposer({
             </div>
           )}
         </div>
+
+        {/* Inline Error Banner (never fails silently) */}
+        {actionError && (
+          <div className="px-4 py-2 bg-red-50 border-t border-red-200 text-xs text-red-800 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+              <span>{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-red-500 hover:text-red-800"
+              aria-label="Dismiss error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Attachment Chip Area */}
         <div className="px-4 py-2 border-t border-gray-200 bg-gray-50/50 flex flex-wrap items-center gap-2 shrink-0">
@@ -858,7 +913,7 @@ export function PurchaseOrderGmailComposer({
               <button
                 type="button"
                 onClick={handleOpenPdfNewTab}
-                disabled={!pdfBlobUrl}
+                disabled={!pdfValidation.valid}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-gray-100 text-gray-700 hover:bg-gray-200 font-medium disabled:opacity-50"
               >
                 <ExternalLink className="w-3 h-3" />
@@ -867,7 +922,7 @@ export function PurchaseOrderGmailComposer({
               <button
                 type="button"
                 onClick={handleDownloadPdf}
-                disabled={!pdfBlobUrl}
+                disabled={!pdfValidation.valid}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-gray-100 text-gray-700 hover:bg-gray-200 font-medium disabled:opacity-50"
               >
                 <Download className="w-3 h-3" />
@@ -906,7 +961,7 @@ export function PurchaseOrderGmailComposer({
               onClick={() => { void handleSend(); }}
               className="inline-flex items-center gap-2 px-5 py-1.5 bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-medium rounded-full shadow-xs disabled:opacity-50"
             >
-              <Send className="w-3.5 h-3.5" />
+              {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
               {sending ? 'Sending…' : 'Send'}
             </button>
             <span className="text-[11px] text-gray-500">
