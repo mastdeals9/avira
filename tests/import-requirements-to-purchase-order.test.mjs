@@ -189,6 +189,14 @@ test('3. Purchase Order email routing (independent of India/China), draft HTML, 
   assert.doesNotMatch(composerSrc, /\.ilike\(['"]offered_make['"]/);
   assert.doesNotMatch(composerSrc, /source_price|India Margin|Original CRM source price/);
   assert.match(composerSrc, /supplier_email_status:\s*'sent'/);
+
+  // send-bulk-email must allowlist po_supplier_email and classify it under PRICING_WORKFLOWS (kunal@avira.co.id)
+  const edgeSrc = read('supabase/functions/send-bulk-email/index.ts');
+  assert.match(edgeSrc, /po_supplier_email\s*:\s*\{\s*roles:\s*\["admin",\s*"manager",\s*"sales"\],\s*fallback:\s*false\s*\}/);
+  const pricingBlock = edgeSrc.match(/const PRICING_WORKFLOWS\s*=\s*\[([\s\S]*?)\];/);
+  assert.ok(pricingBlock && pricingBlock[1].includes('"po_supplier_email"'), 'po_supplier_email must be in PRICING_WORKFLOWS');
+  const crmBlock = edgeSrc.match(/const CRM_WORKFLOWS\s*=\s*\[([\s\S]*?)\];/);
+  assert.ok(crmBlock && !crmBlock[1].includes('"po_supplier_email"'), 'po_supplier_email must not be in CRM_WORKFLOWS');
 });
 
 test('4. DB integration (ROLLBACK): PO-to-requirement allocations, additional stock, multiple POs, and Kunal-only CRM pricing RLS', { skip: !getDbUrl() }, () => {

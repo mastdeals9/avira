@@ -670,6 +670,7 @@ Deno.serve(async (req: Request) => {
       india_pricing    : { roles: ["admin", "manager", "sales"], fallback: false },
       supplier_pricing : { roles: ["admin", "manager", "sales"], fallback: false },
       sourcing_inquiry : { roles: ["admin", "manager", "sales"], fallback: false },
+      po_supplier_email: { roles: ["admin", "manager", "sales"], fallback: false },
       customer_quote   : { roles: ["admin", "manager", "sales"], fallback: false },
       price_quotation  : { roles: ["admin", "manager", "sales"], fallback: false },
       crm_bulk_email   : { roles: ["admin", "manager", "sales"], fallback: false },
@@ -722,6 +723,7 @@ Deno.serve(async (req: Request) => {
       "india_pricing",
       "supplier_pricing",
       "sourcing_inquiry",
+      "po_supplier_email",
     ];
 
     const requestedSender = (typeof requiredSenderEmail === "string" && requiredSenderEmail.trim())
