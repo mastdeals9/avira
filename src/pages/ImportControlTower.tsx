@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
-import { ShieldCheck, Plus, BookOpen, Layers, CheckCircle2, AlertTriangle, RefreshCw, Ship } from 'lucide-react';
+import { ShieldCheck, Plus, BookOpen, Layers, CheckCircle2, AlertTriangle, RefreshCw, Ship, LayoutDashboard, Mail, FileBadge } from 'lucide-react';
 import { ImportShipmentsPanel } from '../components/import-control/ImportShipmentsPanel';
+import { ImportGmailDiscoveryPanel } from '../components/import-control/ImportGmailDiscoveryPanel';
+import { ImportSkiWorkspacePanel } from '../components/import-control/ImportSkiWorkspacePanel';
+import { ImportDashboardPanel } from '../components/import-control/ImportDashboardPanel';
 import { supabase } from '../lib/supabase';
 import { Layout } from '../components/Layout';
 import { useAuth } from '../contexts/AuthContext';
@@ -60,8 +63,9 @@ export default function ImportControlTower() {
   const { profile, hasPermission } = useAuth();
   const canManage = hasPermission('import_control.manage_regulatory_profiles') || hasPermission('import_control.prepare_rules') || hasPermission('import_control.approve_rules');
   const canManageShipments = hasPermission('import_control.manage_shipments') || hasPermission('import_control.manage_ski');
+  const canManageSki = hasPermission('import_control.manage_ski') || hasPermission('import_control.approve_rules');
 
-  const [tab, setTab] = useState<'shipments' | 'profiles' | 'rules' | 'knowledge'>('shipments');
+  const [tab, setTab] = useState<'dashboard' | 'shipments' | 'gmail' | 'ski' | 'profiles' | 'rules' | 'knowledge'>('dashboard');
   const [loading, setLoading] = useState(true);
   const [schemaPending, setSchemaPending] = useState(false);
 
@@ -242,7 +246,10 @@ export default function ImportControlTower() {
 
         <div className="flex gap-1.5 border-b border-gray-200 overflow-x-auto">
           {[
-            { id: 'shipments', label: 'Shipments (Phase 2)', icon: Ship },
+            { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+            { id: 'shipments', label: 'Shipments', icon: Ship },
+            { id: 'gmail', label: 'Gmail Discovery', icon: Mail },
+            { id: 'ski', label: 'SKI Applications', icon: FileBadge },
             { id: 'profiles', label: `Regulatory Profiles (${profiles.length})`, icon: ShieldCheck },
             { id: 'rules', label: `Requirement Rules (${rules.length})`, icon: Layers },
             { id: 'knowledge', label: `Knowledge Bank (${knowledge.length})`, icon: BookOpen },
@@ -265,6 +272,12 @@ export default function ImportControlTower() {
 
         {loading ? (
           <div className="py-12 text-center text-xs text-gray-500">Loading regulatory foundation…</div>
+        ) : tab === 'dashboard' ? (
+          <ImportDashboardPanel shipments={[]} actions={[]} />
+        ) : tab === 'gmail' ? (
+          <ImportGmailDiscoveryPanel canManage={canManageShipments} />
+        ) : tab === 'ski' ? (
+          <ImportSkiWorkspacePanel canManageSki={canManageSki} />
         ) : tab === 'shipments' ? (
           <ImportShipmentsPanel
             canManageShipments={canManageShipments}
