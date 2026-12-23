@@ -34,3 +34,19 @@
 - `get_independent_ap_subledger_reconciliation()` using `voucher_allocations`, flagging missing FX rates instead of defaulting to `1`, and excluding posted FX gain/loss (`4930/7300/7310`).
 - Removed mount-time auto-repair `useEffect` in `FinanceExceptionCorrectionDashboard.tsx` (now explicit button + confirmation).
 - Integrated deployed `main` hotfix `b5ae98c7` (deferred PPh period recomputes, `EXP/26/430` summary labels, fail-closed Safari blob opening).
+
+---
+
+## Corrected Financial Migration Deployment Register (9 Migrations — Exact Order)
+
+Verified against `git diff --name-only main..HEAD -- supabase/migrations/` and live `supabase_migrations.schema_migrations` (NONE of these 9 are applied in production yet; Import Control Tower migrations `20261223220000` and `20261223233000` are separate and already live):
+
+1. `20261223200000_financial_audit_integrity_controls.sql` — `chk_bsu_valid_statement_dates` + `vw_financial_integrity_exceptions`
+2. `20261223210000_financial_audit_hardening_complete.sql` — `trg_je_prevent_dup_payment` + `sync_all_bank_account_balances_atomic` + `get_ap_balance_as_of` + `get_inventory_batch_vs_gl_reconciliation`
+3. `20261223230000_financial_audit_blocker_fixes.sql` — `42501` auth checks + FX-aware AP reconciliation
+4. `20261223234500_financial_audit_final_corrections.sql` — `source_module = 'payment'` alignment + missing FX flagging
+5. `20261223235500_fix_ap_recon_voucher_allocations.sql` — switches AP recon from `invoice_payment_allocations` to `voucher_allocations`
+6. `20261223235900_ap_recon_exact_2110_classification.sql` — separates `2110` AP from `1170` Supplier Advances
+7. `20261224000500_ap_recon_exclude_fx_gain_loss.sql` — excludes posted FX gain/loss (`4930/7300/7310`)
+8. `20261224010000_financial_audit_phases_1_to_8_hardening.sql` — drops 15 broad storage write policies, revokes `anon` on 14 `SECURITY DEFINER` functions, requires `is_active` on `gmail_connections`, adds 17 FK indexes
+9. `20261224020000_financial_audit_review_fixes.sql` — dated `AR`/`Petty Cash` RPCs, removes `COALESCE(NULLIF(pv.exchange_rate,0),1)` fallback, excludes reversed/cancelled PV journals, upgrades duplicate-payment trigger across all modules, restricts `batch-documents` / `product-documents` / `product-source-documents` READ access, requires `is_active=true` on storage owner UPDATE/DELETE, adds read-only inventory/COGS bridge & tax compliance audit RPCs
