@@ -1,21 +1,17 @@
 // =============================================================================
 // import-partner-portal-api — Zero-Trust External Shipment Partner Portal API
-//
-// Security invariants:
-// - Raw invitation tokens, OTP codes, and session tokens are NEVER stored or logged.
-// - SHA-256 hashes only in DB (`token_hash`, `otp_hash`, `session_token_hash`).
-// - OTP: 6-digit, 10-minute TTL, max 5 attempts, one-time consumption.
-// - Every authenticated action verifies active, non-expired, non-revoked session
-//   scoped strictly to ONE invitation + ONE shipment (IDOR impossible).
-// - Explicit `import_external_document_shares` allowlist check before signing any
-//   short-lived (60s) download URL.
-// - Strict allowlisted DTOs: never exposes internal notes, purchase costs, margins,
-//   landed costs, bank details, BCC recipients, or unrelated shipments.
-// - External uploads land in quarantine (`pending_scan` / `pending_review`) and
-//   never overwrite approved documents.
+// Uses pure tested security helpers from ./portalCore.ts.
 // =============================================================================
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.4';
+import {
+  buildOtpEmailBody,
+  decodeBase64ToBytes,
+  hmacSha256Hex,
+  inspectUploadedBytes,
+  isOtpResendAllowed,
+  sha256BytesHex,
+} from './portalCore.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -23,31 +19,11 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
-const ALLOWED_EXTS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'xlsx', 'xls', 'docx', 'doc', 'csv', 'txt']);
-const ALLOWED_MIMES = new Set([
-  'application/pdf',
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.ms-excel',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/msword',
-  'text/csv',
-  'text/plain',
-]);
-
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
-}
-
-async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 function generateSixDigitOtp(): string {
@@ -62,125 +38,134 @@ function generateSessionToken(): string {
   return Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function sanitizeFilename(name: string): string {
-  const base = (name || 'document').replace(/\0/g, '').split(/[\\/]/).pop() || 'document';
-  return base.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
-}
-
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-  if (!supabaseUrl || !serviceKey) {
-    return json({ error: 'Missing Supabase server configuration' }, 500);
-  }
+  const otpHmacSecret = Deno.env.get('PORTAL_OTP_HMAC_SECRET') || serviceKey;
+  const allowOutbound = Deno.env.get('IMPORT_PORTAL_ALLOW_OUTBOUND') === 'true';
+  if (!supabaseUrl || !serviceKey) return json({ error: 'Missing Supabase server configuration' }, 500);
 
   const supabase = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
   const body = await req.json().catch(() => ({}));
   const action = String(body.action || '');
 
-  // Helper: validate active scoped session from X-Portal-Session header
-  const requireSession = async () => {
-    const rawSession = req.headers.get('x-portal-session') || '';
-    if (!rawSession) return null;
-    const sessionHash = await sha256Hex(rawSession);
-    const { data: sess } = await supabase
-      .from('import_external_sessions')
-      .select('id, invitation_id, shipment_id, expires_at, revoked_at')
-      .eq('session_token_hash', sessionHash)
-      .maybeSingle();
-
-    if (!sess || sess.revoked_at || Date.parse(sess.expires_at) <= Date.now()) return null;
-
-    const { data: inv } = await supabase
-      .from('import_external_invitations')
-      .select('id, shipment_id, participant_email, participant_name, allowed_requirement_ids, allow_upload, allow_reply, allow_logistics_update, expires_at, revoked_at')
-      .eq('id', sess.invitation_id)
-      .maybeSingle();
-
-    if (!inv || inv.revoked_at || Date.parse(inv.expires_at) <= Date.now()) return null;
-
-    await supabase
-      .from('import_external_sessions')
-      .update({ last_seen_at: new Date().toISOString() })
-      .eq('id', sess.id);
-
-    return { sess, inv };
-  };
-
   const logAudit = async (invId: string | null, shipmentId: string | null, event: string, actorEmail: string | null, metadata: Record<string, unknown> = {}) => {
-    await supabase.from('import_portal_audit_log').insert({
+    const { error } = await supabase.from('import_portal_audit_log').insert({
       invitation_id: invId,
       shipment_id: shipmentId,
       action: event,
       actor_email: actorEmail,
       metadata,
     });
+    if (error) console.error('[import-partner-portal-api] audit insert failed:', error.message);
   };
 
-  // 1. Request OTP (stores hash only; NEVER sends email without explicit approval flag)
+  const requireSession = async () => {
+    const rawSession = req.headers.get('x-portal-session') || '';
+    if (!rawSession) return null;
+    const sessionHash = await hmacSha256Hex(rawSession, otpHmacSecret);
+    const { data: sess, error: sessErr } = await supabase
+      .from('import_external_sessions')
+      .select('id, invitation_id, shipment_id, expires_at, revoked_at')
+      .eq('session_token_hash', sessionHash)
+      .maybeSingle();
+
+    if (sessErr || !sess || sess.revoked_at || Date.parse(sess.expires_at) <= Date.now()) return null;
+
+    const { data: inv, error: invErr } = await supabase
+      .from('import_external_invitations')
+      .select('id, shipment_id, participant_email, participant_name, allowed_requirement_ids, allow_upload, allow_reply, allow_logistics_update, expires_at, revoked_at')
+      .eq('id', sess.invitation_id)
+      .maybeSingle();
+
+    if (invErr || !inv || inv.revoked_at || Date.parse(inv.expires_at) <= Date.now()) return null;
+
+    await supabase.from('import_external_sessions').update({ last_seen_at: new Date().toISOString() }).eq('id', sess.id);
+    return { sess, inv };
+  };
+
+  // 1. Request OTP (keyed HMAC hash, resend cooldown 60s, OTP placed in isolated outbox)
   if (action === 'request_otp') {
     const rawToken = String(body.invitationToken || '');
     const email = String(body.email || '').trim().toLowerCase();
     if (!rawToken || !email) return json({ error: 'invitationToken and email are required' }, 400);
 
-    const tokenHash = await sha256Hex(rawToken);
-    const { data: inv } = await supabase
+    const tokenHash = await hmacSha256Hex(rawToken, otpHmacSecret);
+    const { data: inv, error: invErr } = await supabase
       .from('import_external_invitations')
       .select('id, shipment_id, participant_email, expires_at, revoked_at')
       .eq('token_hash', tokenHash)
       .maybeSingle();
 
+    if (invErr) return json({ error: invErr.message }, 500);
     if (!inv || inv.revoked_at || Date.parse(inv.expires_at) <= Date.now() || inv.participant_email.toLowerCase() !== email) {
       await logAudit(inv?.id || null, inv?.shipment_id || null, 'otp_request_denied', email);
       return json({ error: 'Invalid or expired invitation.' }, 403);
     }
 
+    // Resend throttle check (60s cooldown)
+    const { data: lastChal, error: lastErr } = await supabase
+      .from('import_external_otp_challenges')
+      .select('created_at')
+      .eq('invitation_id', inv.id)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (lastErr) return json({ error: lastErr.message }, 500);
+    if (!isOtpResendAllowed(lastChal?.created_at)) {
+      await logAudit(inv.id, inv.shipment_id, 'otp_resend_throttled', email);
+      return json({ error: 'Please wait 60 seconds before requesting another code.' }, 429);
+    }
+
     const otp = generateSixDigitOtp();
-    const otpHash = await sha256Hex(otp);
+    const otpHash = await hmacSha256Hex(otp, otpHmacSecret);
     const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
 
-    await supabase.from('import_external_otp_challenges').insert({
+    const { error: chalErr } = await supabase.from('import_external_otp_challenges').insert({
       invitation_id: inv.id,
       otp_hash: otpHash,
       expires_at: expiresAt,
     });
+    if (chalErr) return json({ error: `Failed to create OTP challenge: ${chalErr.message}` }, 500);
 
-    // Queue draft OTP email in isolated outbox (never leaks OTP into response/logs!)
-    await supabase.from('import_email_outbox').insert({
+    // Put generated OTP in isolated outbox email body (NEVER in HTTP response or logs!)
+    const { error: mailErr } = await supabase.from('import_email_outbox').insert({
       shipment_id: inv.shipment_id,
       idempotency_key: `otp-${inv.id}-${Date.now()}`,
       sender_email: Deno.env.get('IMPORT_PORTAL_SENDER_EMAIL') || 'no-reply@avira.co.id',
       to_emails: [email],
       subject: 'Your Avira Shipment Portal verification code',
-      body_html: `<p>Your one-time verification code expires in 10 minutes.</p>`,
-      status: 'draft', // Explicitly kept as draft until outbound delivery is activated
+      body_html: buildOtpEmailBody(otp, 10),
+      status: allowOutbound ? 'queued' : 'draft',
     });
+    if (mailErr) return json({ error: `Failed to queue OTP email: ${mailErr.message}` }, 500);
 
     await logAudit(inv.id, inv.shipment_id, 'otp_requested', email);
-    return json({ ok: true, message: 'Verification code challenge created (delivery gated by production approval).' });
+    return json({ ok: true, deliveryStatus: allowOutbound ? 'queued' : 'draft' });
   }
 
-  // 2. Verify OTP -> issue short-lived scoped session (4h)
+  // 2. Verify OTP atomically (prevents concurrent replay race)
   if (action === 'verify_otp') {
     const rawToken = String(body.invitationToken || '');
     const otp = String(body.otp || '').trim();
     if (!rawToken || !/^\d{6}$/.test(otp)) return json({ error: 'Valid invitationToken and 6-digit otp required' }, 400);
 
-    const tokenHash = await sha256Hex(rawToken);
-    const { data: inv } = await supabase
+    const tokenHash = await hmacSha256Hex(rawToken, otpHmacSecret);
+    const { data: inv, error: invErr } = await supabase
       .from('import_external_invitations')
       .select('id, shipment_id, participant_email, expires_at, revoked_at')
       .eq('token_hash', tokenHash)
       .maybeSingle();
 
+    if (invErr) return json({ error: invErr.message }, 500);
     if (!inv || inv.revoked_at || Date.parse(inv.expires_at) <= Date.now()) {
       return json({ error: 'Invalid or expired invitation.' }, 403);
     }
 
-    const { data: chal } = await supabase
+    const { data: chal, error: chalErr } = await supabase
       .from('import_external_otp_challenges')
       .select('id, otp_hash, attempts, max_attempts, expires_at, consumed_at')
       .eq('invitation_id', inv.id)
@@ -189,6 +174,7 @@ Deno.serve(async (req: Request) => {
       .limit(1)
       .maybeSingle();
 
+    if (chalErr) return json({ error: chalErr.message }, 500);
     if (!chal || Date.parse(chal.expires_at) <= Date.now()) {
       return json({ error: 'No active OTP challenge. Please request a new code.' }, 403);
     }
@@ -197,62 +183,72 @@ Deno.serve(async (req: Request) => {
       return json({ error: 'Maximum OTP attempts exceeded. Request a new code.' }, 429);
     }
 
-    const providedHash = await sha256Hex(otp);
+    const providedHash = await hmacSha256Hex(otp, otpHmacSecret);
     if (providedHash !== chal.otp_hash) {
-      await supabase
+      const { error: attErr } = await supabase
         .from('import_external_otp_challenges')
         .update({ attempts: chal.attempts + 1 })
         .eq('id', chal.id);
+      if (attErr) return json({ error: attErr.message }, 500);
       await logAudit(inv.id, inv.shipment_id, 'otp_verify_failed', inv.participant_email);
       return json({ error: 'Incorrect verification code.' }, 403);
     }
 
-    await supabase
+    // Atomic single-winner consumption
+    const { data: consumed, error: conErr } = await supabase
       .from('import_external_otp_challenges')
       .update({ consumed_at: new Date().toISOString() })
-      .eq('id', chal.id);
+      .eq('id', chal.id)
+      .is('consumed_at', null)
+      .select('id')
+      .maybeSingle();
+
+    if (conErr) return json({ error: conErr.message }, 500);
+    if (!consumed) return json({ error: 'OTP challenge already consumed.' }, 409);
 
     const sessionToken = generateSessionToken();
-    const sessionHash = await sha256Hex(sessionToken);
+    const sessionHash = await hmacSha256Hex(sessionToken, otpHmacSecret);
     const expiresAt = new Date(Date.now() + 4 * 3600_000).toISOString();
 
-    await supabase.from('import_external_sessions').insert({
+    const { error: sessInsErr } = await supabase.from('import_external_sessions').insert({
       invitation_id: inv.id,
       shipment_id: inv.shipment_id,
       session_token_hash: sessionHash,
       expires_at: expiresAt,
     });
+    if (sessInsErr) return json({ error: sessInsErr.message }, 500);
 
     await logAudit(inv.id, inv.shipment_id, 'session_created', inv.participant_email);
     return json({ ok: true, sessionToken, expiresAt });
   }
 
-  // All remaining actions strictly require an active scoped session
   const authCtx = await requireSession();
   if (!authCtx) return json({ error: 'Invalid, expired, or revoked portal session' }, 401);
   const { sess, inv } = authCtx;
 
-  // 3. Get strictly allowlisted shipment DTO + scoped requirements + explicitly shared docs
   if (action === 'get_shipment') {
-    const { data: shipment } = await supabase
+    const { data: shipment, error: shErr } = await supabase
       .from('import_shipments')
       .select('shipment_number, transport_mode, origin_country, port_of_loading, port_of_discharge, etd, eta, status')
       .eq('id', sess.shipment_id)
       .maybeSingle();
+    if (shErr) return json({ error: shErr.message }, 500);
 
-    const { data: reqs } = inv.allowed_requirement_ids.length > 0
+    const { data: reqs, error: reqErr } = inv.allowed_requirement_ids.length > 0
       ? await supabase
           .from('import_shipment_requirements')
           .select('id, document_type, effective_status, fulfillment_status, original_required')
           .eq('shipment_id', sess.shipment_id)
           .in('id', inv.allowed_requirement_ids)
-      : { data: [] };
+      : { data: [], error: null };
+    if (reqErr) return json({ error: reqErr.message }, 500);
 
-    const { data: shares } = await supabase
+    const { data: shares, error: shrErr } = await supabase
       .from('import_external_document_shares')
       .select('id, universal_document_id, universal_document_version_id, allow_download')
       .eq('invitation_id', inv.id)
       .is('revoked_at', null);
+    if (shrErr) return json({ error: shrErr.message }, 500);
 
     await logAudit(inv.id, sess.shipment_id, 'shipment_viewed', inv.participant_email);
     return json({
@@ -268,12 +264,11 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  // 4. Short-lived (60s) signed URL ONLY for explicitly shared documents
   if (action === 'get_document_signed_url') {
     const shareId = String(body.shareId || '');
     if (!shareId) return json({ error: 'shareId required' }, 400);
 
-    const { data: share } = await supabase
+    const { data: share, error: shErr } = await supabase
       .from('import_external_document_shares')
       .select('id, universal_document_id, universal_document_version_id, allow_download, revoked_at')
       .eq('id', shareId)
@@ -281,12 +276,13 @@ Deno.serve(async (req: Request) => {
       .is('revoked_at', null)
       .maybeSingle();
 
+    if (shErr) return json({ error: shErr.message }, 500);
     if (!share || !share.allow_download) {
       await logAudit(inv.id, sess.shipment_id, 'doc_access_denied', inv.participant_email, { shareId });
       return json({ error: 'Document not authorized for this participant.' }, 403);
     }
 
-    const { data: ver } = share.universal_document_version_id
+    const { data: ver, error: verErr } = share.universal_document_version_id
       ? await supabase
           .from('universal_document_versions')
           .select('storage_bucket, storage_path')
@@ -300,36 +296,28 @@ Deno.serve(async (req: Request) => {
           .eq('is_current', true)
           .maybeSingle();
 
-    if (!ver?.storage_bucket || !ver?.storage_path) {
-      return json({ error: 'Document storage object unavailable.' }, 404);
-    }
+    if (verErr) return json({ error: verErr.message }, 500);
+    if (!ver?.storage_bucket || !ver?.storage_path) return json({ error: 'Document storage object unavailable.' }, 404);
 
-    const { data: signed, error: signErr } = await supabase.storage
-      .from(ver.storage_bucket)
-      .createSignedUrl(ver.storage_path, 60);
-
-    if (signErr || !signed?.signedUrl) {
-      return json({ error: 'Unable to create short-lived download URL.' }, 500);
-    }
+    const { data: signed, error: signErr } = await supabase.storage.from(ver.storage_bucket).createSignedUrl(ver.storage_path, 60);
+    if (signErr || !signed?.signedUrl) return json({ error: 'Unable to create short-lived download URL.' }, 500);
 
     await logAudit(inv.id, sess.shipment_id, 'doc_signed_url_issued', inv.participant_email, { shareId });
     return json({ ok: true, signedUrl: signed.signedUrl, expiresInSeconds: 60 });
   }
 
-  // 5. Controlled upload staging metadata (never overwrites approved documents)
+  // Real file-byte upload into private quarantine storage with magic-byte inspection
   if (action === 'upload_document') {
     if (!inv.allow_upload) return json({ error: 'Uploads not permitted for this invitation.' }, 403);
 
-    const safeFilename = sanitizeFilename(String(body.filename || ''));
-    const ext = safeFilename.includes('.') ? safeFilename.split('.').pop()!.toLowerCase() : '';
-    const contentType = String(body.contentType || '').split(';')[0].trim().toLowerCase();
-    const sizeBytes = Number(body.fileSizeBytes || 0);
+    const contentBase64 = String(body.contentBase64 || '');
+    if (!contentBase64) return json({ error: 'contentBase64 file bytes are required.' }, 400);
 
-    if (sizeBytes <= 0 || sizeBytes > MAX_UPLOAD_BYTES) {
-      return json({ error: 'File size must be between 1 byte and 25 MB.' }, 400);
-    }
-    if (!ext || !ALLOWED_EXTS.has(ext) || (contentType && !ALLOWED_MIMES.has(contentType))) {
-      return json({ error: 'Unsupported or unsafe file type.' }, 400);
+    const bytes = decodeBase64ToBytes(contentBase64);
+    const inspection = inspectUploadedBytes(String(body.filename || ''), String(body.contentType || ''), bytes);
+    if (!inspection.ok) {
+      await logAudit(inv.id, sess.shipment_id, 'upload_rejected', inv.participant_email, { reason: inspection.reason });
+      return json({ error: inspection.reason || 'File rejected by security inspection.' }, 400);
     }
 
     const reqId = body.requirementId ? String(body.requirementId) : null;
@@ -337,7 +325,14 @@ Deno.serve(async (req: Request) => {
       return json({ error: 'Requirement not within invitation scope.' }, 403);
     }
 
-    const storagePath = `portal-quarantine/${sess.shipment_id}/${inv.id}/${crypto.randomUUID()}-${safeFilename}`;
+    const fileSha256 = await sha256BytesHex(bytes);
+    const storagePath = `portal-quarantine/${sess.shipment_id}/${inv.id}/${crypto.randomUUID()}-${inspection.safeFilename}`;
+
+    const { error: uploadErr } = await supabase.storage
+      .from('documents')
+      .upload(storagePath, bytes, { contentType: 'application/octet-stream', upsert: false });
+    if (uploadErr) return json({ error: `Storage upload failed: ${uploadErr.message}` }, 500);
+
     const { data: staged, error: insErr } = await supabase
       .from('import_external_uploads')
       .insert({
@@ -345,31 +340,31 @@ Deno.serve(async (req: Request) => {
         shipment_id: sess.shipment_id,
         requirement_id: reqId,
         storage_path: storagePath,
-        safe_filename: safeFilename,
-        original_filename: String(body.filename || safeFilename).slice(0, 200),
-        content_type: contentType || 'application/octet-stream',
-        file_size_bytes: sizeBytes,
+        safe_filename: inspection.safeFilename,
+        original_filename: String(body.filename || inspection.safeFilename).slice(0, 200),
+        content_type: String(body.contentType || 'application/octet-stream').split(';')[0].trim().toLowerCase(),
+        file_size_bytes: bytes.byteLength,
+        file_sha256: fileSha256,
         quarantine_status: 'pending_scan',
         review_status: 'pending_review',
         partner_comment: body.comment ? String(body.comment).slice(0, 1000) : null,
         expected_completion_date: body.expectedDate ? String(body.expectedDate) : null,
       })
-      .select('id, storage_path, safe_filename, quarantine_status, review_status')
+      .select('id, storage_path, safe_filename, file_sha256, quarantine_status, review_status')
       .single();
 
-    if (insErr) return json({ error: 'Failed to stage upload.' }, 500);
-    await logAudit(inv.id, sess.shipment_id, 'upload_staged', inv.participant_email, { uploadId: staged.id });
+    if (insErr) return json({ error: `Upload metadata save failed: ${insErr.message}` }, 500);
+    await logAudit(inv.id, sess.shipment_id, 'upload_stored', inv.participant_email, { uploadId: staged.id });
     return json({ ok: true, upload: staged });
   }
 
-  // 6. Portal response -> recorded in shared timeline + draft outbox
   if (action === 'submit_response') {
     if (!inv.allow_reply) return json({ error: 'Replies not permitted for this invitation.' }, 403);
     const message = String(body.message || '').trim().slice(0, 4000);
     if (!message) return json({ error: 'Message text is required.' }, 400);
 
     const idemKey = body.idempotencyKey ? String(body.idempotencyKey) : `portal-${sess.id}-${Date.now()}`;
-    await supabase.from('import_shipment_communications').insert({
+    const { error: commErr } = await supabase.from('import_shipment_communications').insert({
       shipment_id: sess.shipment_id,
       channel: 'portal',
       is_internal_private: false,
@@ -380,17 +375,30 @@ Deno.serve(async (req: Request) => {
       delivery_status: 'received',
       idempotency_key: idemKey,
     });
+    if (commErr) return json({ error: `Failed to record response: ${commErr.message}` }, 500);
+
+    // Queue isolated notification draft for authorized internal owner
+    const { error: outErr } = await supabase.from('import_email_outbox').insert({
+      shipment_id: sess.shipment_id,
+      idempotency_key: `reply-notify-${idemKey}`,
+      sender_email: Deno.env.get('IMPORT_PORTAL_SENDER_EMAIL') || 'no-reply@avira.co.id',
+      to_emails: [Deno.env.get('IMPORT_OPS_NOTIFY_EMAIL') || 'ops@avira.co.id'],
+      subject: `Portal response received from ${inv.participant_name}`,
+      body_html: `<p>Partner <strong>${inv.participant_name}</strong> (${inv.participant_email}) submitted a response.</p>`,
+      status: allowOutbound ? 'queued' : 'draft',
+    });
+    if (outErr) return json({ error: `Failed to queue notification: ${outErr.message}` }, 500);
 
     await logAudit(inv.id, sess.shipment_id, 'response_submitted', inv.participant_email);
     return json({ ok: true });
   }
 
-  // 7. Revoke current session immediately
   if (action === 'revoke_session') {
-    await supabase
+    const { error: revErr } = await supabase
       .from('import_external_sessions')
       .update({ revoked_at: new Date().toISOString() })
       .eq('id', sess.id);
+    if (revErr) return json({ error: revErr.message }, 500);
     await logAudit(inv.id, sess.shipment_id, 'session_revoked', inv.participant_email);
     return json({ ok: true });
   }

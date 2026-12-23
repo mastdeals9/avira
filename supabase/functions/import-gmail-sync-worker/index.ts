@@ -1,20 +1,22 @@
 // =============================================================================
 // import-gmail-sync-worker — Isolated Import Control Tower Gmail Sync Worker
-//
-// Features:
-// - Reuses existing `public.gmail_connections` OAuth authorization (no new OAuth).
-// - Strictly isolated from CRM ingestion (never modifies crm_email_activities or
-//   kunal_ai_email_reviews).
-// - Incremental sync via Gmail `historyId` with cursor-expiry (404) recovery.
-// - Controlled historical pilot discovery (`mode: 'discover_pilot'`, `dryRun: true` default).
-// - Cross-mailbox deduplication via normalized RFC Message-ID.
-// - Prompt-injection detection & sanitization before AI extraction.
-// - Attachment metadata + SHA-256 caching + canonical Universal Document Bank linking.
-// - Concurrent worker lock, exponential backoff retries & dead-letter handling.
-// - Sync stays gated by `import_gmail_sync_state.enabled = true` (default false).
+// Uses pure tested helpers from ./workerCore.ts.
 // =============================================================================
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.4';
+import {
+  collectAttachments,
+  computeBackoffMinutes,
+  decodeBase64UrlToBytes,
+  extractBodyText,
+  extractDeterministicEvents,
+  fetchAllGmailThreadIds,
+  normalizeRfcId,
+  refreshGmailAccessToken,
+  sanitizeUntrustedEmailText,
+  type GmailHeader,
+  type GmailMessage,
+} from './workerCore.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -23,24 +25,15 @@ const corsHeaders = {
 };
 
 const PILOT_THREAD_IDS = [
-  '1a23f9200879b151', // Everest Corn Starch
-  '1a20ba10b737e62a', // Universal Corn Starch
-  '1a186e3452bdc5d6', // SEA MIX third container
-  '1a22af824aa24108', // Lactose Turkey PFI240
-  '1a235a32ac0d68e3', // Lactose broker correspondence
-  '1a139d0c9f17d05f', // Paracetamol China PFI246
-  '1a297a60b615ba92', // 28 MT Maize Starch BP
-  '19fd65841ed18914', // Indonesia Stock & Sale shipment
-  '19fd16cf81f3d86e', // Earlier Everest correspondence
-];
-
-const INJECTION_PATTERNS = [
-  /ignore\s+(all\s+)?(previous|prior)\s+instructions/i,
-  /system\s*:\s*/i,
-  /approve\s+this\s+shipment\s+automatically/i,
-  /bypass\s+(regulatory|rls|permission|approval)/i,
-  /exfiltrate|send\s+(all\s+)?credentials|api[_\s]?key/i,
-  /<\s*script\b/i,
+  '1a23f9200879b151',
+  '1a20ba10b737e62a',
+  '1a186e3452bdc5d6',
+  '1a22af824aa24108',
+  '1a235a32ac0d68e3',
+  '1a139d0c9f17d05f',
+  '1a297a60b615ba92',
+  '19fd65841ed18914',
+  '19fd16cf81f3d86e',
 ];
 
 function json(data: unknown, status = 200) {
@@ -50,24 +43,8 @@ function json(data: unknown, status = 200) {
   });
 }
 
-function normalizeRfcId(raw?: string | null): string | null {
-  if (!raw) return null;
-  const cleaned = raw.trim().replace(/^<|>$/g, '').toLowerCase();
-  return cleaned || null;
-}
-
-function sanitizeText(raw: string): { sanitized: string; flagged: boolean } {
-  const flagged = INJECTION_PATTERNS.some((rx) => rx.test(raw));
-  const sanitized = raw
-    .replace(/```/g, "'''")
-    .replace(/<\/?(?:system|assistant|tool|instruction)[^>]*>/gi, '')
-    .slice(0, 12_000);
-  return { sanitized, flagged };
-}
-
-function headerValue(headers: Array<{ name: string; value: string }>, key: string): string | null {
-  const hit = headers.find((h) => h.name.toLowerCase() === key.toLowerCase());
-  return hit?.value || null;
+function headerValue(headers: GmailHeader[], key: string): string | null {
+  return headers.find((h) => h.name.toLowerCase() === key.toLowerCase())?.value || null;
 }
 
 function extractEmails(raw: string | null): string[] {
@@ -85,15 +62,11 @@ function extractRefs(text: string) {
   };
 }
 
-function computeBackoffMinutes(retryCount: number): number {
-  return Math.min(240, 5 * Math.pow(2, Math.max(0, retryCount)));
-}
-
-async function gmailFetch(path: string, accessToken: string) {
-  const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  return res;
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const buf = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buf).set(bytes);
+  const digest = await crypto.subtle.digest('SHA-256', buf);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 Deno.serve(async (req: Request) => {
@@ -102,13 +75,10 @@ Deno.serve(async (req: Request) => {
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-  if (!supabaseUrl || !serviceKey) {
-    return json({ error: 'Missing Supabase server configuration' }, 500);
-  }
+  if (!supabaseUrl || !serviceKey) return json({ error: 'Missing Supabase server configuration' }, 500);
 
   const supabase = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
 
-  // Authenticate caller (internal authorized user or scheduled service-role trigger)
   const authHeader = req.headers.get('Authorization') || '';
   const token = authHeader.replace(/^Bearer\s+/i, '');
   if (!token) return json({ error: 'Missing Authorization header' }, 401);
@@ -117,150 +87,144 @@ Deno.serve(async (req: Request) => {
   if (!isServiceCall) {
     const { data: userRes, error: authErr } = await supabase.auth.getUser(token);
     if (authErr || !userRes?.user) return json({ error: 'Unauthorized' }, 401);
-    const { data: allowed } = await supabase.rpc('user_has_permission', {
+    const { data: allowed, error: permErr } = await supabase.rpc('user_has_permission', {
       p_permission_key: 'import_control.manage_shipments',
       p_user_id: userRes.user.id,
     });
-    if (!allowed) return json({ error: 'Forbidden: import_control.manage_shipments required' }, 403);
+    if (permErr || !allowed) return json({ error: 'Forbidden: import_control.manage_shipments required' }, 403);
   }
 
   const body = await req.json().catch(() => ({}));
   const mode: 'incremental' | 'discover_pilot' | 'retry_failed' = body.mode || 'incremental';
   const mailboxEmail = String(body.mailboxEmail || '').trim().toLowerCase();
-  const dryRun = body.dryRun !== false; // Safe default: true!
+  const dryRun = body.dryRun !== false;
+  const continuationPageToken: string | null = body.continuationPageToken ? String(body.continuationPageToken) : null;
+  const maxPages = Math.min(20, Math.max(1, Number(body.maxPages || 5)));
   const workerId = `worker-${crypto.randomUUID().slice(0, 8)}`;
 
-  if (!mailboxEmail) {
-    return json({ error: 'mailboxEmail is required' }, 400);
-  }
+  if (!mailboxEmail) return json({ error: 'mailboxEmail is required' }, 400);
 
-  // Load sync state & check enabled flag for incremental mode
-  const { data: syncState } = await supabase
+  const { data: syncState, error: syncErr } = await supabase
     .from('import_gmail_sync_state')
     .select('*')
     .eq('mailbox_email', mailboxEmail)
     .maybeSingle();
 
+  if (syncErr) return json({ ok: false, error: syncErr.message }, 500);
+
   if (mode === 'incremental' && !syncState?.enabled) {
-    return json({
-      ok: true,
-      skipped: true,
-      reason: 'Import Gmail sync is disabled for this mailbox (import_gmail_sync_state.enabled = false).',
-      mailboxEmail,
-    });
+    return json({ ok: true, skipped: true, reason: 'import_gmail_sync_state.enabled is false', mailboxEmail });
   }
 
-  // Acquire lightweight worker lock (10-minute stale lease protection)
-  if (syncState?.locked_at && Date.now() - Date.parse(syncState.locked_at) < 10 * 60_000) {
-    return json({ ok: false, error: 'Sync worker already running for this mailbox' }, 409);
-  }
-
+  // Atomic conditional lock acquisition (10-min stale lease)
   if (syncState?.id) {
-    await supabase
+    const staleCutoff = new Date(Date.now() - 10 * 60_000).toISOString();
+    const { data: lockedRow, error: lockErr } = await supabase
       .from('import_gmail_sync_state')
       .update({ locked_by: workerId, locked_at: new Date().toISOString() })
-      .eq('id', syncState.id);
+      .eq('id', syncState.id)
+      .or(`locked_at.is.null,locked_at.lt.${staleCutoff}`)
+      .select('id')
+      .maybeSingle();
+
+    if (lockErr) return json({ ok: false, error: lockErr.message }, 500);
+    if (!lockedRow) return json({ ok: false, error: 'Sync worker already holds active lock for mailbox' }, 409);
   }
 
   try {
-    // Reuse existing authorized Gmail connection (never log or return tokens!)
     const { data: conn, error: connErr } = await supabase
       .from('gmail_connections')
-      .select('id, email_address, is_connected, access_token, access_token_expires_at')
+      .select('id, email_address, is_connected, access_token, refresh_token, access_token_expires_at')
       .eq('email_address', mailboxEmail)
       .maybeSingle();
 
-    if (connErr || !conn || !conn.is_connected || !conn.access_token) {
+    if (connErr || !conn || !conn.is_connected) {
       return json({ ok: false, error: 'Authorized active Gmail connection not found for mailbox.' }, 400);
     }
 
-    if (conn.access_token_expires_at && Date.parse(conn.access_token_expires_at) <= Date.now()) {
-      return json({
-        ok: false,
-        error: 'Gmail access token expired; refresh via existing Gmail OAuth infrastructure before retrying.',
-      }, 401);
+    // Automatic OAuth refresh when expired or expiring within 2 minutes
+    let accessToken = conn.access_token as string | null;
+    const isExpired = !accessToken || !conn.access_token_expires_at || Date.parse(conn.access_token_expires_at) <= Date.now() + 120_000;
+    if (isExpired) {
+      if (!conn.refresh_token) {
+        return json({ ok: false, error: 'Gmail token expired and no refresh_token is stored.' }, 401);
+      }
+      const refreshed = await refreshGmailAccessToken({
+        refreshToken: conn.refresh_token,
+        clientId: Deno.env.get('GOOGLE_CLIENT_ID') || '',
+        clientSecret: Deno.env.get('GOOGLE_CLIENT_SECRET') || '',
+      });
+      const { error: tokUpdErr } = await supabase
+        .from('gmail_connections')
+        .update({ access_token: refreshed.accessToken, access_token_expires_at: refreshed.expiresAtIso })
+        .eq('id', conn.id);
+      if (tokUpdErr) throw new Error(`Failed to persist refreshed Gmail token: ${tokUpdErr.message}`);
+      accessToken = refreshed.accessToken;
     }
 
-    // Mode: retry_failed with exponential backoff
     if (mode === 'retry_failed') {
-      const { data: failedRows } = await supabase
+      const { data: failedRows, error: fErr } = await supabase
         .from('import_gmail_messages')
         .select('id, retry_count')
         .eq('mailbox_email', mailboxEmail)
         .eq('processing_status', 'failed')
         .lte('next_retry_at', new Date().toISOString())
-        .limit(25);
+        .limit(50);
+      if (fErr) throw new Error(`Failed query error: ${fErr.message}`);
 
       let queued = 0;
       let deadLetter = 0;
       for (const row of failedRows || []) {
         const nextRetry = row.retry_count + 1;
-        if (nextRetry >= 5) {
-          await supabase
-            .from('import_gmail_messages')
-            .update({ processing_status: 'dead_letter', retry_count: nextRetry })
-            .eq('id', row.id);
-          deadLetter += 1;
-        } else {
-          const nextAt = new Date(Date.now() + computeBackoffMinutes(nextRetry) * 60_000).toISOString();
-          await supabase
-            .from('import_gmail_messages')
-            .update({ processing_status: 'pending', retry_count: nextRetry, next_retry_at: nextAt })
-            .eq('id', row.id);
-          queued += 1;
-        }
+        const payload =
+          nextRetry >= 5
+            ? { processing_status: 'dead_letter', retry_count: nextRetry }
+            : { processing_status: 'pending', retry_count: nextRetry, next_retry_at: new Date(Date.now() + computeBackoffMinutes(nextRetry) * 60_000).toISOString() };
+        const { error: uErr } = await supabase.from('import_gmail_messages').update(payload).eq('id', row.id);
+        if (uErr) throw new Error(`Retry update failed for ${row.id}: ${uErr.message}`);
+        if (nextRetry >= 5) deadLetter += 1;
+        else queued += 1;
       }
       return json({ ok: true, mode, mailboxEmail, queued, deadLetter });
     }
 
-    // Mode: discover_pilot (9 historical threads) or incremental history sync
-    const threadIds: string[] =
-      mode === 'discover_pilot'
-        ? (Array.isArray(body.threadIds) && body.threadIds.length > 0 ? body.threadIds : PILOT_THREAD_IDS)
-        : [];
-
+    let threadIds: string[] = [];
     let newHistoryId: string | null = syncState?.last_history_id || null;
-    if (mode === 'incremental') {
-      if (syncState?.last_history_id) {
-        const hRes = await gmailFetch(
-          `history?startHistoryId=${encodeURIComponent(syncState.last_history_id)}&historyTypes=messageAdded&maxResults=50`,
-          conn.access_token,
-        );
-        if (hRes.status === 404) {
-          // Cursor expired: trigger bounded recovery scan of last 7 days
-          const lRes = await gmailFetch('threads?q=newer_than:7d&maxResults=25', conn.access_token);
-          if (!lRes.ok) throw new Error(`Gmail bounded recovery failed: HTTP ${lRes.status}`);
-          const lJson = await lRes.json();
-          for (const t of lJson.threads || []) threadIds.push(t.id);
-        } else if (hRes.ok) {
-          const hJson = await hRes.json();
-          newHistoryId = hJson.historyId || newHistoryId;
-          for (const h of hJson.history || []) {
-            for (const m of h.messagesAdded || []) {
-              if (m.message?.threadId && !threadIds.includes(m.message.threadId)) {
-                threadIds.push(m.message.threadId);
-              }
-            }
-          }
-        } else {
-          throw new Error(`Gmail history fetch failed: HTTP ${hRes.status}`);
-        }
+    let nextContinuationToken: string | null = null;
+
+    if (mode === 'discover_pilot') {
+      threadIds = Array.isArray(body.threadIds) && body.threadIds.length > 0 ? body.threadIds : PILOT_THREAD_IDS;
+    } else {
+      const hist = await fetchAllGmailThreadIds({
+        mode: syncState?.last_history_id ? 'history' : 'list',
+        startHistoryId: syncState?.last_history_id || null,
+        initialPageToken: continuationPageToken,
+        maxPages,
+        accessToken: accessToken!,
+      });
+      if (hist.cursorExpired) {
+        const rec = await fetchAllGmailThreadIds({ mode: 'list', query: 'newer_than:7d', maxPages, accessToken: accessToken! });
+        threadIds = rec.threadIds;
+        nextContinuationToken = rec.continuationPageToken;
       } else {
-        const lRes = await gmailFetch('threads?q=newer_than:7d&maxResults=25', conn.access_token);
-        if (!lRes.ok) throw new Error(`Gmail initial list failed: HTTP ${lRes.status}`);
-        const lJson = await lRes.json();
-        for (const t of lJson.threads || []) threadIds.push(t.id);
+        threadIds = hist.threadIds;
+        newHistoryId = hist.newHistoryId;
+        nextContinuationToken = hist.continuationPageToken;
       }
     }
 
+    const writeErrors: string[] = [];
     const discovered: Array<Record<string, unknown>> = [];
-    for (const tid of threadIds.slice(0, 20)) {
-      const tRes = await gmailFetch(`threads/${encodeURIComponent(tid)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Message-ID&metadataHeaders=In-Reply-To&metadataHeaders=References&metadataHeaders=Date`, conn.access_token);
+
+    for (const tid of threadIds) {
+      const tRes = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(tid)}?format=full`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
       if (!tRes.ok) {
         discovered.push({ threadId: tid, ok: false, status: tRes.status });
         continue;
       }
-      const tJson = await tRes.json();
+      const tJson = (await tRes.json()) as { messages?: GmailMessage[] };
       const msgs = tJson.messages || [];
       let subject = '';
       const participants = new Set<string>();
@@ -274,32 +238,86 @@ Deno.serve(async (req: Request) => {
         const to = headerValue(hdrs, 'To');
         const cc = headerValue(hdrs, 'Cc');
         for (const e of [...extractEmails(from), ...extractEmails(to), ...extractEmails(cc)]) participants.add(e);
-        const { sanitized, flagged } = sanitizeText(`${subject}\n${m.snippet || ''}`);
+
+        const bodyText = extractBodyText(m.payload) || m.snippet || '';
+        const { sanitized, flagged } = sanitizeUntrustedEmailText(`${subject}\n${bodyText}`);
         refsTextParts.push(sanitized);
 
-        const parts = m.payload?.parts || [];
-        for (const p of parts) {
-          if (p.filename && p.body?.attachmentId) attachmentsCount += 1;
-        }
+        const atts = collectAttachments(m.payload);
+        attachmentsCount += atts.length;
 
         if (!dryRun) {
-          await supabase.from('import_gmail_messages').upsert({
-            mailbox_email: mailboxEmail,
-            gmail_message_id: m.id,
-            gmail_thread_id: tid,
-            rfc_message_id: normalizeRfcId(headerValue(hdrs, 'Message-ID')),
-            in_reply_to: normalizeRfcId(headerValue(hdrs, 'In-Reply-To')),
-            references_header: headerValue(hdrs, 'References'),
-            direction: extractEmails(from).includes(mailboxEmail) ? 'outgoing' : 'incoming',
-            sender_email: extractEmails(from)[0] || 'unknown@unknown',
-            recipient_emails: extractEmails(to),
-            cc_emails: extractEmails(cc),
-            subject: headerValue(hdrs, 'Subject'),
-            snippet: (m.snippet || '').slice(0, 500),
-            has_attachments: parts.some((p: { filename?: string }) => Boolean(p.filename)),
-            prompt_injection_flagged: flagged,
-            processing_status: 'processed',
-          }, { onConflict: 'mailbox_email,gmail_message_id' });
+          const { data: msgRow, error: msgErr } = await supabase
+            .from('import_gmail_messages')
+            .upsert({
+              mailbox_email: mailboxEmail,
+              gmail_message_id: m.id,
+              gmail_thread_id: tid,
+              rfc_message_id: normalizeRfcId(headerValue(hdrs, 'Message-ID')),
+              in_reply_to: normalizeRfcId(headerValue(hdrs, 'In-Reply-To')),
+              references_header: headerValue(hdrs, 'References'),
+              direction: extractEmails(from).includes(mailboxEmail) ? 'outgoing' : 'incoming',
+              sender_email: extractEmails(from)[0] || 'unknown@unknown',
+              recipient_emails: extractEmails(to),
+              cc_emails: extractEmails(cc),
+              subject: headerValue(hdrs, 'Subject'),
+              snippet: bodyText.slice(0, 500),
+              has_attachments: atts.length > 0,
+              prompt_injection_flagged: flagged,
+              processing_status: 'processed',
+            }, { onConflict: 'mailbox_email,gmail_message_id' })
+            .select('id')
+            .single();
+
+          if (msgErr) {
+            writeErrors.push(`msg ${m.id}: ${msgErr.message}`);
+            continue;
+          }
+
+          // Deterministic event extraction
+          for (const ev of extractDeterministicEvents(sanitized)) {
+            const { error: evErr } = await supabase.from('import_shipment_events').insert({
+              source_message_id: msgRow.id,
+              source_mailbox: mailboxEmail,
+              source_gmail_message_id: m.id,
+              source_rfc_message_id: normalizeRfcId(headerValue(hdrs, 'Message-ID')),
+              event_type: ev.event_type,
+              event_summary: `${ev.event_type.replace(/_/g, ' ')}: ${ev.evidence_excerpt}`,
+              evidence_excerpt: ev.evidence_excerpt,
+              is_fact_explicit: true,
+              confidence: 0.75,
+              extraction_model: 'deterministic-rules-v1',
+              extraction_version: 'v1',
+            });
+            if (evErr) writeErrors.push(`event ${m.id}: ${evErr.message}`);
+          }
+
+          // Fetch actual attachment bytes & cache by SHA-256
+          for (const att of atts) {
+            const aRes = await fetch(
+              `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(att.attachmentId)}`,
+              { headers: { Authorization: `Bearer ${accessToken}` } },
+            );
+            if (!aRes.ok) {
+              writeErrors.push(`att ${att.filename}: HTTP ${aRes.status}`);
+              continue;
+            }
+            const aJson = (await aRes.json()) as { data?: string };
+            if (!aJson.data) continue;
+            const bytes = decodeBase64UrlToBytes(aJson.data);
+            const digest = await sha256Hex(bytes);
+
+            const { error: extErr } = await supabase.from('import_attachment_extractions').upsert({
+              file_sha256: digest,
+              extraction_version: 'v1',
+              original_filename: att.filename,
+              mime_type: att.mimeType,
+              file_size_bytes: bytes.byteLength,
+              extraction_status: 'pending_review',
+              prompt_injection_flagged: flagged,
+            }, { onConflict: 'file_sha256,extraction_version' });
+            if (extErr) writeErrors.push(`extraction ${att.filename}: ${extErr.message}`);
+          }
         }
       }
 
@@ -315,7 +333,7 @@ Deno.serve(async (req: Request) => {
       });
 
       if (!dryRun) {
-        await supabase.from('import_discovery_candidates').upsert({
+        const { error: candErr } = await supabase.from('import_discovery_candidates').upsert({
           candidate_ref: `DISC-${tid.slice(0, 8).toUpperCase()}`,
           primary_thread_id: tid,
           proposed_title: subject || `Discovered Thread ${tid}`,
@@ -326,23 +344,44 @@ Deno.serve(async (req: Request) => {
           confidence: (refs.po_refs.length || refs.pfi_refs.length || refs.container_refs.length) ? 0.8 : 0.4,
           review_status: 'pending_review',
         }, { onConflict: 'candidate_ref' });
+        if (candErr) writeErrors.push(`candidate ${tid}: ${candErr.message}`);
       }
     }
 
-    if (!dryRun && syncState?.id) {
-      await supabase
+    // NEVER advance sync cursor if any write failed!
+    if (!dryRun && syncState?.id && writeErrors.length === 0) {
+      const { error: advErr } = await supabase
         .from('import_gmail_sync_state')
         .update({
-          last_history_id: newHistoryId,
+          last_history_id: nextContinuationToken ? syncState.last_history_id : newHistoryId,
           last_sync_at: new Date().toISOString(),
           last_success_at: new Date().toISOString(),
           consecutive_failures: 0,
           last_error: null,
         })
         .eq('id', syncState.id);
+      if (advErr) writeErrors.push(`cursor update: ${advErr.message}`);
+    } else if (!dryRun && syncState?.id && writeErrors.length > 0) {
+      await supabase
+        .from('import_gmail_sync_state')
+        .update({
+          last_sync_at: new Date().toISOString(),
+          consecutive_failures: (syncState.consecutive_failures || 0) + 1,
+          last_error: writeErrors.join('; ').slice(0, 500),
+        })
+        .eq('id', syncState.id);
     }
 
-    return json({ ok: true, mode, mailboxEmail, dryRun, threadCount: discovered.length, discovered });
+    return json({
+      ok: writeErrors.length === 0,
+      mode,
+      mailboxEmail,
+      dryRun,
+      threadCount: discovered.length,
+      continuationPageToken: nextContinuationToken,
+      writeErrors,
+      discovered,
+    }, writeErrors.length === 0 ? 200 : 207);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Unknown worker error';
     if (syncState?.id) {
