@@ -54,6 +54,7 @@ export const ALL_MODULES = [
   { id: 'purchase-orders', label: 'Purchase Orders' },
   { id: 'import-requirements', label: 'Import Requirements' },
   { id: 'import-containers', label: 'Import Containers' },
+  { id: 'import-control-tower', label: 'Import Container Tracker' },
   { id: 'finance', label: 'Finance' },
   { id: 'purchase-invoices', label: 'Purchase Invoices' },
   { id: 'tax-compliance', label: 'Tax Compliance' },
@@ -99,7 +100,7 @@ const ROLE_DEFAULT_MODULES: Record<UserRole, ModuleId[]> = {
   manager: [
     'dashboard', 'products', 'batches', 'stock', 'customers',
     'sales-orders', 'delivery-challan', 'sales', 'purchase-orders',
-    'import-requirements', 'import-containers', 'finance', 'price-calculator',
+    'import-requirements', 'import-containers', 'import-control-tower', 'finance', 'price-calculator',
     'crm', 'tasks', 'inventory', 'document-bank', 'reports',
     'pricing-dashboard',
     // Internal pricing (Sourcing Outbox, Pricing Worksheet, Price History) is
@@ -108,7 +109,7 @@ const ROLE_DEFAULT_MODULES: Record<UserRole, ModuleId[]> = {
 
   accounts: [
     'dashboard', 'batches', 'stock', 'customers', 'sales-orders',
-    'delivery-challan', 'sales', 'purchase-orders', 'import-containers',
+    'delivery-challan', 'sales', 'purchase-orders', 'import-containers', 'import-control-tower',
     'finance', 'crm', 'tasks', 'document-bank', 'settings',
   ],
 
@@ -124,7 +125,7 @@ const ROLE_DEFAULT_MODULES: Record<UserRole, ModuleId[]> = {
   warehouse: [
     'dashboard', 'products', 'batches', 'stock', 'customers', 'sales-orders',
     'delivery-challan', 'sales', 'purchase-orders', 'purchase-invoices',
-    'import-requirements', 'import-containers', 'tasks', 'inventory',
+    'import-requirements', 'import-containers', 'import-control-tower', 'tasks', 'inventory',
     'document-bank', 'settings',
   ],
 
@@ -426,6 +427,12 @@ export function canAccessAppPage(
     return (
       hasEffectivePermission(effective, `module.${pageId}`) &&
       hasEffectivePermission(effective, 'sensitive.crm.internal_pricing')
+    );
+  }
+  if (pageId === 'import-control-tower') {
+    return (
+      hasEffectivePermission(effective, 'module.import-control-tower') ||
+      hasEffectivePermission(effective, 'import_control.view')
     );
   }
   return hasEffectivePermission(effective, `module.${pageId}`);
