@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw, Search, SlidersHorizontal, Save } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
@@ -83,7 +83,7 @@ export function FinanceExceptionCorrectionDashboard({ canManage }: {
   const [taxCodes, setTaxCodes] = useState<TaxOption[]>([]);
   const [suppliers, setSuppliers] = useState<PartyOption[]>([]);
   const [customers, setCustomers] = useState<PartyOption[]>([]);
-  const batchRepairAttemptedRef = useRef(false);
+  const [runningBatchRepair, setRunningBatchRepair] = useState(false);
   const [repairSummary, setRepairSummary] = useState<{ total_scanned: number; automatically_repaired: number; skipped: number } | null>(null);
 
   const filter = useCallback((key: string) => searchParams.get(key) || '', [searchParams]);
@@ -116,20 +116,27 @@ export function FinanceExceptionCorrectionDashboard({ canManage }: {
 
   useEffect(() => { void load(); }, [load]);
 
-  useEffect(() => {
-    if (!canManage || batchRepairAttemptedRef.current) return;
-    batchRepairAttemptedRef.current = true;
-    void supabase.rpc('repair_all_posted_fund_transfers').then(({ data, error: repairError }) => {
+  // Dashboard opening MUST be strictly read-only. Never invoke mutating repair RPCs on mount.
+  const handleRunFundTransferRepair = useCallback(async () => {
+    if (!canManage || runningBatchRepair) return;
+    if (!window.confirm('Run batch repair for posted fund transfers? This will inspect and modify eligible posted records. Continue?')) {
+      return;
+    }
+    setRunningBatchRepair(true);
+    try {
+      const { data, error: repairError } = await supabase.rpc('repair_all_posted_fund_transfers');
       if (repairError) {
-        console.warn('[FinanceExceptionCorrectionDashboard] Fund transfer repair audit notice:', repairError);
+        setError(repairError.message);
         return;
       }
       if (data) {
         setRepairSummary(data as { total_scanned: number; automatically_repaired: number; skipped: number });
-        void load();
+        await load();
       }
-    });
-  }, [canManage, load]);
+    } finally {
+      setRunningBatchRepair(false);
+    }
+  }, [canManage, load, runningBatchRepair]);
 
   const filteredRows = useMemo(() => {
     const search = filter('search').toLowerCase();
@@ -181,7 +188,7 @@ export function FinanceExceptionCorrectionDashboard({ canManage }: {
   return <FinancePage
     title="Finance Exception Correction"
     subtitle="Correct source documents using their normal Finance workflow"
-    actions={<><FinanceBadge status="pending">{filteredRows.length === rows.length ? rows.length : `${filteredRows.length} of ${rows.length}`} unresolved</FinanceBadge><FinanceButton type="button" onClick={() => void load()}><RefreshCw className="h-3.5 w-3.5" />Refresh</FinanceButton></>}
+    actions={<><FinanceBadge status="pending">{filteredRows.length === rows.length ? rows.length : `${filteredRows.length} of ${rows.length}`} unresolved</FinanceBadge>{canManage && <FinanceButton type="button" disabled={runningBatchRepair} onClick={() => void handleRunFundTransferRepair()}>{runningBatchRepair ? 'Repairing…' : 'Repair Fund Transfers'}</FinanceButton>}<FinanceButton type="button" onClick={() => void load()}><RefreshCw className="h-3.5 w-3.5" />Refresh</FinanceButton></>}
   >
     <div className="space-y-2">
     {error && <div className="rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-700">{error}</div>}

@@ -1,0 +1,47 @@
+-- =============================================================================
+-- FINANCIAL AUDIT CORRECTION PROPOSALS — DO NOT EXECUTE WITHOUT EXPLICIT APPROVAL
+-- Prepared from verified live read-only forensics on 2026-12-23
+-- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- PROPOSAL 1 (Phase 1.1): Reverse confirmed duplicate payment journal JE2609-0023
+--   Bank debit: e35daf3b-a0f8-4967-9a6a-84e1830c47ff (2026-08-04, IDR 15,273,502)
+--   Legitimate split allocations already posted:
+--     - JE2612-0154 (EXP/26/177): DR 2110 / CR 111101 IDR 13,773,502.00
+--     - JE2612-0155 (EXP/26/178): DR 2110 / CR 111101 IDR  1,500,000.00
+--   Duplicate to reverse (NEVER delete):
+--     - JE2609-0023 (historical_repair, ref EXP/26/177): DR 2110 / CR 111101 IDR 15,273,502.00
+--
+-- Recommended action: Execute standard ERP journal reversal RPC against
+-- JE2609-0023 (id = bda0b304-5978-4579-9faa-2cfeff77792f) creating:
+--   DR 111101 Bank BCA - IDR  15,273,502.00
+--   CR 2110   Accounts Payable 15,273,502.00
+--   (Mark JE2609-0023 is_reversed = true; link reversal journal ID.)
+-- -----------------------------------------------------------------------------
+
+-- -----------------------------------------------------------------------------
+-- PROPOSAL 2 (Phase 1.5): Correct year-0026 bank_statement_uploads metadata
+--   Row ID: b86bc680-1015-4fc8-b233-16bae66a6c31
+--   Current: statement_period = 'June 2026', statement_start_date = '0026-05-28'
+--   Proposed (after confirming exact PDF statement range):
+-- UPDATE public.bank_statement_uploads
+-- SET statement_start_date = DATE '2026-05-28'
+-- WHERE id = 'b86bc680-1015-4fc8-b233-16bae66a6c31'
+--   AND statement_start_date = DATE '0026-05-28';
+-- -----------------------------------------------------------------------------
+
+-- -----------------------------------------------------------------------------
+-- PROPOSAL 3 (Phase 2.1): Assign supplier_id on JE2609-0452 (EXP/26/251 rent payment)
+--   Parent expense EXP/26/251 has supplier_id = 2365e09f-0d4b-4396-b06b-7dde9ab13423
+--   (PT DINAMIKA SURYAINTI, IDR 205,350,000.00).
+--   Review and align supplier attribution on the JE2609-0452 AP line to clear the
+--   -205,324,144.00 balance in `6_expense_without_supplier`.
+-- -----------------------------------------------------------------------------
+
+-- -----------------------------------------------------------------------------
+-- PROPOSAL 4 (Phase 2.2): Global Chemindo advance allocation (requires business confirmation)
+--   PV/26-26/044 = IDR 35,381,250.00 (posted advance, supplier 45b7cbe2-7dec-488e-96af-e162535752ff)
+--   PI 4257504   = IDR 53,071,875.00 (unpaid, same supplier)
+--   Remaining balance after explicit user-approved advance application = IDR 17,690,625.00.
+--   Do NOT auto-allocate without explicit finance confirmation.
+-- -----------------------------------------------------------------------------
