@@ -53,7 +53,7 @@ import {
   type OutboundEmailActivity,
 } from '../utils/duplicateQuoteDetection';
 import { ImportInfo } from '../components/ImportInfo';
-import { getSignedUrlCached } from '../utils/signedUrlCache';
+import { getSignedUrlCached, openDocumentUrlSafely } from '../utils/signedUrlCache';
 import { uploadOptimizedFile } from '../services/storage/uploadOptimizationService';
 import {
   CheckCircle2,
@@ -650,7 +650,7 @@ export function PricingWorksheet() {
         } else if (popupWin && !popupWin.closed) {
           popupWin.location.href = url;
         } else {
-          window.open(url, '_blank', 'noopener,noreferrer');
+          openDocumentUrlSafely(url);
         }
       } else {
         if (popupWin && !popupWin.closed) popupWin.close();

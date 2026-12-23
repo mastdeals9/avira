@@ -10,7 +10,7 @@ import { Modal } from '../Modal';
 import { PipelineStatusBadge } from './PipelineStatusBadge';
 import { sanitizeExportRows } from '../../utils/csvSafe';
 import { invalidateCrmInquiriesCache } from './inquiries/useCrmInquiries';
-import { getSignedUrlCached } from '../../utils/signedUrlCache';
+import { getSignedUrlCached, openDocumentUrlSafely } from '../../utils/signedUrlCache';
 
 interface ArchivedInquiry {
   id: string;
@@ -537,7 +537,7 @@ export function ArchiveView({ canManage, onRefresh }: ArchiveViewProps) {
                         type="button"
                         onClick={async () => {
                           const url = await getSignedUrlCached(doc.storage_bucket || 'crm-documents', doc.storage_path, 300);
-                          if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                          if (url) openDocumentUrlSafely(url);
                         }}
                         className="px-2 py-1 bg-blue-600 text-white rounded hover:bg-blue-700"
                       >
