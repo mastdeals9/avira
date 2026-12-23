@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  extractAndAnalyzeDocumentBytes,
+  extractPdfTextFromBytes,
+} from '../supabase/functions/import-gmail-sync-worker/documentContentExtractor.ts';
+
+function buildUncompressedPdf(textLine) {
+  const stream = `BT /F1 12 Tf 20 50 Td (${textLine}) Tj ET`;
+  const pdf = `%PDF-1.4\n1 0 obj << /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj\n%%EOF`;
+  return new TextEncoder().encode(pdf);
+}
+
+test('extractPdfTextFromBytes parses real uncompressed PDF content stream', async () => {
+  const bytes = buildUncompressedPdf('Certificate of Analysis Manufacturer: Everest Starch Batch: EV/2026/09 Mfg Date: 2026-09-01 Exp Date: 2028-08-31 PFI240');
+  const text = await extractPdfTextFromBytes(bytes);
+  assert.match(text, /Certificate of Analysis/);
+  assert.match(text, /Everest Starch/);
+});
+
+test('extractAndAnalyzeDocumentBytes classifies from actual PDF contents (ignores misleading filename) and preserves pending_review', async () => {
+  const bytes = buildUncompressedPdf('Certificate of Analysis Manufacturer: Universal Pharma Batch: UNI-8899 Mfg Date: 2026-06-15 Exp Date: 2028-06-14 HS 1108.12 PFI246');
+  // Deliberately misleading filename "random_scan.pdf" proves extraction uses REAL PDF bytes!
+  const res = await extractAndAnalyzeDocumentBytes({
+    filename: 'random_scan.pdf',
+    mimeType: 'application/pdf',
+    bytes,
+  });
+  assert.equal(res.document_type, 'COA');
+  assert.equal(res.manufacturer_name, 'Universal Pharma');
+  assert.equal(res.batch_number, 'UNI-8899');
+  assert.equal(res.mfg_date, '2026-06-15');
+  assert.equal(res.expiry_date, '2028-06-14');
+  assert.equal(res.invoice_number, 'PFI246');
+  assert.equal(res.hs_code, '1108.12');
+  assert.equal(res.extraction_method, 'pdf_text_layer');
+  assert.equal(res.extraction_status, 'pending_review');
+});
+
+test('extractAndAnalyzeDocumentBytes invokes Gemini Vision OCR for scanned PDF when key is provided', async () => {
+  const emptyScanPdf = new TextEncoder().encode('%PDF-1.4\n%%EOF');
+  const res = await extractAndAnalyzeDocumentBytes({
+    filename: 'scan.pdf',
+    mimeType: 'application/pdf',
+    bytes: emptyScanPdf,
+    geminiApiKey: 'test-key',
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'GOOD MANUFACTURING PRACTICE CERTIFICATE Batch: GMP-777 Exp: 2027-12-31' }] } }],
+        }),
+        { status: 200 },
+      ),
+  });
+  assert.equal(res.extraction_method, 'gemini_ocr_ai');
+  assert.equal(res.document_type, 'GMP');
+  assert.equal(res.expiry_date, '2027-12-31');
+  assert.equal(res.extraction_status, 'pending_review');
+});

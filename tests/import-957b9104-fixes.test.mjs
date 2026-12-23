@@ -7,7 +7,7 @@ test('957b9104 fixes: worker never auto-marks verified, uses empty body for atta
   const src = readFileSync('supabase/functions/import-gmail-sync-worker/index.ts', 'utf8');
   assert.match(src, /extraction_status:\s*'pending_review'/);
   assert.doesNotMatch(src, /:\s*'verified'/);
-  assert.match(src, /classifyAndExtractDocument\(att\.filename,\s*'',\s*att\.mimeType\)/);
+  assert.match(src, /extractAndAnalyzeDocumentBytes\(/);
   assert.match(src, /writeErrors\.push\(`thread \$\{tid\}: Gmail HTTP \$\{tRes\.status\}`\)/);
   assert.match(src, /register_import_document_idempotent/);
   assert.match(src, /p_sender_email:\s*mailboxEmail/);
