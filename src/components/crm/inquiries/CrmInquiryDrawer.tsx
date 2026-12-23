@@ -6,7 +6,7 @@ import { canSeeInternalPricing } from '../../../utils/permissions';
 import { useNavigation } from '../../../contexts/NavigationContext';
 import { showToast } from '../../ToastNotification';
 import { SpeechToTextButton } from '../SpeechToTextButton';
-import { getSignedUrlCached } from '../../../utils/signedUrlCache';
+import { getSignedUrlCached, openDocumentUrlSafely } from '../../../utils/signedUrlCache';
 import { findBankedDocumentsForProductMake } from '../../../services/crm/documentBankService';
 import { EnquiryWhatsAppService } from '../../../services/enquiry/EnquiryWhatsAppService';
 import { PipelineStatusBadge } from '../PipelineStatusBadge';
@@ -822,7 +822,7 @@ export function CrmInquiryDrawer({ isOpen, onClose, inquiry, onRefresh, onOpenCu
     const url = await getSignedUrlCached('crm-documents', storagePath, 600, {
       download: isDownload ? filename : undefined,
     });
-    if (url) window.open(url, '_blank', 'noopener,noreferrer');
+    if (url) openDocumentUrlSafely(url);
   };
 
   const handleOpenKunalPricing = () => {

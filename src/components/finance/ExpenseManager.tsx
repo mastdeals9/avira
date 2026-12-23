@@ -7580,6 +7580,7 @@ export function ExpenseManager({
                       const totals = calculateExpenseTotals(formData);
                       const bc = totals.bankChargesAmount;
                       const payable = totals.netPayable;
+                      const supplierPayable = bc > 0 ? payable - bc : payable;
                       const settlementAmount = totals.settlementAmount;
                       const isAdd = formData.pph_treatment === 'add';
                       const pphAmount = Number(formData.pph_amount || 0);
@@ -7611,6 +7612,7 @@ export function ExpenseManager({
                         label: string;
                         value: number;
                         valueColor: string;
+                        isDeduction?: boolean;
                         op?: string;
                         show: boolean;
                       };
@@ -7666,83 +7668,72 @@ export function ExpenseManager({
                         return { ...cell, op };
                       });
                       return (
-                        <div className="mt-1.5 flex items-stretch border border-gray-200 rounded-lg bg-white overflow-x-auto">
-                          {cells.map((cell, i) => (
-                            <div key={cell.label} className="flex items-stretch min-w-0">
-                              <div
-                                className={`flex flex-col justify-center px-2.5 py-1 min-w-[75px] ${i < cells.length - 1 ? 'border-r border-gray-200' : ''}`}
-                              >
-                                <span className="text-[9px] text-gray-400 font-medium whitespace-nowrap">
-                                  {cell.label}
-                                </span>
-                                <span
-                                  className={`text-[11px] font-bold font-mono mt-0.5 ${cell.valueColor}`}
-                                >
-                                  {fmt(cell.value)}
-                                </span>
-                              </div>
-                              {cell.op && i < cells.length - 1 && (
-                                <div className="flex items-center px-1 text-[11px] font-bold text-gray-400 border-r border-gray-200 bg-gray-50 select-none">
-                                  {cell.op}
-                                </div>
-                              )}
+                        <div className="mt-2 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5">
+                          {cells.map((cell) => (
+                            <div
+                              key={cell.label}
+                              className="flex flex-col justify-center rounded-md border border-gray-200 bg-white px-2.5 py-1.5 min-w-0"
+                            >
+                              <span className="text-[10px] text-gray-500 font-medium leading-tight">
+                                {cell.isDeduction ? `${cell.label} (−)` : cell.label}
+                              </span>
+                              <span className={`text-xs font-bold font-mono mt-0.5 tabular-nums break-words ${cell.valueColor}`}>
+                                {fmt(cell.value)}
+                              </span>
                             </div>
                           ))}
-                          <div className="flex items-center px-1 text-[11px] font-bold text-gray-400 bg-gray-50 select-none">
-                            =
-                          </div>
-                          <div className="flex flex-col justify-center px-3 py-1 bg-emerald-50 border-l-2 border-emerald-400 min-w-[100px]">
-                            <span className="text-[9px] font-bold text-emerald-700 uppercase tracking-wide">
-                              NET PAYABLE
+                          <div className="flex flex-col justify-center rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 min-w-0">
+                            <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wide leading-tight">
+                              Supplier Payable
                             </span>
-                            <span className="text-xs font-bold font-mono text-emerald-900 mt-0.5">
-                              {fmt(payable)}
+                            <span className="text-xs font-bold font-mono text-emerald-900 mt-0.5 tabular-nums break-words">
+                              {fmt(supplierPayable)}
                             </span>
                           </div>
                           {pphAmount > 0 && (
-                            <div className="flex flex-col justify-center px-2.5 py-1 bg-orange-50 border-l border-orange-200 min-w-[105px]">
-                              <span className="text-[9px] font-bold text-orange-700 uppercase tracking-wide">
-                                PPH {isAdd ? 'ADD (+)' : 'DEDUCT (-)'}
+                            <div className="flex flex-col justify-center rounded-md border border-orange-200 bg-orange-50 px-2.5 py-1.5 min-w-0">
+                              <span className="text-[10px] font-bold text-orange-700 uppercase tracking-wide leading-tight">
+                                PPh {isAdd ? 'Add (+)' : 'Deduct (−)'}
                               </span>
-                              <span className="text-xs font-bold font-mono text-orange-900 mt-0.5">
+                              <span className="text-xs font-bold font-mono text-orange-900 mt-0.5 tabular-nums break-words">
                                 {fmt(pphAmount)}
                               </span>
                             </div>
                           )}
                           {Math.abs(totalCashOutflow - payable) > 0.01 && (
-                            <div className="flex flex-col justify-center px-2.5 py-1 bg-purple-50 border-l border-purple-200 min-w-[115px]">
-                              <span className="text-[9px] font-bold text-purple-700 uppercase tracking-wide">
-                                TOTAL CASH OUTFLOW
+                            <div className="flex flex-col justify-center rounded-md border border-purple-200 bg-purple-50 px-2.5 py-1.5 min-w-0">
+                              <span className="text-[10px] font-bold text-purple-700 uppercase tracking-wide leading-tight">
+                                Total Cash Outflow
                               </span>
-                              <span className="text-xs font-bold font-mono text-purple-900 mt-0.5">
+                              <span className="text-xs font-bold font-mono text-purple-900 mt-0.5 tabular-nums break-words">
                                 {fmt(totalCashOutflow)}
                               </span>
                             </div>
                           )}
                           {bc > 0 && (
-                            <div className="flex flex-col justify-center px-2.5 py-1 bg-blue-50 border-l-2 border-blue-400 min-w-[110px]">
-                              <span className="text-[9px] font-bold text-blue-700 uppercase tracking-wide">
-                                BANK SETTLEMENT
+                            <div className="flex flex-col justify-center rounded-md border border-blue-300 bg-blue-50 px-2.5 py-1.5 min-w-0">
+                              <span className="text-[10px] font-bold text-blue-700 uppercase tracking-wide leading-tight">
+                                Total Bank Settlement
                               </span>
-                              <span className="text-xs font-bold font-mono text-blue-900 mt-0.5">
+                              <span className="text-xs font-bold font-mono text-blue-900 mt-0.5 tabular-nums break-words">
                                 {fmt(settlementAmount)}
                               </span>
                             </div>
                           )}
-                          <div className="flex flex-col justify-center px-2.5 py-1 border-l border-gray-200 min-w-[85px]">
-                            <span className="text-[9px] font-medium text-gray-400 uppercase tracking-wide">
-                              PAID
+                          <div className="flex flex-col justify-center rounded-md border border-gray-200 bg-gray-50 px-2.5 py-1.5 min-w-0">
+                            <span className="text-[10px] font-medium text-gray-500 uppercase tracking-wide leading-tight">
+                              Paid Amount
                             </span>
-                            <span className="text-xs font-bold font-mono text-gray-900 mt-0.5">
+                            <span className="text-xs font-bold font-mono text-gray-900 mt-0.5 tabular-nums break-words">
                               {fmt(alreadyPaid)}
                             </span>
                           </div>
-                          <div className="flex flex-col justify-center px-2.5 py-1 border-l border-gray-200 min-w-[85px]">
-                            <span className="text-[9px] font-medium text-gray-400 uppercase tracking-wide">
-                              BALANCE
+                          <div className="flex flex-col justify-center rounded-md border border-gray-200 bg-gray-50 px-2.5 py-1.5 min-w-0">
+                            <span className="text-[10px] font-medium text-gray-500 uppercase tracking-wide leading-tight">
+                              Outstanding Balance
                             </span>
                             <span
-                              className={`text-xs font-bold font-mono mt-0.5 ${balance > 0.01 ? 'text-amber-700' : 'text-green-700'}`}
+                              className={`text-xs font-bold font-mono mt-0.5 tabular-nums break-words ${balance > 0.01 ? 'text-amber-700' : 'text-green-700'}`}
                             >
                               {fmt(balance)}
                             </span>

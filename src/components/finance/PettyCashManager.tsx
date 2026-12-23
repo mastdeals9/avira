@@ -14,7 +14,7 @@ import { useLanguage } from '../../contexts/LanguageContext';
 import { showToast } from '../ToastNotification';
 import { showConfirm } from '../ConfirmDialog';
 import { formatDate } from '../../utils/dateFormat';
-import { resolveStorageUrlCached } from '../../utils/signedUrlCache';
+import { openDocumentUrlSafely, resolveStorageUrlCached } from '../../utils/signedUrlCache';
 import { useSupabaseRealtimeChannel } from '../../hooks/useSupabaseRealtimeChannel';
 import { BankTransactionLinkField } from './BankTransactionLinkField';
 import {
@@ -759,7 +759,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
 
   const openDocument = async (url: string) => {
     const signed = await getSignedUrl(url);
-    window.open(signed, '_blank', 'noopener,noreferrer');
+    openDocumentUrlSafely(signed);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
