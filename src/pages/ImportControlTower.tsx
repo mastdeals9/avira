@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
-import { ShieldCheck, Plus, BookOpen, Layers, CheckCircle2, AlertTriangle, RefreshCw, Ship, LayoutDashboard, Mail, FileBadge } from 'lucide-react';
+import { ShieldCheck, Plus, BookOpen, Layers, CheckCircle2, AlertTriangle, RefreshCw, Ship, Mail, FileBadge } from 'lucide-react';
 import { ImportShipmentsPanel } from '../components/import-control/ImportShipmentsPanel';
 import { ImportGmailDiscoveryPanel } from '../components/import-control/ImportGmailDiscoveryPanel';
 import { ImportSkiWorkspacePanel } from '../components/import-control/ImportSkiWorkspacePanel';
-import { ImportDashboardPanel } from '../components/import-control/ImportDashboardPanel';
 import { supabase } from '../lib/supabase';
 import { Layout } from '../components/Layout';
 import { useAuth } from '../contexts/AuthContext';
@@ -65,7 +64,7 @@ export default function ImportControlTower() {
   const canManageShipments = hasPermission('import_control.manage_shipments') || hasPermission('import_control.manage_ski');
   const canManageSki = hasPermission('import_control.manage_ski') || hasPermission('import_control.approve_rules');
 
-  const [tab, setTab] = useState<'dashboard' | 'shipments' | 'gmail' | 'ski' | 'profiles' | 'rules' | 'knowledge'>('dashboard');
+  const [tab, setTab] = useState<'shipments' | 'gmail' | 'ski' | 'profiles' | 'rules' | 'knowledge'>('shipments');
   const [loading, setLoading] = useState(true);
   const [schemaPending, setSchemaPending] = useState(false);
 
@@ -220,8 +219,8 @@ export default function ImportControlTower() {
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-blue-700" />
             <div>
-              <h1 className="text-lg font-bold text-gray-900">Import &amp; Regulatory Control Tower</h1>
-              <p className="text-[11px] text-gray-500">Phase 1 — Regulatory Profiles, Layered Requirements &amp; Knowledge Bank</p>
+              <h1 className="text-lg font-bold text-gray-900">Import Container Tracker</h1>
+
             </div>
           </div>
           <button
@@ -238,22 +237,20 @@ export default function ImportControlTower() {
           <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <div>
-              <strong>Phase 1 migration pending approval.</strong> Apply{' '}
-              <span className="font-mono">20261223120000_import_regulatory_phase1.sql</span> after review to enable live regulatory profile storage.
+              <strong>Import tracking database setup is incomplete.</strong> Contact your ERP administrator.
             </div>
           </div>
         )}
 
         <div className="flex gap-1.5 border-b border-gray-200 overflow-x-auto">
           {[
-            { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-            { id: 'shipments', label: 'Shipments', icon: Ship },
-            { id: 'gmail', label: 'Gmail Discovery', icon: Mail },
-            { id: 'ski', label: 'SKI Applications', icon: FileBadge },
-            { id: 'profiles', label: `Regulatory Profiles (${profiles.length})`, icon: ShieldCheck },
-            { id: 'rules', label: `Requirement Rules (${rules.length})`, icon: Layers },
+            { id: 'shipments', label: 'Active shipments', icon: Ship },
+            { id: 'gmail', label: 'Email connections', icon: Mail },
+            { id: 'ski', label: 'SKI details', icon: FileBadge },
+            { id: 'profiles', label: `Document settings (${profiles.length})`, icon: ShieldCheck },
+            { id: 'rules', label: `Requirements (${rules.length})`, icon: Layers },
             { id: 'knowledge', label: `Knowledge Bank (${knowledge.length})`, icon: BookOpen },
-          ].map(({ id, label, icon: Icon }) => (
+          ].filter(({ id }) => id === 'shipments' || (id === 'gmail' && canManageShipments) || (id === 'ski' && canManageSki) || (['profiles', 'rules', 'knowledge'].includes(id) && canManage)).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
@@ -271,9 +268,7 @@ export default function ImportControlTower() {
         </div>
 
         {loading ? (
-          <div className="py-12 text-center text-xs text-gray-500">Loading regulatory foundation…</div>
-        ) : tab === 'dashboard' ? (
-          <ImportDashboardPanel shipments={[]} actions={[]} />
+          <div className="py-12 text-center text-xs text-gray-500">Loading import tracker…</div>
         ) : tab === 'gmail' ? (
           <ImportGmailDiscoveryPanel canManage={canManageShipments} />
         ) : tab === 'ski' ? (

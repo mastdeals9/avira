@@ -258,7 +258,7 @@ export function Layout({ children }: LayoutProps) {
     { id: 'purchase-orders',     label: t('nav.purchaseOrders'),       icon: ClipboardList },
     { id: 'import-requirements', label: t('nav.importRequirements'),   icon: FileInput },
     { id: 'import-containers',   label: t('nav.importContainers'),     icon: Container },
-    { id: 'import-control-tower', label: t('nav.importControlTower', 'Import Control Tower'), icon: ShieldCheck },
+    { id: 'import-control-tower', label: t('nav.importContainerTracker', 'Import Container Tracker'), icon: ShieldCheck },
     { id: 'finance',             label: t('nav.finance'),              icon: Landmark },
     { id: 'price-calculator',    label: t('nav.priceCalculator', 'Price Calculator'),   icon: Calculator },
     { id: 'pricing-dashboard',   label: t('nav.pricingOverview', 'Pricing Overview'),   icon: BadgeDollarSign },

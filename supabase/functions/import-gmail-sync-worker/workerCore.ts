@@ -10,6 +10,7 @@ export interface GmailHeader {
 
 export interface GmailMessagePart {
   mimeType?: string;
+  headers?: GmailHeader[];
   filename?: string;
   body?: { data?: string; attachmentId?: string; size?: number };
   parts?: GmailMessagePart[];
@@ -19,6 +20,7 @@ export interface GmailMessage {
   id: string;
   threadId: string;
   snippet?: string;
+  internalDate?: string;
   payload?: {
     headers?: GmailHeader[];
     body?: { data?: string };
@@ -75,10 +77,33 @@ export function extractBodyText(payload?: GmailMessage['payload']): string {
   return chunks.join('\n').trim();
 }
 
+/** Only the author's current text may produce new event suggestions. */
+export function currentMessageText(raw: string): string {
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  const retained: string[] = [];
+  for (const line of lines) {
+    if (/^\s*(?:On .+wrote:|[-_]{3,}\s*(?:Original Message|Forwarded message)|From:\s+.+[<@]|>)/i.test(line)) break;
+    retained.push(line);
+  }
+  return retained.join('\n').trim().slice(0, 12000);
+}
+
+export function mailboxThreadRef(mailbox: string, thread: string): string {
+  return 'DISC-' + mailbox.trim().toLowerCase() + ':' + thread;
+}
+
+export function messageTimestamp(internalDate?: string): string | null {
+  if (!internalDate || !/^\d+$/.test(internalDate)) return null;
+  const d = new Date(Number(internalDate));
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+}
+
 export function collectAttachments(payload?: GmailMessage['payload']): Array<{ filename: string; mimeType: string; attachmentId: string; size: number }> {
   const found: Array<{ filename: string; mimeType: string; attachmentId: string; size: number }> = [];
   const walk = (part: GmailMessagePart) => {
-    if (part.filename && part.body?.attachmentId) {
+    const disposition = part.headers?.find(h => h.name.toLowerCase() === 'content-disposition')?.value || '';
+    const inline = /^inline(?:;|$)/i.test(disposition) || (!/^attachment(?:;|$)/i.test(disposition) && Boolean(part.headers?.find(h => h.name.toLowerCase() === 'content-id')));
+    if (part.filename && part.body?.attachmentId && !inline) {
       found.push({
         filename: part.filename,
         mimeType: part.mimeType || 'application/octet-stream',

@@ -6,7 +6,6 @@ import {
   FileCheck2,
   Link2,
   MessageSquare,
-  Clock,
   ShieldAlert,
   Truck,
   History,
@@ -58,6 +57,7 @@ interface ShipmentItemRow {
   rejected_qty: number;
   uom: string;
   products?: { product_name: string; product_code: string } | null;
+  product_sources?: { supplier_name: string | null; grade: string | null } | null;
   purchase_orders?: { po_number: string } | null;
 }
 
@@ -83,6 +83,8 @@ interface PhysicalContainerRow {
 
 interface ShipmentRequirementRow {
   id: string;
+  shipment_item_id: string | null;
+  rule_id: string | null;
   document_type: string;
   effective_status: string;
   requirement_source: string;
@@ -94,6 +96,37 @@ interface ShipmentRequirementRow {
   planned_batch_id: string | null;
 }
 
+interface PendingActionRow {
+  id: string;
+  shipment_id: string;
+  title: string;
+  description: string | null;
+  status: string;
+  due_date: string | null;
+  expected_response_date: string | null;
+  source_evidence_ref: string | null;
+  external_party_id: string | null;
+  internal_owner_id: string | null;
+}
+interface CommunicationRow {
+  id: string;
+  sender_name: string | null;
+  sender_email: string | null;
+  subject: string | null;
+  body_text: string;
+  event_at: string;
+  gmail_message_id: string | null;
+}
+interface PartyRow { id: string; display_name: string | null; email: string | null; }
+interface ShipmentDocumentRow {
+  id: string;
+  title: string;
+  document_type: string;
+  version_id: string | null;
+  storage_bucket: string | null;
+  storage_path: string | null;
+  original_file_name: string | null;
+}
 interface ActivityLogRow {
   id: string;
   event_type: string;
@@ -139,7 +172,7 @@ export function ImportShipmentsPanel({
   const [loading, setLoading] = useState(true);
   const [schemaPending, setSchemaPending] = useState(false);
   const [selected, setSelected] = useState<ImportShipmentRow | null>(null);
-  const [detailTab, setDetailTab] = useState<DetailTab>('overview');
+  const [detailTab, setDetailTab] = useState<DetailTab>('documents');
   const [showCreate, setShowCreate] = useState(false);
 
   const [items, setItems] = useState<ShipmentItemRow[]>([]);
@@ -149,23 +182,39 @@ export function ImportShipmentsPanel({
   const [linkedInvoices, setLinkedInvoices] = useState<Array<{ id: string; purchase_invoice_id: string; allocated_notes: string | null }>>([]);
   const [requirements, setRequirements] = useState<ShipmentRequirementRow[]>([]);
   const [activityLog, setActivityLog] = useState<ActivityLogRow[]>([]);
+  const [pendingActions, setPendingActions] = useState<PendingActionRow[]>([]);
+  const [communications, setCommunications] = useState<CommunicationRow[]>([]);
+  const [parties, setParties] = useState<PartyRow[]>([]);
+  const [documents, setDocuments] = useState<ShipmentDocumentRow[]>([]);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const [legalEntity, setLegalEntity] = useState('');
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [syncStates, setSyncStates] = useState<Array<{
+    mailbox_email: string;
+    enabled: boolean;
+    last_success_at: string | null;
+    last_sync_at: string | null;
+    consecutive_failures: number;
+    last_error: string | null;
+  }>>([]);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
 
-  const [poOptions, setPoOptions] = useState<Array<{ id: string; po_number: string }>>([]);
   const [piOptions, setPiOptions] = useState<Array<{ id: string; invoice_number: string }>>([]);
-  const [containerOptions, setContainerOptions] = useState<Array<{ id: string; container_number: string }>>([]);
+  const [containerOptions, setContainerOptions] = useState<Array<{ id: string; container_ref: string }>>([]);
 
   const [createForm, setCreateForm] = useState({
     shipment_number: `SHP-${new Date().getFullYear().toString().slice(-2)}-${String(Math.floor(Math.random() * 900 + 100))}`,
-    source_mode: 'po' as 'po' | 'multi_po' | 'pi' | 'container' | 'manual',
+    source_mode: 'manual' as 'pi' | 'container' | 'manual',
     transport_mode: 'sea',
-    origin_country: 'India',
-    dispatch_country: 'India',
+    origin_country: '',
+    dispatch_country: '',
     port_of_loading: '',
     port_of_discharge: 'Tanjung Priok',
     bl_awb_number: '',
     etd: '',
     eta: '',
-    selected_po_ids: [] as string[],
     selected_pi_id: '',
     selected_container_id: '',
     notes: '',
@@ -173,26 +222,34 @@ export function ImportShipmentsPanel({
 
   const loadShipments = useCallback(async () => {
     setLoading(true);
+    setListError(null);
     try {
-      const [sRes, poRes, piRes, ctRes] = await Promise.all([
+      const [sRes, piRes, ctRes, syncRes] = await Promise.all([
         supabase.from('import_shipments').select('*').order('created_at', { ascending: false }),
-        supabase.from('purchase_orders').select('id, po_number').order('created_at', { ascending: false }).limit(50),
         supabase.from('purchase_invoices').select('id, invoice_number').order('created_at', { ascending: false }).limit(50),
-        supabase.from('import_containers').select('id, container_number').order('created_at', { ascending: false }).limit(50),
+        supabase.from('import_containers').select('id, container_ref').order('created_at', { ascending: false }).limit(50),
+        supabase
+          .from('import_gmail_sync_state')
+          .select('mailbox_email, enabled, last_success_at, last_sync_at, consecutive_failures, last_error')
+          .order('mailbox_email'),
       ]);
-      setPoOptions((poRes.data || []) as Array<{ id: string; po_number: string }>);
       setPiOptions((piRes.data || []) as Array<{ id: string; invoice_number: string }>);
-      setContainerOptions((ctRes.data || []) as Array<{ id: string; container_number: string }>);
+      setContainerOptions((ctRes.data || []) as Array<{ id: string; container_ref: string }>);
+      if (!syncRes.error && syncRes.data) {
+        setSyncStates(syncRes.data as typeof syncStates);
+      }
+      setLastRefreshedAt(new Date().toISOString());
 
       if (sRes.error && (sRes.error.code === '42P01' || String(sRes.error.message).includes('does not exist'))) {
         setSchemaPending(true);
         setShipments([]);
       } else {
         setSchemaPending(false);
+        if (sRes.error) throw sRes.error;
         setShipments((sRes.data || []) as ImportShipmentRow[]);
       }
     } catch (err) {
-      console.error('[ImportShipmentsPanel] load error:', err);
+      setListError(err instanceof Error ? err.message : String((err as {message?: string})?.message || err));
     } finally {
       setLoading(false);
     }
@@ -200,23 +257,56 @@ export function ImportShipmentsPanel({
 
   useEffect(() => {
     void loadShipments();
+    const timer = window.setInterval(() => {
+      void loadShipments();
+    }, 60_000);
+    return () => window.clearInterval(timer);
   }, [loadShipments]);
 
   const loadShipmentDetail = useCallback(async (shipment: ImportShipmentRow) => {
     setSelected(shipment);
-    setDetailTab('overview');
-    const [itRes, pcRes, lcRes, liRes, rqRes, alRes] = await Promise.all([
+    setDetailTab('documents');
+    setDetailError(null);
+    setLoadingDetail(true);
+    setRequirements([]); setPendingActions([]); setCommunications([]); setDocuments([]); setParties([]);
+    setItems([]); setPlannedBatches([]); setPhysicalContainers([]); setLinkedContainers([]); setLinkedInvoices([]); setActivityLog([]);
+    try {
+    const [itRes, pcRes, lcRes, liRes, rqRes, alRes, actionRes, commRes, partyRes, linkRes] = await Promise.all([
       supabase
         .from('import_shipment_items')
-        .select('*, products(product_name, product_code), purchase_orders(po_number)')
+        .select('*, products(product_name, product_code), product_sources(supplier_name,grade), purchase_orders(po_number)')
         .eq('shipment_id', shipment.id),
       supabase.from('import_shipment_physical_containers').select('*').eq('shipment_id', shipment.id),
       supabase.from('import_shipment_containers').select('id, import_container_id, notes').eq('shipment_id', shipment.id),
       supabase.from('import_shipment_invoices').select('id, purchase_invoice_id, allocated_notes').eq('shipment_id', shipment.id),
       supabase.from('import_shipment_requirements').select('*').eq('shipment_id', shipment.id).order('document_type'),
       supabase.from('import_shipment_activity_log').select('id, event_type, summary, created_at').eq('shipment_id', shipment.id).order('created_at', { ascending: false }),
+      supabase.from('import_pending_actions').select('*').eq('shipment_id', shipment.id).order('requested_at', { ascending: false }),
+      supabase.from('import_shipment_communications').select('id,sender_name,sender_email,subject,body_text,event_at,gmail_message_id').eq('shipment_id', shipment.id).order('event_at', { ascending: false }).limit(100),
+      supabase.from('import_shipment_parties').select('id,display_name,email').eq('shipment_id', shipment.id),
+      supabase.from('universal_document_links').select('document_id,document_version_id').eq('entity_type','import_shipment').eq('entity_id',shipment.id),
     ]);
 
+    const failed = [itRes, pcRes, lcRes, liRes, rqRes, alRes, actionRes, commRes, partyRes, linkRes].find(r => r.error);
+    if (failed?.error) throw failed.error;
+    setPendingActions((actionRes.data || []) as PendingActionRow[]);
+    setCommunications((commRes.data || []) as CommunicationRow[]);
+    setParties((partyRes.data || []) as PartyRow[]);
+    const links = (linkRes.data || []) as Array<{document_id: string; document_version_id: string | null}>;
+    if (links.length) {
+      const [docRes, versionRes] = await Promise.all([
+        supabase.from('universal_documents').select('id,title,document_type,current_version_id').in('id', [...new Set(links.map(l => l.document_id))]),
+        supabase.from('universal_document_versions').select('id,document_id,storage_bucket,storage_path,original_file_name').in('document_id', [...new Set(links.map(l => l.document_id))]),
+      ]);
+      if (docRes.error || versionRes.error) throw docRes.error || versionRes.error;
+      setDocuments(links.flatMap(l => {
+        const d = (docRes.data || []).find(x => x.id === l.document_id);
+        if (!d) return [];
+        const v = (versionRes.data || []).find(x => x.id === (l.document_version_id || d.current_version_id));
+        return [{ id:d.id, title:d.title, document_type:d.document_type, version_id:v?.id || null,
+          storage_bucket:v?.storage_bucket || null, storage_path:v?.storage_path || null, original_file_name:v?.original_file_name || null }];
+      }));
+    }
     const itemRows = (itRes.data || []) as ShipmentItemRow[];
     setItems(itemRows);
     setPhysicalContainers((pcRes.data || []) as PhysicalContainerRow[]);
@@ -230,21 +320,40 @@ export function ImportShipmentsPanel({
         .from('import_shipment_planned_batches')
         .select('*')
         .in('shipment_item_id', itemRows.map((i) => i.id));
+      if (pbRes.error) throw pbRes.error;
       setPlannedBatches((pbRes.data || []) as PlannedBatchRow[]);
     } else {
       setPlannedBatches([]);
     }
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String((err as {message?: string})?.message || err));
+    } finally { setLoadingDetail(false); }
   }, []);
 
+  const downloadDocument = async (d: ShipmentDocumentRow) => {
+    if (!d.storage_bucket || !d.storage_path) return;
+    const { data, error } = await supabase.storage.from(d.storage_bucket).download(d.storage_path);
+    if (error || !data) {
+      showToast({type:'error',title:'Document unavailable',message:error?.message || 'File missing'});
+      return;
+    }
+    // Untrusted documents must not execute inline in the ERP origin.
+    const url = URL.createObjectURL(new Blob([data], {type:'application/octet-stream'}));
+    const a = document.createElement('a');
+    a.href = url; a.download = d.original_file_name || d.title; document.body.appendChild(a);
+    a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+
   const handleCreateShipment = async () => {
-    if (!createForm.shipment_number.trim()) {
-      showToast({ type: 'error', title: 'Missing number', message: 'Enter a shipment number.' });
+    if (!createForm.shipment_number.trim() || !legalEntity.trim()) {
+      showToast({ type: 'error', title: 'Missing number', message: 'Enter a shipment number and confirm the importing legal entity.' });
       return;
     }
     const { data: created, error } = await supabase
       .from('import_shipments')
       .insert({
         shipment_number: createForm.shipment_number.trim(),
+        importing_legal_entity: legalEntity.trim(),
         transport_mode: createForm.transport_mode,
         origin_country: createForm.origin_country || null,
         dispatch_country: createForm.dispatch_country || null,
@@ -264,16 +373,18 @@ export function ImportShipmentsPanel({
     }
 
     if (createForm.source_mode === 'pi' && createForm.selected_pi_id) {
-      await supabase.from('import_shipment_invoices').insert({
+      const {error:linkError} = await supabase.from('import_shipment_invoices').insert({
         shipment_id: created.id,
         purchase_invoice_id: createForm.selected_pi_id,
       });
+      if (linkError) showToast({type:'error',title:'Shipment created, PI link failed',message:linkError.message});
     }
     if (createForm.source_mode === 'container' && createForm.selected_container_id) {
-      await supabase.from('import_shipment_containers').insert({
+      const {error:linkError} = await supabase.from('import_shipment_containers').insert({
         shipment_id: created.id,
         import_container_id: createForm.selected_container_id,
       });
+      if(linkError) showToast({type:'error',title:'Shipment created, container link failed',message:linkError.message});
     }
 
     await supabase.from('import_shipment_activity_log').insert({
@@ -292,14 +403,15 @@ export function ImportShipmentsPanel({
     if (!selected) return;
     const rowsToInsert: Array<Record<string, unknown>> = [];
     for (const item of items) {
-      const matchedProfile = profiles.find(
+      const matchedProfiles = profiles.filter(
         (p) =>
-          (item.regulatory_profile_id && p.id === item.regulatory_profile_id) ||
-          (p.product_id === item.product_id && (!item.product_source_id || p.product_source_id === item.product_source_id))
+          p.product_id === item.product_id && p.product_source_id === item.product_source_id && Boolean(item.product_source_id) &&
+          (!item.regulatory_profile_id || p.id === item.regulatory_profile_id)
       );
-      if (!matchedProfile) continue;
-      const resolved = resolveEffectiveRequirements(matchedProfile, rules);
+      if (matchedProfiles.length !== 1) continue;
+      const resolved = resolveEffectiveRequirements(matchedProfiles[0], rules);
       for (const req of resolved) {
+        if (req.has_conflict || requirements.some(r => r.shipment_item_id === item.id && r.document_type === req.document_type)) continue;
         rowsToInsert.push({
           shipment_id: selected.id,
           shipment_item_id: item.id,
@@ -338,9 +450,7 @@ export function ImportShipmentsPanel({
       <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
         <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
         <div>
-          <strong>Phase 2 migration pending approval.</strong> Apply{' '}
-          <span className="font-mono">20261223130000_import_shipments_phase2.sql</span> after review to enable live shipment tracking.
-          Existing finance, inventory, batches, and landed-cost containers remain untouched.
+          <strong>Import tracking is not installed in this database yet.</strong> Contact your ERP administrator.
         </div>
       </div>
     );
@@ -348,24 +458,53 @@ export function ImportShipmentsPanel({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs text-gray-600">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
           <Ship className="w-4 h-4 text-blue-600" />
-          <span className="font-semibold text-gray-900">Import Shipments ({shipments.length})</span>
-          <span className="text-gray-400">· Planned batches never create inventory stock</span>
+          <span className="font-semibold text-gray-900">Import Container Tracker</span>
+          {lastRefreshedAt && (
+            <span className="text-[11px] text-gray-400">
+              · Auto-refreshes 60s (updated {new Date(lastRefreshedAt).toLocaleTimeString()})
+            </span>
+          )}
+          {syncStates.length > 0 && (
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              {syncStates.map((st) => {
+                const failed = st.consecutive_failures > 0 || Boolean(st.last_error);
+                return (
+                  <span
+                    key={st.mailbox_email}
+                    title={st.last_error || (st.last_success_at ? `Last Gmail sync: ${new Date(st.last_success_at).toLocaleString()}` : 'Gmail sync awaiting worker deployment')}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                      failed
+                        ? 'bg-red-50 text-red-700 border-red-200'
+                        : st.last_success_at
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                    }`}
+                  >
+                    {st.mailbox_email}: {failed ? `Sync error (${st.consecutive_failures})` : st.last_success_at ? `Synced ${new Date(st.last_success_at).toLocaleDateString()}` : 'Pending sync'}
+                  </span>
+                );
+              })}
+            </span>
+          )}
         </div>
-        {canManageShipments && (
-          <button
-            type="button"
-            onClick={() => setShowCreate(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-blue-600 text-white rounded-lg hover:bg-blue-700"
-          >
-            <Plus className="w-3.5 h-3.5" /> New Shipment
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          <label className="text-xs inline-flex items-center gap-1"><input type="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} /> Show completed</label>
+          {canManageShipments && (
+            <button
+              type="button"
+              onClick={() => setShowCreate(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+            >
+              <Plus className="w-3.5 h-3.5" /> New Shipment
+            </button>
+          )}
+        </div>
       </div>
 
-      {loading ? (
+      {listError ? <div role="alert" className="text-red-700 text-xs">{listError}</div> : loading ? (
         <div className="py-10 text-center text-xs text-gray-500">Loading shipments…</div>
       ) : (
         <div className="bg-white border border-gray-200 rounded-lg overflow-x-auto">
@@ -390,10 +529,10 @@ export function ImportShipmentsPanel({
                   </td>
                 </tr>
               ) : (
-                shipments.map((s) => (
+                shipments.filter(s => showArchived || !['received','closed','cancelled'].includes(s.status)).map((s) => (
                   <tr
                     key={s.id}
-                    onClick={() => { void loadShipmentDetail(s); }}
+                    onClick={() => { if (!loadingDetail) void loadShipmentDetail(s); }}
                     className={`cursor-pointer hover:bg-blue-50/40 ${selected?.id === s.id ? 'bg-blue-50/60' : ''}`}
                   >
                     <td className="px-3 py-2 font-mono font-semibold text-blue-700">{s.shipment_number}</td>
@@ -430,14 +569,42 @@ export function ImportShipmentsPanel({
             </button>
           </div>
 
+          {loadingDetail && <div className="text-xs text-gray-500">Loading shipment evidence…</div>}
+          {detailError && <div role="alert" className="text-xs text-red-700 p-2 border border-red-200 rounded">Unable to retrieve complete shipment data: {detailError}</div>}
+          {!loadingDetail && !detailError && <div className="space-y-2 text-xs">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2 bg-slate-50 p-3 rounded">
+              <div><strong>Status</strong><div>{selected.status.replace(/_/g,' ')}</div></div>
+              <div><strong>BL / AWB</strong><div>{selected.bl_awb_number || 'Not confirmed'}</div></div>
+              <div><strong>ETA</strong><div>{selected.eta || 'Not confirmed'}</div></div>
+              <div><strong>SKI</strong><div>{selected.ski_status.replace(/_/g,' ')}</div></div>
+            </div>
+            {items.length > 0 && <div>{items.map(i => <div key={i.id}><strong>{i.products?.product_name || 'Product to confirm'}</strong> · {i.product_sources?.supplier_name || 'Make to confirm'} · {i.shipped_qty} {i.uom}</div>)}</div>}
+            {selected.notes && <p className="whitespace-pre-wrap text-gray-700">{selected.notes}</p>}
+            <div className="border rounded p-3">
+              <h4 className="font-semibold mb-2">Pending from whom</h4>
+              {pendingActions.filter(a => !['completed','cancelled'].includes(a.status)).length === 0
+                ? <p className="text-gray-500">No recorded open actions. Check the checklist and email evidence before assuming completion.</p>
+                : pendingActions.filter(a => !['completed','cancelled'].includes(a.status)).map(a => {
+                    const party = parties.find(p => p.id === a.external_party_id);
+                    return <div key={a.id} className="border-t py-2">
+                      <strong>{a.title}</strong> · {party?.display_name || party?.email || (a.internal_owner_id ? 'Assigned internal owner' : 'Owner to confirm')}
+                      {(a.due_date || a.expected_response_date) && <span> · {a.due_date || a.expected_response_date}</span>}
+                      <p className="text-gray-600 whitespace-pre-wrap">{a.description || a.status.replace(/_/g,' ')}</p>
+                    </div>;
+                  })}
+            </div>
+            {communications[0] && <div className="bg-slate-50 border rounded p-3">
+              <h4 className="font-semibold">Latest email or update</h4>
+              <p className="text-gray-500">{communications[0].sender_name || communications[0].sender_email} · {new Date(communications[0].event_at).toLocaleString()}</p>
+              <p className="whitespace-pre-wrap">{communications[0].body_text.slice(0,1800)}</p>
+            </div>}
+          </div>}
           <div className="flex flex-wrap gap-1 border-b pb-2">
             {[
-              { id: 'overview', label: 'Overview', icon: Ship },
-              { id: 'products', label: `Products & Planned Batches (${items.length})`, icon: Package },
-              { id: 'erp', label: 'Linked ERP Records', icon: Link2 },
-              { id: 'documents', label: `Document Checklist (${requirements.length})`, icon: FileCheck2 },
-              { id: 'comms', label: 'Communication Timeline', icon: MessageSquare },
-              { id: 'actions', label: 'Pending Actions', icon: Clock },
+              { id: 'products', label: `Products (${items.length})`, icon: Package },
+              { id: 'erp', label: 'Linked PO / PI', icon: Link2 },
+              { id: 'documents', label: `Documents (${requirements.length})`, icon: FileCheck2 },
+              { id: 'comms', label: 'Email history', icon: MessageSquare },
               { id: 'regulatory', label: 'Regulatory Status', icon: ShieldAlert },
               { id: 'logistics', label: `Logistics (${physicalContainers.length})`, icon: Truck },
               { id: 'history', label: `Activity History (${activityLog.length})`, icon: History },
@@ -488,7 +655,7 @@ export function ImportShipmentsPanel({
                       const pbs = plannedBatches.filter((pb) => pb.shipment_item_id === it.id);
                       return (
                         <tr key={it.id}>
-                          <td className="px-2 py-1.5 font-medium">{it.products?.product_name || it.product_id}</td>
+                          <td className="px-2 py-1.5 font-medium">{it.products?.product_name || it.product_id}<div className="text-gray-500">{it.product_sources?.supplier_name || 'Make to confirm'} {it.product_sources?.grade || ''}</div></td>
                           <td className="px-2 py-1.5 font-mono">{it.purchase_orders?.po_number || '—'}</td>
                           <td className="px-2 py-1.5 text-right">{it.shipped_qty} {it.uom}</td>
                           <td className="px-2 py-1.5 text-right">{it.received_qty} {it.uom}</td>
@@ -522,7 +689,7 @@ export function ImportShipmentsPanel({
             </div>
           )}
 
-          {detailTab === 'documents' && (
+          {!loadingDetail && !detailError && detailTab === 'documents' && (
             <div className="space-y-2 text-xs">
               {canManageShipments && (
                 <button
@@ -530,11 +697,11 @@ export function ImportShipmentsPanel({
                   onClick={() => { void handleSnapshotRequirements(); }}
                   className="px-2.5 py-1 bg-indigo-600 text-white rounded text-[11px] font-medium hover:bg-indigo-700"
                 >
-                  Generate Immutable Requirement Snapshot
+                  Refresh document checklist from approved requirements
                 </button>
               )}
               {requirements.length === 0 ? (
-                <div className="text-gray-500 py-4 text-center">No requirement snapshot frozen yet.</div>
+                <div className="text-gray-500 py-4 text-center">No approved checklist recorded yet. Review product / Make requirements.</div>
               ) : (
                 <table className="w-full">
                   <thead className="bg-gray-50 border-b">
@@ -562,12 +729,26 @@ export function ImportShipmentsPanel({
             </div>
           )}
 
-          {detailTab === 'comms' && (
-            <div className="text-xs text-gray-600 py-4">
-              Dedicated import-shipment Gmail sync worker is planned for <strong>Phase 3</strong> (5–15 min incremental polling of authorized mailboxes without modifying CRM email processing).
+          {!loadingDetail && !detailError && detailTab === 'comms' && (
+            <div className="space-y-2 text-xs">
+              {communications.length ? communications.map(c => <details key={c.id} className="border p-2 rounded">
+                <summary className="cursor-pointer font-medium">{new Date(c.event_at).toLocaleString()} · {c.sender_name || c.sender_email} · {c.subject || 'Update'}</summary>
+                <p className="whitespace-pre-wrap mt-2">{c.body_text}</p>
+                {c.gmail_message_id && <a className="text-blue-700" target="_blank" rel="noopener noreferrer" href={'https://mail.google.com/mail/u/0/#all/' + encodeURIComponent(c.gmail_message_id)}>Open original email (matching mailbox)</a>}
+              </details>) : <p className="text-gray-500">No synchronized messages yet.</p>}
             </div>
           )}
 
+          {!loadingDetail && !detailError && detailTab === 'documents' && (
+            <div className="text-xs border rounded p-3 space-y-2">
+              <h4 className="font-semibold">Received files in Document Bank ({documents.length})</h4>
+              <p className="text-gray-500">Receiving a file does not constitute regulatory approval.</p>
+              {documents.map((d,i) => <div key={d.id + ':' + d.version_id + ':' + i} className="flex items-center justify-between border-t py-2 gap-2">
+                <div><strong>{d.title}</strong><div className="text-gray-500">{d.document_type}</div></div>
+                <button type="button" disabled={!d.storage_path || !d.storage_bucket} onClick={() => void downloadDocument(d)} className="border rounded px-2 py-1 disabled:opacity-50">Download</button>
+              </div>)}
+            </div>
+          )}
           {detailTab === 'actions' && (
             <div className="text-xs space-y-1">
               {requirements.filter((r) => r.effective_status === 'required' && r.fulfillment_status !== 'verified').map((r) => (
@@ -641,8 +822,6 @@ export function ImportShipmentsPanel({
                 onChange={(e) => setCreateForm({ ...createForm, source_mode: e.target.value as typeof createForm.source_mode })}
                 className="px-2 py-1.5 border rounded bg-white"
               >
-                <option value="po">From 1 PO</option>
-                <option value="multi_po">From Multiple POs</option>
                 <option value="pi">From Purchase Invoice</option>
                 <option value="container">From Import Container</option>
                 <option value="manual">Manual</option>
@@ -692,14 +871,10 @@ export function ImportShipmentsPanel({
                   className="col-span-2 px-2 py-1.5 border rounded bg-white"
                 >
                   <option value="">Select Import Container…</option>
-                  {containerOptions.map((ct) => <option key={ct.id} value={ct.id}>{ct.container_number}</option>)}
+                  {containerOptions.map((ct) => <option key={ct.id} value={ct.id}>{ct.container_ref}</option>)}
                 </select>
               )}
-              {(createForm.source_mode === 'po' || createForm.source_mode === 'multi_po') && (
-                <div className="col-span-2 text-[11px] text-gray-500">
-                  PO catalog available ({poOptions.length} POs); link PO line items after creation with split shipped quantities.
-                </div>
-              )}
+              <input value={legalEntity} onChange={e => setLegalEntity(e.target.value)} placeholder="Importing legal entity (required)" className="col-span-2 px-2 py-1.5 border rounded" />
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t">
               <button type="button" onClick={() => setShowCreate(false)} className="px-3 py-1.5 border rounded">Cancel</button>

@@ -22,10 +22,14 @@ const DOC_CLASSIFIERS: Array<[string, RegExp]> = [
   ['GMP', /(?:^|[^a-z0-9])(gmp|good\s+manufacturing\s+practice)(?:$|[^a-z0-9])/i],
   ['FINAL BL', /(?:^|[^a-z0-9])(final[\s_-]*bl|bill\s+of\s+lading\s+original)(?:$|[^a-z0-9])/i],
   ['DRAFT BL', /(?:^|[^a-z0-9])(draft[\s_-]*bl|draft\s+bill\s+of\s+lading)(?:$|[^a-z0-9])/i],
-  ['FORM A1', /(?:^|[^a-z0-9])form[\s_-]*a1(?:$|[^a-z0-9])/i],
+  ['FORM A1', /(?:^|[^a-z0-9])form[\s_-]*a[\s_-]*[1i](?:$|[^a-z0-9])/i],
   ['FORM E', /(?:^|[^a-z0-9])form[\s_-]*e(?:$|[^a-z0-9])/i],
   ['COO', /(?:^|[^a-z0-9])(certificate\s+of\s+origin|coo)(?:$|[^a-z0-9])/i],
   ['HEALTH CERTIFICATE', /(?:^|[^a-z0-9])health[\s_-]+certificate(?:$|[^a-z0-9])/i],
+  ['FREE SALE CERTIFICATE', /(?:^|[^a-z0-9])(?:free[\s_-]+sale[\s_-]+certificate|certificate[\s_-]+of[\s_-]+free[\s_-]+sale)(?:$|[^a-z0-9])/i],
+  ['MSDS', /(?:^|[^a-z0-9])(?:msds|material[\s_-]+safety[\s_-]+data[\s_-]+sheet)(?:$|[^a-z0-9])/i],
+  ['HALAL', /(?:^|[^a-z0-9])halal(?:$|[^a-z0-9])/i],
+  ['ISO', /(?:^|[^a-z0-9])iso[\s_-]*\d{4,5}(?:$|[^a-z0-9])/i],
   ['CPP', /(?:^|[^a-z0-9])(cpp|certificate\s+of\s+pharmaceutical\s+product)(?:$|[^a-z0-9])/i],
   ['SKI APPROVAL', /(?:^|[^a-z0-9])ski[\s_-]+approv(?:ed|al)(?:$|[^a-z0-9])/i],
   ['PACKING LIST', /(?:^|[^a-z0-9])packing[\s_-]+list(?:$|[^a-z0-9])/i],
@@ -142,6 +146,7 @@ export function isMailboxAuthorized(params: {
   isConnected: boolean;
   syncEnabled: boolean;
 }): { ok: boolean; reason?: string } {
+  if (!['kunal@avira.co.id', 'sales@avira.co.id'].includes(params.mailboxEmail.trim().toLowerCase())) return {ok:false,reason:'Mailbox is outside the active Avira import allowlist.'};
   if (!params.isConnected) return { ok: false, reason: 'Mailbox is disconnected or retired.' };
   if (!params.syncEnabled) return { ok: false, reason: 'Mailbox sync is disabled.' };
   const role = params.userRole.toLowerCase();

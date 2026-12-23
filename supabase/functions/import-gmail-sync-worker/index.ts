@@ -11,7 +11,9 @@ import {
   decodeBase64UrlToBytes,
   extractBodyText,
   extractDeterministicEvents,
-  fetchAllGmailThreadIds,
+  currentMessageText,
+  mailboxThreadRef,
+  messageTimestamp,
   normalizeRfcId,
   refreshGmailAccessToken,
   sanitizeUntrustedEmailText,
@@ -20,7 +22,6 @@ import {
 } from './workerCore.ts';
 import {
   buildCanonicalDocBankPayload,
-  buildPendingActionsFromEvents,
   deliverOutboxBatch,
   isMailboxAuthorized,
   type OutboxItem,
@@ -34,15 +35,10 @@ const corsHeaders = {
 };
 
 const PILOT_THREAD_IDS = [
-  '1a23f9200879b151',
-  '1a20ba10b737e62a',
-  '1a186e3452bdc5d6',
-  '1a22af824aa24108',
-  '1a235a32ac0d68e3',
-  '1a139d0c9f17d05f',
-  '1a297a60b615ba92',
-  '19fd65841ed18914',
-  '19fd16cf81f3d86e',
+  '1a23f9200879b151', // Everest
+  '1a23f9339462a20a', // Universal mixed shipment — thread ID, not message ID
+  '1a22af824aa24108', // Lactose
+  '1a235a32ac0d68e3', // related broker thread; link explicitly
 ];
 
 function json(data: unknown, status = 200) {
@@ -112,10 +108,9 @@ Deno.serve(async (req: Request) => {
   const mode: 'incremental' | 'discover_pilot' | 'retry_failed' | 'deliver_outbox' = body.mode || 'incremental';
   const mailboxEmail = String(body.mailboxEmail || '').trim().toLowerCase();
   const dryRun = body.dryRun !== false;
-  const maxPages = Math.min(20, Math.max(1, Number(body.maxPages || 5)));
   const workerId = `worker-${crypto.randomUUID().slice(0, 8)}`;
 
-  if (!mailboxEmail) return json({ error: 'mailboxEmail is required' }, 400);
+  if (!['kunal@avira.co.id','sales@avira.co.id'].includes(mailboxEmail)) return json({error:'Mailbox is not active for Avira imports'},403);
 
   const { data: syncState, error: syncErr } = await supabase
     .from('import_gmail_sync_state')
@@ -242,11 +237,20 @@ Deno.serve(async (req: Request) => {
       const to = headerValue(hdrs, 'To');
       const cc = headerValue(hdrs, 'Cc');
       const participants = [...extractEmails(from), ...extractEmails(to), ...extractEmails(cc)];
-      const bodyText = extractBodyText(m.payload) || m.snippet || '';
+      const bodyText = currentMessageText(extractBodyText(m.payload) || m.snippet || '');
+      const sentAt = messageTimestamp(m.internalDate);
       const { sanitized, flagged } = sanitizeUntrustedEmailText(`${msgSubject}\n${bodyText}`);
       const atts = collectAttachments(m.payload);
 
-      if (!dryRun) {
+      // Unmatched threads are candidates only. Do not bank or analyse unrelated mailbox attachments.
+      if (!dryRun && matchedShipmentId) {
+        const { data: prior, error: priorErr } = await supabase.from('import_gmail_messages')
+          .select('id,processing_status,matched_shipment_id').eq('mailbox_email',mailboxEmail)
+          .eq('gmail_message_id',m.id).maybeSingle();
+        if (priorErr) return {ok:false,errors:[priorErr.message],attachmentsCount:atts.length,subject:msgSubject,participants,textForRefs:sanitized};
+        if (prior?.processing_status === 'processed' && prior.matched_shipment_id === matchedShipmentId) {
+          return {ok:true,errors:[],attachmentsCount:atts.length,subject:msgSubject,participants,textForRefs:sanitized};
+        }
         const { data: msgRow, error: msgErr } = await supabase
           .from('import_gmail_messages')
           .upsert({
@@ -262,10 +266,11 @@ Deno.serve(async (req: Request) => {
             cc_emails: extractEmails(cc),
             subject: msgSubject,
             snippet: bodyText.slice(0, 500),
+            sent_at: sentAt,
             has_attachments: atts.length > 0,
             prompt_injection_flagged: flagged,
             matched_shipment_id: matchedShipmentId,
-            processing_status: 'processed',
+            processing_status: 'processing',
             last_error: null,
           }, { onConflict: 'mailbox_email,gmail_message_id' })
           .select('id')
@@ -276,8 +281,24 @@ Deno.serve(async (req: Request) => {
           return { ok: false, errors: localErrors, attachmentsCount: atts.length, subject: msgSubject, participants, textForRefs: sanitized };
         }
 
-        const events = extractDeterministicEvents(sanitized);
+        const { error: commErr } = await supabase.from('import_shipment_communications').upsert({
+          shipment_id: matchedShipmentId, channel:'gmail', is_internal_private:true,
+          direction:extractEmails(from).includes(mailboxEmail) ? 'outgoing':'incoming',
+          sender_email:extractEmails(from)[0] || null, sender_name:from,
+          recipient_emails:extractEmails(to), cc_emails:extractEmails(cc),
+          subject:msgSubject, body_text:bodyText || '(No plain text extracted)',
+          gmail_message_id:m.id,gmail_thread_id:tid,rfc_message_id:normalizeRfcId(headerValue(hdrs,'Message-ID')),
+          event_at:sentAt || new Date().toISOString(), delivery_status:'recorded',
+          idempotency_key:'gmail:' + mailboxEmail + ':' + m.id
+        }, {onConflict:'idempotency_key'});
+        if (commErr) localErrors.push('communication: ' + commErr.message);
+
+        const events = flagged ? [] : extractDeterministicEvents(sanitized);
         for (const ev of events) {
+          const { data: previousEvent, error: priorEventErr } = await supabase.from('import_shipment_events').select('id')
+            .eq('source_message_id',msgRow.id).eq('event_type',ev.event_type).limit(1).maybeSingle();
+          if (priorEventErr) {localErrors.push(priorEventErr.message);continue;}
+          if (previousEvent) continue;
           const { error: evErr } = await supabase.from('import_shipment_events').insert({
             shipment_id: matchedShipmentId,
             source_message_id: msgRow.id,
@@ -287,7 +308,8 @@ Deno.serve(async (req: Request) => {
             event_type: ev.event_type,
             event_summary: `${ev.event_type.replace(/_/g, ' ')}: ${ev.evidence_excerpt}`,
             evidence_excerpt: ev.evidence_excerpt,
-            is_fact_explicit: true,
+            source_timestamp: sentAt,
+            is_fact_explicit: false,
             confidence: 0.75,
             extraction_model: 'deterministic-rules-v1',
             extraction_version: 'v1',
@@ -295,12 +317,8 @@ Deno.serve(async (req: Request) => {
           if (evErr) localErrors.push(`event ${m.id}: ${evErr.message}`);
         }
 
-        if (matchedShipmentId && events.length > 0) {
-          for (const act of buildPendingActionsFromEvents(matchedShipmentId, events, msgRow.id)) {
-            const { error: actErr } = await supabase.from('import_pending_actions').insert(act);
-            if (actErr && actErr.code !== '23505') localErrors.push(`action ${m.id}: ${actErr.message}`);
-          }
-        }
+        // Regex events are unverified clues. Do not create stale tasks from quoted/ambiguous evidence.
+        // Reviewed actions belong in import_pending_actions; no automatic statutory approval.
 
         const geminiKey = Deno.env.get('GEMINI_API_KEY') || undefined;
         for (const att of atts) {
@@ -324,7 +342,7 @@ Deno.serve(async (req: Request) => {
             bytes,
             geminiApiKey: geminiKey,
           });
-          const storagePath = `import-control/${tid}/${digest.slice(0, 16)}-${att.filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+          const storagePath = `import-control/sha256/${digest}`;
 
           const { error: upErr } = await supabase.storage
             .from('documents')
@@ -385,6 +403,12 @@ Deno.serve(async (req: Request) => {
           }, { onConflict: 'file_sha256,extraction_version' });
           if (extErr) localErrors.push(`extraction ${att.filename}: ${extErr.message}`);
         }
+        const { error: finalErr } = await supabase.from('import_gmail_messages').update({
+          processing_status: localErrors.length ? 'failed' : 'processed',
+          last_error: localErrors.length ? localErrors.join('; ').slice(0,500) : null,
+          next_retry_at: localErrors.length ? new Date(Date.now() + 300000).toISOString() : null
+        }).eq('id',msgRow.id);
+        if (finalErr) localErrors.push(finalErr.message);
       }
 
       return { ok: localErrors.length === 0, errors: localErrors, attachmentsCount: atts.length, subject: msgSubject, participants, textForRefs: sanitized };
@@ -440,32 +464,22 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, mode, mailboxEmail, reprocessed, rescheduled, deadLetter });
     }
 
-    // Read durable continuation token from syncState
-    const initialContinuation = body.continuationPageToken || syncState?.continuation_page_token || null;
-    let threadIds: string[] = [];
-    let newHistoryId: string | null = syncState?.last_history_id || null;
-    let nextContinuationToken: string | null = null;
-
-    if (mode === 'discover_pilot') {
-      threadIds = Array.isArray(body.threadIds) && body.threadIds.length > 0 ? body.threadIds : PILOT_THREAD_IDS;
-    } else {
-      const hist = await fetchAllGmailThreadIds({
-        mode: syncState?.last_history_id ? 'history' : 'list',
-        startHistoryId: syncState?.last_history_id || null,
-        initialPageToken: initialContinuation,
-        maxPages,
-        accessToken: accessToken!,
-      });
-      if (hist.cursorExpired) {
-        const rec = await fetchAllGmailThreadIds({ mode: 'list', query: 'newer_than:7d', maxPages, accessToken: accessToken! });
-        threadIds = rec.threadIds;
-        nextContinuationToken = rec.continuationPageToken;
-      } else {
-        threadIds = hist.threadIds;
-        newHistoryId = hist.newHistoryId;
-        nextContinuationToken = hist.continuationPageToken;
-      }
-    }
+    // Active shipment matching is mailbox-specific. Poll approved threads only.
+    // No all-mailbox scans, historical imports, or guessed cross-mailbox thread IDs.
+    const { data: linkedCandidates, error: linkedError } = await supabase.from('import_discovery_candidates')
+      .select('candidate_ref,primary_thread_id,linked_shipment_id,review_status')
+      .like('candidate_ref', 'DISC-' + mailboxEmail + ':%')
+      .not('linked_shipment_id','is',null)
+      .in('review_status',['linked_existing','confirmed_new']);
+    if (linkedError) throw linkedError;
+    const activeIds = (linkedCandidates || []).map(c => c.primary_thread_id);
+    const threadIds: string[] = mode === 'discover_pilot'
+      ? (Array.isArray(body.threadIds) && body.threadIds.length
+        ? [...new Set<string>(body.threadIds.filter((id: unknown) => typeof id === 'string'))]
+        : (mailboxEmail === 'kunal@avira.co.id' ? PILOT_THREAD_IDS : []))
+      : [...new Set<string>(activeIds)];
+    const newHistoryId = syncState?.last_history_id || null;
+    const nextContinuationToken = null;
 
     const writeErrors: string[] = [];
     const discovered: Array<Record<string, unknown>> = [];
@@ -487,11 +501,7 @@ Deno.serve(async (req: Request) => {
       let attachmentsCount = 0;
 
       // Resolve existing shipment match by thread/shipment number if already linked
-      const { data: existingMatch } = await supabase
-        .from('import_discovery_candidates')
-        .select('linked_shipment_id')
-        .eq('primary_thread_id', tid)
-        .maybeSingle();
+      const existingMatch = (linkedCandidates || []).find(c => c.candidate_ref === mailboxThreadRef(mailboxEmail,tid));
       const matchedShipmentId: string | null = existingMatch?.linked_shipment_id || null;
 
       for (const m of msgs) {
@@ -514,9 +524,9 @@ Deno.serve(async (req: Request) => {
         refs,
       });
 
-      if (!dryRun) {
+      if (!dryRun && !matchedShipmentId) {
         const { error: candErr } = await supabase.from('import_discovery_candidates').upsert({
-          candidate_ref: `DISC-${tid.slice(0, 8).toUpperCase()}`,
+          candidate_ref: mailboxThreadRef(mailboxEmail,tid),
           primary_thread_id: tid,
           proposed_title: subject || `Discovered Thread ${tid}`,
           po_refs: refs.po_refs,

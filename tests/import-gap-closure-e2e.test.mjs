@@ -91,17 +91,20 @@ test(
     await c.connect();
     try {
       await c.query('BEGIN');
-      for (const f of [
-        'supabase/migrations/20261223120000_import_regulatory_phase1.sql',
-        'supabase/migrations/20261223121500_import_regulatory_phase1_permissions_and_hardening.sql',
-        'supabase/migrations/20261223130000_import_shipments_phase2.sql',
-        'supabase/migrations/20261223140000_import_phase3_gmail_intelligence.sql',
-        'supabase/migrations/20261223150000_import_phase4_verification_and_ski.sql',
-        'supabase/migrations/20261223160000_import_phase5_external_portal.sql',
-        'supabase/migrations/20261223170000_import_phase6_actions_and_briefings.sql',
-        'supabase/migrations/20261223180000_import_phase7_logistics_customs_receiving.sql',
-        'supabase/migrations/20261223220000_import_gap_closure_rpcs.sql',
-      ]) await c.query(readFileSync(f, 'utf8'));
+      const alreadyInstalled = Boolean((await c.query("SELECT to_regclass('public.import_shipments') AS r")).rows[0].r);
+      if (!alreadyInstalled) {
+        for (const f of [
+          'supabase/migrations/20261223120000_import_regulatory_phase1.sql',
+          'supabase/migrations/20261223121500_import_regulatory_phase1_permissions_and_hardening.sql',
+          'supabase/migrations/20261223130000_import_shipments_phase2.sql',
+          'supabase/migrations/20261223140000_import_phase3_gmail_intelligence.sql',
+          'supabase/migrations/20261223150000_import_phase4_verification_and_ski.sql',
+          'supabase/migrations/20261223160000_import_phase5_external_portal.sql',
+          'supabase/migrations/20261223170000_import_phase6_actions_and_briefings.sql',
+          'supabase/migrations/20261223180000_import_phase7_logistics_customs_receiving.sql',
+          'supabase/migrations/20261223220000_import_gap_closure_rpcs.sql',
+        ]) await c.query(readFileSync(f, 'utf8'));
+      }
 
       const shp = await c.query("INSERT INTO public.import_shipments (shipment_number, status) VALUES ('AV-IMP-E2E-1', 'draft') RETURNING id");
       const inv = await c.query(
@@ -125,15 +128,15 @@ test(
       const replay = await c.query("SELECT * FROM public.verify_and_consume_portal_otp_atomic($1, 'otp-correct')", [invId]);
       assert.equal(replay.rows[0].ok, false);
 
-      // 3. Outbox batch claim (FOR UPDATE SKIP LOCKED)
+      // 3. Outbox batch claim (FOR UPDATE SKIP LOCKED, sender-scoped)
       await c.query(
-        "INSERT INTO public.import_email_outbox (shipment_id, idempotency_key, sender_email, to_emails, subject, body_html, status) VALUES ($1, 'idem-e2e-1', 'no-reply@avira.co.id', ARRAY['arbind@ext.test'], 'Test', '<p>Hi</p>', 'queued')",
+        "INSERT INTO public.import_email_outbox (shipment_id, idempotency_key, sender_email, to_emails, subject, body_html, status) VALUES ($1, 'idem-e2e-1', 'kunal@avira.co.id', ARRAY['arbind@ext.test'], 'Test', '<p>Hi</p>', 'queued')",
         [shp.rows[0].id],
       );
-      const claimed = await c.query('SELECT * FROM public.claim_import_email_outbox_batch(10)');
+      const claimed = await c.query("SELECT * FROM public.claim_import_email_outbox_batch('kunal@avira.co.id', 10)");
       assert.equal(claimed.rows.length, 1);
       assert.equal(claimed.rows[0].status, 'sending');
-      const claimedAgain = await c.query('SELECT * FROM public.claim_import_email_outbox_batch(10)');
+      const claimedAgain = await c.query("SELECT * FROM public.claim_import_email_outbox_batch('kunal@avira.co.id', 10)");
       assert.equal(claimedAgain.rows.length, 0);
 
       await c.query('ROLLBACK');

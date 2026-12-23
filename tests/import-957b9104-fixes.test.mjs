@@ -22,18 +22,21 @@ test(
     await c.connect();
     try {
       await c.query('BEGIN');
-      for (const f of [
-        'supabase/migrations/20261223120000_import_regulatory_phase1.sql',
-        'supabase/migrations/20261223121500_import_regulatory_phase1_permissions_and_hardening.sql',
-        'supabase/migrations/20261223130000_import_shipments_phase2.sql',
-        'supabase/migrations/20261223140000_import_phase3_gmail_intelligence.sql',
-        'supabase/migrations/20261223150000_import_phase4_verification_and_ski.sql',
-        'supabase/migrations/20261223160000_import_phase5_external_portal.sql',
-        'supabase/migrations/20261223170000_import_phase6_actions_and_briefings.sql',
-        'supabase/migrations/20261223180000_import_phase7_logistics_customs_receiving.sql',
-        'supabase/migrations/20261223220000_import_gap_closure_rpcs.sql',
-        'supabase/migrations/20261223233000_import_idempotent_doc_bank_and_outbox_scope.sql',
-      ]) await c.query(readFileSync(f, 'utf8'));
+      const alreadyInstalled = Boolean((await c.query("SELECT to_regclass('public.import_shipments') AS r")).rows[0].r);
+      if (!alreadyInstalled) {
+        for (const f of [
+          'supabase/migrations/20261223120000_import_regulatory_phase1.sql',
+          'supabase/migrations/20261223121500_import_regulatory_phase1_permissions_and_hardening.sql',
+          'supabase/migrations/20261223130000_import_shipments_phase2.sql',
+          'supabase/migrations/20261223140000_import_phase3_gmail_intelligence.sql',
+          'supabase/migrations/20261223150000_import_phase4_verification_and_ski.sql',
+          'supabase/migrations/20261223160000_import_phase5_external_portal.sql',
+          'supabase/migrations/20261223170000_import_phase6_actions_and_briefings.sql',
+          'supabase/migrations/20261223180000_import_phase7_logistics_customs_receiving.sql',
+          'supabase/migrations/20261223220000_import_gap_closure_rpcs.sql',
+          'supabase/migrations/20261223233000_import_idempotent_doc_bank_and_outbox_scope.sql',
+        ]) await c.query(readFileSync(f, 'utf8'));
+      }
 
       const admin = (await c.query("SELECT id FROM public.user_profiles WHERE is_active=true AND role='admin' LIMIT 1")).rows[0].id;
       await c.query("SELECT set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)", [admin]);
