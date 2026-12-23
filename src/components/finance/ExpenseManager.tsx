@@ -7580,6 +7580,7 @@ export function ExpenseManager({
                       const totals = calculateExpenseTotals(formData);
                       const bc = totals.bankChargesAmount;
                       const payable = totals.netPayable;
+                      const supplierPayable = bc > 0 ? payable - bc : payable;
                       const settlementAmount = totals.settlementAmount;
                       const isAdd = formData.pph_treatment === 'add';
                       const pphAmount = Number(formData.pph_amount || 0);
@@ -7686,7 +7687,7 @@ export function ExpenseManager({
                               Supplier Payable
                             </span>
                             <span className="text-xs font-bold font-mono text-emerald-900 mt-0.5 tabular-nums break-words">
-                              {fmt(payable)}
+                              {fmt(supplierPayable)}
                             </span>
                           </div>
                           {pphAmount > 0 && (
@@ -7712,7 +7713,7 @@ export function ExpenseManager({
                           {bc > 0 && (
                             <div className="flex flex-col justify-center rounded-md border border-blue-300 bg-blue-50 px-2.5 py-1.5 min-w-0">
                               <span className="text-[10px] font-bold text-blue-700 uppercase tracking-wide leading-tight">
-                                Bank Settlement
+                                Total Bank Settlement
                               </span>
                               <span className="text-xs font-bold font-mono text-blue-900 mt-0.5 tabular-nums break-words">
                                 {fmt(settlementAmount)}

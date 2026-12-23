@@ -171,3 +171,145 @@ CREATE CONSTRAINT TRIGGER trg_bsa_flush_pph_periods_deferred
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW
   EXECUTE FUNCTION public.flush_pending_pph_period_recomputes();
+
+-- 5. Update trg_recompute_pph_from_bank_line() to ENQUEUE affected months
+--    instead of running up to 6 eager full-period recomputes per bank-line update.
+CREATE OR REPLACE FUNCTION public.trg_recompute_pph_from_bank_line()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_expense_id uuid;
+  v_date date;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF OLD.matched_expense_id IS NOT DISTINCT FROM NEW.matched_expense_id
+       AND OLD.transaction_date IS NOT DISTINCT FROM NEW.transaction_date
+       AND OLD.payment_kind IS NOT DISTINCT FROM NEW.payment_kind THEN
+      RETURN NULL;
+    END IF;
+  END IF;
+
+  IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.matched_expense_id IS NOT NULL THEN
+    v_expense_id := OLD.matched_expense_id;
+    PERFORM 1 FROM public.finance_expenses fe
+    WHERE fe.id = v_expense_id
+      AND (COALESCE(fe.pph_amount, 0) > 0 OR COALESCE(fe.pib_pph_amount, 0) > 0 OR fe.expense_category = 'pph_import');
+    IF NOT FOUND THEN
+      v_expense_id := NULL;
+    END IF;
+  END IF;
+  IF TG_OP IN ('UPDATE', 'DELETE') AND v_expense_id IS NOT NULL THEN
+    PERFORM public.enqueue_pph_period_recompute(OLD.transaction_date);
+    PERFORM public.enqueue_pph_period_recompute(public.get_expense_pph_period_date(v_expense_id));
+    SELECT COALESCE(due_date, expense_date) INTO v_date FROM public.finance_expenses WHERE id = v_expense_id;
+    PERFORM public.enqueue_pph_period_recompute(v_date);
+  END IF;
+
+  v_expense_id := NULL;
+  IF TG_OP IN ('INSERT', 'UPDATE') AND NEW.matched_expense_id IS NOT NULL THEN
+    v_expense_id := NEW.matched_expense_id;
+    PERFORM 1 FROM public.finance_expenses fe
+    WHERE fe.id = v_expense_id
+      AND (COALESCE(fe.pph_amount, 0) > 0 OR COALESCE(fe.pib_pph_amount, 0) > 0 OR fe.expense_category = 'pph_import');
+    IF NOT FOUND THEN
+      v_expense_id := NULL;
+    END IF;
+  END IF;
+  IF TG_OP IN ('INSERT', 'UPDATE') AND v_expense_id IS NOT NULL THEN
+    PERFORM public.enqueue_pph_period_recompute(NEW.transaction_date);
+    PERFORM public.enqueue_pph_period_recompute(public.get_expense_pph_period_date(v_expense_id));
+    SELECT COALESCE(due_date, expense_date) INTO v_date FROM public.finance_expenses WHERE id = v_expense_id;
+    PERFORM public.enqueue_pph_period_recompute(v_date);
+  END IF;
+  RETURN NULL;
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS trg_bsl_flush_pph_periods_deferred ON public.bank_statement_lines;
+CREATE CONSTRAINT TRIGGER trg_bsl_flush_pph_periods_deferred
+  AFTER INSERT OR UPDATE OR DELETE ON public.bank_statement_lines
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  EXECUTE FUNCTION public.flush_pending_pph_period_recomputes();
+
+-- 6. Update trg_recompute_from_expense() to ENQUEUE PPh period months
+--    instead of calling recompute_pph_periods_for_date() eagerly multiple times.
+CREATE OR REPLACE FUNCTION public.trg_recompute_from_expense()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF COALESCE(OLD.pph_amount, 0) > 0
+       OR COALESCE(OLD.pib_pph_amount, 0) > 0
+       OR OLD.expense_category = 'pph_import' THEN
+      PERFORM public.enqueue_pph_period_recompute(COALESCE(OLD.due_date, OLD.expense_date));
+      IF OLD.expense_date IS NOT NULL THEN
+        PERFORM public.enqueue_pph_period_recompute(OLD.expense_date);
+      END IF;
+    END IF;
+    IF OLD.tax_period_id IS NOT NULL THEN
+      PERFORM public.compute_period_ppn(OLD.tax_period_id);
+    END IF;
+
+  ELSIF TG_OP = 'INSERT' THEN
+    IF COALESCE(NEW.pph_amount, 0) > 0
+       OR COALESCE(NEW.pib_pph_amount, 0) > 0
+       OR NEW.expense_category = 'pph_import' THEN
+      PERFORM public.enqueue_pph_period_recompute(public.get_expense_pph_period_date(NEW.id));
+    END IF;
+    IF NEW.tax_period_id IS NOT NULL THEN
+      PERFORM public.compute_period_ppn(NEW.tax_period_id);
+    END IF;
+
+  ELSIF TG_OP = 'UPDATE' THEN
+    IF (
+      NEW.pph_amount IS DISTINCT FROM OLD.pph_amount OR
+      NEW.pib_pph_amount IS DISTINCT FROM OLD.pib_pph_amount OR
+      NEW.ppn_amount IS DISTINCT FROM OLD.ppn_amount OR
+      NEW.pib_ppn_amount IS DISTINCT FROM OLD.pib_ppn_amount OR
+      NEW.expense_date IS DISTINCT FROM OLD.expense_date OR
+      NEW.due_date IS DISTINCT FROM OLD.due_date OR
+      NEW.expense_category IS DISTINCT FROM OLD.expense_category OR
+      NEW.approval_status IS DISTINCT FROM OLD.approval_status OR
+      NEW.pph_code_id IS DISTINCT FROM OLD.pph_code_id OR
+      NEW.pph_tax_period_id IS DISTINCT FROM OLD.pph_tax_period_id OR
+      NEW.tax_period_id IS DISTINCT FROM OLD.tax_period_id
+    ) THEN
+      IF NEW.tax_period_id IS NOT NULL THEN
+        PERFORM public.compute_period_ppn(NEW.tax_period_id);
+      END IF;
+      IF OLD.tax_period_id IS NOT NULL AND OLD.tax_period_id IS DISTINCT FROM NEW.tax_period_id THEN
+        PERFORM public.compute_period_ppn(OLD.tax_period_id);
+      END IF;
+
+      IF COALESCE(NEW.pph_amount, 0) > 0
+         OR COALESCE(NEW.pib_pph_amount, 0) > 0
+         OR NEW.expense_category = 'pph_import' THEN
+        PERFORM public.enqueue_pph_period_recompute(public.get_expense_pph_period_date(NEW.id));
+      END IF;
+      IF COALESCE(OLD.pph_amount, 0) > 0
+         OR COALESCE(OLD.pib_pph_amount, 0) > 0
+         OR OLD.expense_category = 'pph_import' THEN
+        PERFORM public.enqueue_pph_period_recompute(COALESCE(OLD.due_date, OLD.expense_date));
+        IF OLD.expense_date IS DISTINCT FROM NEW.expense_date THEN
+          PERFORM public.enqueue_pph_period_recompute(OLD.expense_date);
+        END IF;
+      END IF;
+    END IF;
+  END IF;
+  RETURN NULL;
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS trg_fe_flush_pph_periods_deferred ON public.finance_expenses;
+CREATE CONSTRAINT TRIGGER trg_fe_flush_pph_periods_deferred
+  AFTER INSERT OR UPDATE OR DELETE ON public.finance_expenses
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  EXECUTE FUNCTION public.flush_pending_pph_period_recomputes();
