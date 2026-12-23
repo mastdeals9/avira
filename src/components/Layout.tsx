@@ -11,7 +11,7 @@ import {
   LayoutDashboard, UsersRound, UserRound, ClipboardCheck, Truck, ReceiptText,
   Package, Boxes, Warehouse, ClipboardList, FileInput, Container, Landmark,
   Calculator, BadgeDollarSign, BarChart3, ListChecks, Settings,
-  LogOut, Menu, X, Globe, Calendar, Search, MoreHorizontal, ChevronRight, FolderArchive,
+  LogOut, Menu, X, Globe, Calendar, Search, MoreHorizontal, ChevronRight, FolderArchive, ShieldCheck,
 } from 'lucide-react';
 import logo from '../assets/Untitled-1.svg';
 
@@ -258,6 +258,7 @@ export function Layout({ children }: LayoutProps) {
     { id: 'purchase-orders',     label: t('nav.purchaseOrders'),       icon: ClipboardList },
     { id: 'import-requirements', label: t('nav.importRequirements'),   icon: FileInput },
     { id: 'import-containers',   label: t('nav.importContainers'),     icon: Container },
+    { id: 'import-control-tower', label: t('nav.importControlTower', 'Import Control Tower'), icon: ShieldCheck },
     { id: 'finance',             label: t('nav.finance'),              icon: Landmark },
     { id: 'price-calculator',    label: t('nav.priceCalculator', 'Price Calculator'),   icon: Calculator },
     { id: 'pricing-dashboard',   label: t('nav.pricingOverview', 'Pricing Overview'),   icon: BadgeDollarSign },
@@ -270,7 +271,7 @@ export function Layout({ children }: LayoutProps) {
     { label: t('nav.groupMain', 'Main'),           items: allItems.filter(i => ['dashboard', 'crm', 'customers', 'document-bank'].includes(i.id)) },
     { label: t('nav.groupSales', 'Sales'),         items: allItems.filter(i => ['sales-orders', 'delivery-challan', 'sales'].includes(i.id)) },
     { label: t('nav.groupStock', 'Stock'),         items: allItems.filter(i => ['products', 'batches', 'stock'].includes(i.id)) },
-    { label: t('nav.groupPurchases', 'Purchases'), items: allItems.filter(i => ['purchase-orders', 'import-requirements', 'import-containers'].includes(i.id)) },
+    { label: t('nav.groupPurchases', 'Purchases'), items: allItems.filter(i => ['purchase-orders', 'import-requirements', 'import-containers', 'import-control-tower'].includes(i.id)) },
     { label: t('nav.groupFinance', 'Finance'),     items: allItems.filter(i => ['finance', 'price-calculator'].includes(i.id)) },
     { label: t('nav.groupPricing', 'Pricing'),     items: allItems.filter(i => ['pricing-dashboard'].includes(i.id)) },
     { label: t('nav.groupReports', 'Reports'),     items: allItems.filter(i => ['reports'].includes(i.id)) },
