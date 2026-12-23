@@ -364,6 +364,7 @@ export function PurchaseOrderGmailComposer({
         showToast({ type: 'error', title: 'Pop-up Blocked', message: msg });
         return;
       }
+      try { win.opener = null; } catch { /* ignore */ }
       // Keep the blob URL alive long enough for Safari to finish loading the PDF viewer
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (err: unknown) {

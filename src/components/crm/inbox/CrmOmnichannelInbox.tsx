@@ -6,7 +6,7 @@ import { EnquiryWhatsAppService } from '../../../services/enquiry/EnquiryWhatsAp
 import { extractInquiryFromEmail, isLikelySubjectOrCompanyHeading } from '../../../utils/emailInquiryExtractor';
 import { resolveSourceEmailInquiry } from '../../../utils/uuid';
 import { showToast } from '../../ToastNotification';
-import { getSignedUrlCached } from '../../../utils/signedUrlCache';
+import { getSignedUrlCached, openDocumentUrlSafely } from '../../../utils/signedUrlCache';
 import { SourceReplyReviewModal } from '../SourceReplyReviewModal';
 import { EmailRecipientAutocompleteInput } from '../EmailRecipientAutocompleteInput';
 import { parseUniqueRecipientList } from '../../../utils/emailContactAutocompleteUtils';
@@ -1825,7 +1825,7 @@ export function CrmOmnichannelInbox({
       return;
     }
     const url = await getSignedUrlCached('crm-documents', storagePath, 600);
-    if (url) window.open(url, '_blank', 'noopener,noreferrer');
+    if (url) openDocumentUrlSafely(url);
   };
 
   return (

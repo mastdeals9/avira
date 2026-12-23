@@ -7,7 +7,7 @@ import {
   evaluateProductMatchVerification,
   evaluateQuotationFreshness,
 } from '../../utils/pricingVerificationHelpers';
-import { getSignedUrlCached } from '../../utils/signedUrlCache';
+import { getSignedUrlCached, openDocumentUrlSafely } from '../../utils/signedUrlCache';
 import { FloatingField, FLOAT_INPUT } from '../finance/FloatingField';
 import { SapRow } from '../finance/SapLayout';
 import {
@@ -324,7 +324,7 @@ export function KunalEmailEvidenceDrawer({
       });
       if (url) {
         if (isDownload) {
-          window.open(url, '_blank', 'noopener,noreferrer');
+          openDocumentUrlSafely(url);
         } else {
           setDrawerPreview((prev) => ({ ...prev, loading: false, url, isBlobUrl: false }));
         }

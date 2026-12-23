@@ -10,7 +10,7 @@ import {
   Eye,
   CheckCircle2,
 } from 'lucide-react';
-import { getSignedUrlCached } from '../../../utils/signedUrlCache';
+import { getSignedUrlCached, openDocumentUrlSafely } from '../../../utils/signedUrlCache';
 import { DocumentAiExtraction } from '../../../types/enquiry';
 import { DocumentExtractionCard } from './DocumentExtractionCard';
 
@@ -91,7 +91,7 @@ export const DocumentsList: React.FC<DocumentsListProps> = ({
       } else if (popupWin && !popupWin.closed) {
         popupWin.location.href = url;
       } else {
-        window.open(url, '_blank', 'noopener,noreferrer');
+        openDocumentUrlSafely(url);
       }
     } catch (err) {
       if (popupWin && !popupWin.closed) popupWin.close();
