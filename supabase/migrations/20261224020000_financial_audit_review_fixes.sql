@@ -294,8 +294,15 @@ BEGIN
      AND NEW.reference_id IS NOT NULL
      AND NEW.source_module = ANY(v_modules) THEN
 
-    -- Serialize concurrent payment attempts for the same economic reference + date
-    PERFORM pg_advisory_xact_lock(hashtext('dup_pay:' || NEW.reference_id::text || ':' || NEW.entry_date::text));
+    -- Serialize ALL concurrent payment attempts on the same economic reference_id
+    -- (intentionally date-independent so retries with changed payment dates and
+    -- cross-module historical_repair checks always serialize with zero deadlock risk).
+    PERFORM pg_advisory_xact_lock(hashtext('dup_pay_ref:' || NEW.reference_id::text));
+    IF v_ref_num IS NOT NULL THEN
+      PERFORM pg_advisory_xact_lock(
+        hashtext('dup_pay:' || NEW.reference_id::text || ':' || NEW.source_module || ':' || v_ref_num)
+      );
+    END IF;
 
     -- Rule A: block historical_repair colliding with real payment modules
     IF EXISTS (
