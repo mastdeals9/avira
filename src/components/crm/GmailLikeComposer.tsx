@@ -2027,8 +2027,8 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
   const displaySender = isSupplierMode ? 'kunal@avira.co.id' : 'sales@avira.co.id';
   const displaySenderName = isSupplierMode ? senderDisplayNames.kunal : senderDisplayNames.sales;
   const windowCls = fullscreen
-    ? 'fixed inset-4 z-50 flex flex-col bg-white rounded-xl shadow-2xl border border-gray-200'
-    : 'fixed bottom-0 right-6 z-50 flex flex-col bg-white rounded-t-xl shadow-2xl border border-gray-200 w-[620px]';
+    ? 'fixed inset-2 sm:inset-4 z-50 flex flex-col min-h-0 bg-white rounded-xl shadow-2xl border border-gray-200 overflow-hidden'
+    : 'fixed bottom-0 right-3 sm:right-6 z-50 flex flex-col min-h-0 bg-white rounded-t-xl shadow-2xl border border-gray-200 overflow-hidden';
 
   const totalAttachCount = attachments.length + selectedCrmDocs.size;
 
@@ -2036,10 +2036,20 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
     <>
       {fullscreen && <div className="fixed inset-0 bg-black/30 z-40" onClick={onClose} />}
 
-      <div className={windowCls} style={!fullscreen ? { maxHeight: minimized ? 'auto' : '90vh' } : {}}>
+      <div
+        className={windowCls}
+        style={
+          !fullscreen
+            ? {
+                width: 'min(620px, calc(100vw - 24px))',
+                maxHeight: minimized ? 'auto' : 'calc(100dvh - 16px)',
+              }
+            : { maxHeight: 'calc(100dvh - 16px)' }
+        }
+      >
         {/* Header */}
         <div
-          className="flex items-center justify-between px-4 py-2.5 bg-gray-800 rounded-t-xl cursor-pointer select-none"
+          className="shrink-0 flex items-center justify-between px-4 py-2.5 bg-gray-800 rounded-t-xl cursor-pointer select-none"
           onClick={() => !fullscreen && setMinimized(m => !m)}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -2088,7 +2098,8 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
         </div>
 
         {!minimized && (
-          <div className="flex flex-col flex-1 overflow-hidden">
+          <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
             {/* Gmail not connected warning */}
             {gmailConnected === false && (
               <div className="flex items-center gap-2 px-4 py-2 bg-amber-50 border-b border-amber-200 text-amber-800 text-xs">
@@ -2172,7 +2183,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                   </div>
                 )}
               </div>
-            ) : isMulti ? (
+            ) : isMulti && !isSupplierMode ? (
               <div className="px-4 py-2 bg-blue-50 border-b border-blue-100 text-xs text-blue-800">
                 <strong>{allInquiries.length} products</strong> from the same inquiry thread:{' '}
                 {allInquiries.map(i => i.product_name).join(', ')}
@@ -2655,7 +2666,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
             </div>
 
             {/* Rich text body */}
-            <div className="flex-1 overflow-y-auto" style={{ minHeight: fullscreen ? 300 : 220 }}>
+            <div className="flex-1 min-h-[160px]" style={{ minHeight: fullscreen ? 300 : 160 }}>
               {(mode === 'price' || mode === 'followup' || mode === 'india' || mode === 'china') ? (
                 <div className="crm-html-composer">
                   <div
@@ -2666,7 +2677,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                     onBlur={(event) => setBody(DOMPurify.sanitize(event.currentTarget.innerHTML, { ADD_ATTR: ['target'] }))}
                     dangerouslySetInnerHTML={{ __html: sanitizedPreviewBody }}
                     className="crm-html-editor"
-                    style={{ minHeight: fullscreen ? 300 : 220 }}
+                    style={{ minHeight: fullscreen ? 300 : 160 }}
                   />
                 </div>
               ) : (
@@ -2680,10 +2691,11 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
                 </div>
               )}
             </div>
+            </div>
 
             {/* CRM Documents panel */}
             {showDocPanel && (
-              <div className="border-t border-gray-100 bg-gray-50 px-4 py-3 max-h-48 overflow-y-auto">
+              <div className="shrink-0 border-t border-gray-100 bg-gray-50 px-4 py-3 max-h-48 overflow-y-auto">
                 <p className="text-xs font-semibold text-gray-700 mb-2">
                   Attach documents from CRM
                   {crmDocsLoading && <span className="ml-2 text-gray-400">Loading…</span>}
@@ -2702,7 +2714,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
 
             {/* Attached new files list */}
             {attachments.length > 0 && (
-              <div className="px-4 py-2 border-t border-gray-100 flex flex-wrap gap-2">
+              <div className="shrink-0 px-4 py-2 border-t border-gray-100 flex flex-wrap gap-2 max-h-24 overflow-y-auto">
                 {attachments.map((a, i) => (
                   <div key={i} className="flex items-center gap-1.5 bg-gray-100 rounded-full px-3 py-1 text-xs text-gray-700">
                     <span className="truncate max-w-[120px]">{a.name}</span>
@@ -2716,7 +2728,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
             )}
 
             {/* Footer */}
-            <div className="flex items-center gap-2 px-4 py-3 border-t border-gray-100">
+            <div className="shrink-0 flex items-center gap-2 px-4 py-3 border-t border-gray-100 bg-white">
               <button
                 onClick={sendEmail}
                 disabled={
@@ -2784,7 +2796,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
         .crm-quill-composer .ql-toolbar { border: none !important; border-bottom: 1px solid #f1f5f9 !important; padding: 6px 12px; }
         .crm-quill-composer .ql-editor { padding: 12px 16px; min-height: 180px; }
         .crm-quill-composer .ql-editor p { margin-bottom: 6px; }
-        .crm-html-composer { min-height: 100%; background: #ffffff; }
+        .crm-html-composer { min-height: 100%; background: #ffffff; overflow-x: auto; }
         .crm-html-editor { padding: 12px 16px; font-size: 14px; line-height: 1.45; outline: none; color: #111827; }
         .crm-html-editor p { margin: 0 0 6px 0; }
         .crm-html-editor table { border-collapse: collapse; margin: 8px 0 14px 0; }
