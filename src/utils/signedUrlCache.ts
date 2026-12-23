@@ -1,8 +1,142 @@
 import { supabase } from '../lib/supabase.ts';
 
-type Entry = { url: string; expiresAt: number };
+type Entry = {
+  url: string;
+  expiresAt: number;
+  safeInline: boolean;
+  filename: string;
+  mimeType: string;
+};
 
 const cache = new Map<string, Entry>();
+const blobMeta = new Map<string, { safeInline: boolean; filename: string; mimeType: string }>();
+
+/**
+ * Strict allowlist of passive, non-executable MIME types safe for inline
+ * viewing via a same-origin `blob:` URL.
+ * Active/scriptable types (HTML, SVG, XHTML, XML, JS, WASM, etc.) are NEVER
+ * opened inline in the ERP origin; they are forced to download as
+ * `application/octet-stream`.
+ */
+export const SAFE_INLINE_BLOB_MIME_TYPES = new Set<string>([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/bmp',
+  'text/plain',
+]);
+
+const DANGEROUS_EXTENSIONS = new Set<string>([
+  'html', 'htm', 'xhtml', 'xht', 'mhtml', 'shtml',
+  'svg', 'svgz', 'xml', 'xsl', 'xslt',
+  'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx',
+  'wasm', 'swf', 'php', 'asp', 'aspx', 'jsp',
+]);
+
+const EXTENSION_TO_SAFE_MIME: Record<string, string> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  txt: 'text/plain',
+};
+
+function getFileExtension(pathOrName: string): string {
+  const clean = pathOrName.split('?')[0].split('#')[0];
+  const lastSegment = clean.split('/').pop() || clean;
+  const dot = lastSegment.lastIndexOf('.');
+  return dot >= 0 ? lastSegment.slice(dot + 1).toLowerCase() : '';
+}
+
+function getFileNameFromPath(pathOrUrl: string): string {
+  const clean = pathOrUrl.split('?')[0].split('#')[0];
+  const lastSegment = clean.split('/').pop() || 'document';
+  try {
+    return decodeURIComponent(lastSegment) || 'document';
+  } catch {
+    return lastSegment || 'document';
+  }
+}
+
+export function classifyBlobForInlinePreview(
+  rawMimeType: string | undefined | null,
+  pathOrName: string,
+  headBytes?: Uint8Array,
+): { safeInline: boolean; mimeType: string } {
+  const normalizedMime = (rawMimeType || '').split(';')[0].trim().toLowerCase();
+  const ext = getFileExtension(pathOrName);
+
+  // Never allow dangerous extensions inline regardless of reported Content-Type.
+  if (ext && DANGEROUS_EXTENSIONS.has(ext)) {
+    return { safeInline: false, mimeType: 'application/octet-stream' };
+  }
+
+  // Sniff leading bytes for active HTML/SVG/XML markup even if MIME says text/plain or pdf.
+  if (headBytes && headBytes.length > 0) {
+    const headText = new TextDecoder('utf-8', { fatal: false }).decode(headBytes).trimStart().toLowerCase();
+    if (
+      headText.startsWith('<!doctype html') ||
+      headText.startsWith('<html') ||
+      headText.startsWith('<svg') ||
+      headText.startsWith('<script') ||
+      headText.startsWith('<?xml')
+    ) {
+      return { safeInline: false, mimeType: 'application/octet-stream' };
+    }
+    const isPdfMagic =
+      headBytes.length >= 5 &&
+      headBytes[0] === 0x25 && // %
+      headBytes[1] === 0x50 && // P
+      headBytes[2] === 0x44 && // D
+      headBytes[3] === 0x46 && // F
+      headBytes[4] === 0x2d;   // -
+    if (ext === 'pdf' && isPdfMagic) {
+      return { safeInline: true, mimeType: 'application/pdf' };
+    }
+    if (normalizedMime === 'application/pdf' && !isPdfMagic) {
+      return { safeInline: false, mimeType: 'application/octet-stream' };
+    }
+  }
+
+  if (SAFE_INLINE_BLOB_MIME_TYPES.has(normalizedMime)) {
+    return { safeInline: true, mimeType: normalizedMime };
+  }
+
+  // Legacy objects sometimes report empty or generic octet-stream MIME types.
+  if ((!normalizedMime || normalizedMime === 'application/octet-stream') && ext && EXTENSION_TO_SAFE_MIME[ext]) {
+    // Require PDF magic bytes check when sniffing is provided; otherwise allow known safe images/txt.
+    if (ext === 'pdf' && headBytes && headBytes.length > 0) {
+      return { safeInline: false, mimeType: 'application/octet-stream' };
+    }
+    return { safeInline: true, mimeType: EXTENSION_TO_SAFE_MIME[ext] };
+  }
+
+  return { safeInline: false, mimeType: 'application/octet-stream' };
+}
+
+async function createSafeBlobUrl(
+  downloaded: Blob,
+  path: string,
+): Promise<{ objectUrl: string; safeInline: boolean; filename: string; mimeType: string }> {
+  let headBytes: Uint8Array | undefined;
+  try {
+    const slice = downloaded.slice(0, 64);
+    headBytes = new Uint8Array(await slice.arrayBuffer());
+  } catch {
+    headBytes = undefined;
+  }
+  const { safeInline, mimeType } = classifyBlobForInlinePreview(downloaded.type, path, headBytes);
+  const safeBlob = downloaded.type === mimeType ? downloaded : new Blob([downloaded], { type: mimeType });
+  const objectUrl = URL.createObjectURL(safeBlob);
+  const filename = getFileNameFromPath(path);
+  blobMeta.set(objectUrl, { safeInline, filename, mimeType });
+  return { objectUrl, safeInline, filename, mimeType };
+}
 
 const keyFor = (bucket: string, path: string, download?: string) =>
   `${bucket}::${path}::${download || ''}`;
@@ -23,7 +157,10 @@ export async function getSignedUrlCached(
   if (hit && hit.expiresAt > now + SAFETY_MARGIN_MS) {
     return hit.url;
   }
-  if (hit?.url.startsWith('blob:')) URL.revokeObjectURL(hit.url);
+  if (hit?.url.startsWith('blob:')) {
+    blobMeta.delete(hit.url);
+    URL.revokeObjectURL(hit.url);
+  }
   // Legacy finance documents are private objects whose historical public
   // URLs can produce a signed URL that later fails with NoSuchKey. Fetch the
   // object through the authenticated Storage API directly for a reliable
@@ -31,9 +168,15 @@ export async function getSignedUrlCached(
   if (bucket === 'documents') {
     const downloaded = await supabase.storage.from(bucket).download(path);
     if (!downloaded.error && downloaded.data) {
-      const objectUrl = URL.createObjectURL(downloaded.data);
-      cache.set(key, { url: objectUrl, expiresAt: now + ttlSeconds * 1000 });
-      return objectUrl;
+      const created = await createSafeBlobUrl(downloaded.data, path);
+      cache.set(key, {
+        url: created.objectUrl,
+        expiresAt: now + ttlSeconds * 1000,
+        safeInline: created.safeInline,
+        filename: created.filename,
+        mimeType: created.mimeType,
+      });
+      return created.objectUrl;
     }
   }
   const { data, error } = await supabase.storage
@@ -46,19 +189,38 @@ export async function getSignedUrlCached(
     // returning the raw public URL, which produces a misleading NoSuchKey.
     const downloaded = await supabase.storage.from(bucket).download(path);
     if (!downloaded.error && downloaded.data) {
-      const objectUrl = URL.createObjectURL(downloaded.data);
-      cache.set(key, { url: objectUrl, expiresAt: now + ttlSeconds * 1000 });
-      return objectUrl;
+      const created = await createSafeBlobUrl(downloaded.data, path);
+      cache.set(key, {
+        url: created.objectUrl,
+        expiresAt: now + ttlSeconds * 1000,
+        safeInline: created.safeInline,
+        filename: created.filename,
+        mimeType: created.mimeType,
+      });
+      return created.objectUrl;
     }
     return null;
   }
-  cache.set(key, { url: data.signedUrl, expiresAt: now + ttlSeconds * 1000 });
+  cache.set(key, {
+    url: data.signedUrl,
+    expiresAt: now + ttlSeconds * 1000,
+    safeInline: true,
+    filename: getFileNameFromPath(path),
+    mimeType: '',
+  });
   return data.signedUrl;
 }
 
 export function invalidateSignedUrl(bucket: string, path: string) {
   for (const key of cache.keys()) {
-    if (key.startsWith(`${bucket}::${path}::`)) cache.delete(key);
+    if (key.startsWith(`${bucket}::${path}::`)) {
+      const hit = cache.get(key);
+      if (hit?.url.startsWith('blob:')) {
+        blobMeta.delete(hit.url);
+        URL.revokeObjectURL(hit.url);
+      }
+      cache.delete(key);
+    }
   }
 }
 
@@ -86,12 +248,63 @@ export async function resolveStorageUrlCached(
   }
 }
 
+function triggerSafeDownload(url: string, filename: string): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename || 'document';
+  if (!url.startsWith('blob:')) {
+    link.rel = 'noopener noreferrer';
+  }
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+/**
+ * Opens a resolved document URL in a new tab safely across browsers.
+ *
+ * Security invariants:
+ * - Cross-origin / signed HTTPS URLs always use `noopener,noreferrer`.
+ * - Same-origin `blob:` URLs cannot pass `noopener,noreferrer` in Safari/WebKit
+ *   because isolating the new tab triggers `WebKitBlobResource error 1`.
+ *   Instead:
+ *   1. Only strictly passive, non-executable MIME types (`SAFE_INLINE_BLOB_MIME_TYPES`,
+ *      verified by `classifyBlobForInlinePreview`) may be opened inline; anything
+ *      else (HTML, SVG, XML, JS, unknown) is forced to download.
+ *   2. After opening a safe `blob:` URL, `win.opener = null` is set immediately
+ *      to sever reverse-tabnabbing access.
+ */
+export function openDocumentUrlSafely(url: string, fallbackFilename?: string): Window | null {
+  if (url.startsWith('blob:')) {
+    const meta = blobMeta.get(url);
+    const safeByExt = !fallbackFilename || classifyBlobForInlinePreview(meta?.mimeType, fallbackFilename).safeInline;
+    if (meta && !meta.safeInline) {
+      triggerSafeDownload(url, fallbackFilename || meta.filename);
+      return null;
+    }
+    if (!meta && !safeByExt) {
+      triggerSafeDownload(url, fallbackFilename || 'document');
+      return null;
+    }
+    const win = window.open(url, '_blank');
+    if (win) {
+      try {
+        win.opener = null;
+      } catch {
+        // Ignore if browser forbids mutating opener.
+      }
+    }
+    return win;
+  }
+  return window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 export async function openStorageDocument(fileUrl: string): Promise<void> {
   const resolved = await resolveStorageUrlCached(fileUrl, 3600);
   if (resolved === fileUrl && isSupabaseStorageObjectUrl(fileUrl)) {
     throw new Error('Unable to create a signed URL for this attachment.');
   }
-  window.open(resolved, '_blank', 'noopener,noreferrer');
+  openDocumentUrlSafely(resolved, getFileNameFromPath(fileUrl));
 }
 
 export async function downloadStorageDocument(fileUrl: string, filename: string): Promise<void> {
@@ -99,13 +312,7 @@ export async function downloadStorageDocument(fileUrl: string, filename: string)
   if (resolved === fileUrl && isSupabaseStorageObjectUrl(fileUrl)) {
     throw new Error('Unable to create a signed URL for this attachment.');
   }
-  const link = document.createElement('a');
-  link.href = resolved;
-  link.download = filename;
-  link.rel = 'noopener noreferrer';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
+  triggerSafeDownload(resolved, filename);
 }
 
 function isSupabaseStorageObjectUrl(fileUrl: string): boolean {
