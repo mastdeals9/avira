@@ -28,7 +28,7 @@ globalThis.document = {
   },
 };
 
-const { classifyBlobForInlinePreview, openDocumentUrlSafely } = await import(
+const { classifyBlobForInlinePreview, createSafeBlobUrl, openDocumentUrlSafely } = await import(
   '../src/utils/signedUrlCache.ts'
 );
 
@@ -82,22 +82,46 @@ test('openDocumentUrlSafely keeps noopener,noreferrer for remote HTTPS URLs', ()
   assert.equal(downloaded.length, 0);
 });
 
-test('openDocumentUrlSafely omits noopener on safe blob URLs and severs win.opener', () => {
+test('openDocumentUrlSafely omits noopener on verified safe blob URLs and severs win.opener', async () => {
   opened.length = 0;
   downloaded.length = 0;
-  const win = openDocumentUrlSafely('blob:http://localhost:5100/safe-uuid', 'invoice.pdf');
+  const pdfBlob = new Blob([enc('%PDF-1.7\n')], { type: 'application/pdf' });
+  const { objectUrl, safeInline } = await createSafeBlobUrl(pdfBlob, 'invoices/invoice.pdf');
+  assert.equal(safeInline, true);
+  const win = openDocumentUrlSafely(objectUrl, 'invoice.pdf');
   assert.equal(opened.length, 1);
   assert.equal(opened[0].features, undefined);
   assert.equal(win.opener, null);
   assert.equal(downloaded.length, 0);
+  URL.revokeObjectURL(objectUrl);
 });
 
-test('openDocumentUrlSafely forces download for dangerous blob URLs instead of window.open', () => {
+test('openDocumentUrlSafely defaults unverified blob URLs without blobMeta to download', () => {
   opened.length = 0;
   downloaded.length = 0;
-  const win = openDocumentUrlSafely('blob:http://localhost:5100/evil-uuid', 'report.html');
+  const winPdf = openDocumentUrlSafely('blob:http://localhost:5100/unverified-pdf', 'invoice.pdf');
+  assert.equal(winPdf, null);
+  assert.equal(opened.length, 0);
+  assert.equal(downloaded.length, 1);
+  assert.equal(downloaded[0].download, 'invoice.pdf');
+
+  const winNoName = openDocumentUrlSafely('blob:http://localhost:5100/unverified-anon');
+  assert.equal(winNoName, null);
+  assert.equal(opened.length, 0);
+  assert.equal(downloaded.length, 2);
+  assert.equal(downloaded[1].download, 'document');
+});
+
+test('openDocumentUrlSafely forces download for dangerous blob URLs instead of window.open', async () => {
+  opened.length = 0;
+  downloaded.length = 0;
+  const htmlBlob = new Blob([enc('<html><body><script>alert(1)</script></body></html>')], { type: 'text/html' });
+  const { objectUrl, safeInline } = await createSafeBlobUrl(htmlBlob, 'reports/report.html');
+  assert.equal(safeInline, false);
+  const win = openDocumentUrlSafely(objectUrl, 'report.html');
   assert.equal(win, null);
   assert.equal(opened.length, 0);
   assert.equal(downloaded.length, 1);
   assert.equal(downloaded[0].download, 'report.html');
+  URL.revokeObjectURL(objectUrl);
 });

@@ -119,7 +119,7 @@ export function classifyBlobForInlinePreview(
   return { safeInline: false, mimeType: 'application/octet-stream' };
 }
 
-async function createSafeBlobUrl(
+export async function createSafeBlobUrl(
   downloaded: Blob,
   path: string,
 ): Promise<{ objectUrl: string; safeInline: boolean; filename: string; mimeType: string }> {
@@ -277,13 +277,10 @@ function triggerSafeDownload(url: string, filename: string): void {
 export function openDocumentUrlSafely(url: string, fallbackFilename?: string): Window | null {
   if (url.startsWith('blob:')) {
     const meta = blobMeta.get(url);
-    const safeByExt = !fallbackFilename || classifyBlobForInlinePreview(meta?.mimeType, fallbackFilename).safeInline;
-    if (meta && !meta.safeInline) {
-      triggerSafeDownload(url, fallbackFilename || meta.filename);
-      return null;
-    }
-    if (!meta && !safeByExt) {
-      triggerSafeDownload(url, fallbackFilename || 'document');
+    // Fail closed: unverified blob URLs without trusted blobMeta (or marked unsafe)
+    // must download instead of opening inline in the ERP origin.
+    if (!meta || !meta.safeInline) {
+      triggerSafeDownload(url, fallbackFilename || meta?.filename || 'document');
       return null;
     }
     const win = window.open(url, '_blank');
