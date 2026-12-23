@@ -3204,7 +3204,22 @@ export function ExpenseManager({
       );
       return;
     }
-    setEditingExpense(expense);
+    let freshBankLinks: FinanceExpense['bank_statement_lines'] = expense.bank_statement_lines || [];
+    try {
+      freshBankLinks = await fetchExpenseBankLinks(expense.id);
+    } catch (linkErr) {
+      console.warn('Could not refresh canonical bank links on edit; using cached links:', linkErr);
+    }
+
+    const hydratedExpense: FinanceExpense = {
+      ...expense,
+      bank_statement_lines: freshBankLinks,
+    };
+    setEditingExpense(hydratedExpense);
+    setExpenses((prev) =>
+      prev.map((item) => (item.id === expense.id ? hydratedExpense : item))
+    );
+
     if (expense.expense_category === 'salary') {
       const { data, error } = await supabase.rpc('get_salary_advance_applications', {
         p_salary_expense_id: expense.id,
@@ -3225,20 +3240,18 @@ export function ExpenseManager({
     }
 
     // Check if expense is genuinely reconciled to a confirmed bank statement line (never suggested/needs_review)
-    const confirmedBankLinks = partitionExpenseBankLinks(
-      expense.bank_statement_lines || []
-    ).confirmed;
+    const confirmedBankLinks = partitionExpenseBankLinks(freshBankLinks || []).confirmed;
     const reconciledBankInfo = confirmedBankLinks.length > 0 ? confirmedBankLinks[0] : null;
 
-    // Preserve the expense's persisted payment_method and bank_account_id when opening for edit
-    // (unless explicitly opening the bank-link shortcut) so editing unrelated fields like
-    // broker_items does not mutate protected payment columns on filed PPh expenses.
+    // Derive Bank Transfer settlement display when confirmed canonical bank allocations exist
+    // even if legacy finance_expenses.payment_method / bank_account_id are null.
+    // Do NOT preload existing linked transactions into selectedBankTransactionId (prevents duplicate allocations on Update).
     const effectiveBankAccountId = openBankLink
       ? (reconciledBankInfo?.bank_account_id || expense.bank_account_id || '')
-      : (expense.bank_account_id || '');
+      : (expense.bank_account_id || reconciledBankInfo?.bank_account_id || '');
     const effectivePaymentMethod = openBankLink
       ? 'bank_transfer'
-      : expense.payment_method;
+      : (expense.payment_method || (reconciledBankInfo ? 'bank_transfer' : null));
 
     // Determine document type from category
     const docType =
