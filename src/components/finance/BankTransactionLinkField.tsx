@@ -179,7 +179,16 @@ export function BankTransactionLinkField({
   const rawLinkedLines = linkedTransactions ?? (linkedTransaction ? [linkedTransaction] : []);
   const linkedLines = rawLinkedLines.filter((line) => isConfirmedExpenseBankLink(line));
   const suggestedLines = suggestedTransactions.filter((line) => !isConfirmedExpenseBankLink(line) && !line.manually_unlinked);
-  const existingLinkedTotal = linkedLines.reduce((sum, line) => sum + Number(line.allocation_amount ?? line.debit_amount ?? line.credit_amount ?? 0), 0);
+  const existingLinkedTotal = linkedLines.reduce(
+    (sum, line) =>
+      sum +
+      Number(
+        (line as { payment_kind?: string | null }).payment_kind === 'pph23'
+          ? 0
+          : (line.allocation_amount ?? line.debit_amount ?? line.credit_amount ?? 0)
+      ),
+    0
+  );
   const pendingDocumentOutstanding = Math.max(0, Number(documentOutstanding || 0) - existingLinkedTotal);
   const pendingAllocation = Math.min(pendingBankRemaining, pendingDocumentOutstanding);
   const pendingBankAfter = Math.max(0, pendingBankRemaining - pendingAllocation);

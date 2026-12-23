@@ -7932,13 +7932,10 @@ export function ExpenseManager({
                     linkedTransactions={editingBankLines}
                     currentExpenseId={editingExpense?.id}
                     documentDate={formData.expense_date}
-                    documentOutstanding={Math.max(
-                      0,
-                      calculateCanonicalCashPayable({
-                        ...formData,
-                        broker_items: brokerItems,
-                      }) - editingAlreadyAllocated
-                    )}
+                    documentOutstanding={calculateCanonicalCashPayable({
+                      ...formData,
+                      broker_items: brokerItems,
+                    })}
                     documentTotal={calculateCanonicalCashPayable({
                       ...formData,
                       broker_items: brokerItems,
