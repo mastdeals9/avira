@@ -33,7 +33,7 @@ test('extractAndAnalyzeDocumentBytes classifies from actual PDF contents (ignore
   assert.equal(res.expiry_date, '2028-06-14');
   assert.equal(res.invoice_number, 'PFI246');
   assert.equal(res.hs_code, '1108.12');
-  assert.equal(res.extraction_method, 'pdf_text_layer');
+  assert.equal(res.extraction_method, 'pdf_stream_fallback');
   assert.equal(res.extraction_status, 'pending_review');
 });
 

@@ -28,8 +28,8 @@ const DOC_CLASSIFIERS: Array<[string, RegExp]> = [
   ['HEALTH CERTIFICATE', /(?:^|[^a-z0-9])health[\s_-]+certificate(?:$|[^a-z0-9])/i],
   ['CPP', /(?:^|[^a-z0-9])(cpp|certificate\s+of\s+pharmaceutical\s+product)(?:$|[^a-z0-9])/i],
   ['SKI APPROVAL', /(?:^|[^a-z0-9])ski[\s_-]+approv(?:ed|al)(?:$|[^a-z0-9])/i],
-  ['COMMERCIAL INVOICE', /(?:^|[^a-z0-9])(commercial[\s_-]+invoice|invoice|pfi)(?:$|[^a-z0-9])/i],
   ['PACKING LIST', /(?:^|[^a-z0-9])packing[\s_-]+list(?:$|[^a-z0-9])/i],
+  ['COMMERCIAL INVOICE', /(?:^|[^a-z0-9])(commercial[\s_-]+invoice|invoice|pfi)(?:$|[^a-z0-9])/i],
 ];
 
 export function classifyAndExtractDocument(
