@@ -422,6 +422,39 @@ verify_jwt = true
 [functions.sync-gmail-emails]
 verify_jwt = true
 
+[functions.admin-update-user]
+verify_jwt = true
+
+[functions.backup-database]
+verify_jwt = true
+
+[functions.backup-export]
+verify_jwt = true
+
+[functions.backup-import]
+verify_jwt = true
+
+[functions.restore-database]
+verify_jwt = true
+
+[functions.import-partner-portal-api]
+verify_jwt = true
+
+[functions.kunal-relevance-classifier]
+verify_jwt = true
+
+[functions.parse-source-reply-email]
+verify_jwt = true
+
+[functions.resolve-inquiry-thread]
+verify_jwt = true
+
+[functions.username-login]
+verify_jwt = true
+
+[functions.import-gmail-sync-worker]
+verify_jwt = true
+
 [functions.sapj-gmail-agent]
 verify_jwt = false
 
