@@ -85,6 +85,7 @@ export function FinanceExceptionCorrectionDashboard({ canManage }: {
   const [customers, setCustomers] = useState<PartyOption[]>([]);
   const [runningBatchRepair, setRunningBatchRepair] = useState(false);
   const [repairSummary, setRepairSummary] = useState<{ total_scanned: number; automatically_repaired: number; skipped: number } | null>(null);
+  const [integrityExceptions, setIntegrityExceptions] = useState<Array<{ exception_type: string; severity: string; reference: string; amount: number; detail: string; module: string }>>([]);
 
   const filter = useCallback((key: string) => searchParams.get(key) || '', [searchParams]);
   const setFilter = useCallback((key: string, value: string) => {
@@ -103,6 +104,15 @@ export function FinanceExceptionCorrectionDashboard({ canManage }: {
       supabase.from('suppliers').select('id,company_name').eq('is_active', true).order('company_name'),
       supabase.from('customers').select('id,company_name').order('company_name'),
     ]);
+    // Load read-only financial integrity exceptions when view is deployed (authorized users only)
+    if (canManage) {
+      const { data: intData, error: intErr } = await supabase
+        .from('vw_financial_integrity_exceptions')
+        .select('exception_type,severity,reference,amount,detail,module');
+      if (!intErr && intData) {
+        setIntegrityExceptions(intData as Array<{ exception_type: string; severity: string; reference: string; amount: number; detail: string; module: string }>);
+      }
+    }
     const failed = [exceptions, coaResult, bankResult, taxResult, supplierResult, customerResult].find(result => result.error);
     if (failed?.error) setError(failed.error.message);
     else {
@@ -193,6 +203,22 @@ export function FinanceExceptionCorrectionDashboard({ canManage }: {
     <div className="space-y-2">
     {error && <div className="rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-700">{error}</div>}
     {repairSummary && <div className="rounded-md border border-blue-200 bg-blue-50 p-2 text-xs text-blue-800">Fund Transfer audit: {repairSummary.total_scanned} scanned · {repairSummary.automatically_repaired} repaired · {repairSummary.skipped} skipped for manual review.</div>}
+    {canManage && integrityExceptions.length > 0 && (
+      <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs space-y-1.5">
+        <div className="font-semibold text-amber-900">Read-Only Financial Integrity Exceptions ({integrityExceptions.length})</div>
+        <div className="grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
+          {integrityExceptions.map((ex, idx) => (
+            <div key={`${ex.exception_type}-${ex.reference}-${idx}`} className="rounded border border-amber-200 bg-white px-2 py-1.5">
+              <div className="flex items-center justify-between gap-1">
+                <span className="font-mono font-semibold text-gray-900">{ex.reference}</span>
+                <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${ex.severity === 'critical' ? 'bg-red-100 text-red-700' : ex.severity === 'high' ? 'bg-orange-100 text-orange-800' : 'bg-amber-100 text-amber-800'}`}>{ex.severity}</span>
+              </div>
+              <div className="text-[11px] text-gray-600 mt-0.5">{ex.detail}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    )}
     <div className="rounded-lg border border-gray-200 bg-gray-50 p-2">
       <div className="mb-2 flex items-center justify-between"><span className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-700"><SlidersHorizontal className="h-3.5 w-3.5" />Filters</span><button type="button" onClick={() => setSearchParams(new URLSearchParams(), { replace: true })} className="text-xs font-medium text-blue-600 hover:underline">Clear all</button></div>
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">

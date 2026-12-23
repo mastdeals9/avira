@@ -24,7 +24,19 @@
 
 ---
 
+## Additional Verified Live Figures (Hardening Pass — Commit Pending)
+- **Batch-Level Inventory vs GL (`get_inventory_batch_vs_gl_reconciliation()`)**:
+  - `gl_1130_balance`: **`3,876,105,784.68`**
+  - `batch_physical_value` (34 active batches, using `landed_cost_per_unit`): **`3,864,899,451.34`** (exact match to audit baseline)
+  - `variance_gl_minus_batch`: **`11,206,333.33`** (`2,604,000.00` pending arrivals + **`8,602,333.33`** unexplained residual)
+- **Historical Dated AP (`get_ap_balance_as_of()`)**:
+  - As of `2026-11-30`: **`6,313,508,090.42`** (`602` journal lines)
+  - As of `2026-12-23`: **`6,282,557,887.17`** (`687` journal lines)
+- **Duplicate payment prevention (`trg_je_prevent_dup_payment`)**: Verified in `ROLLBACK` — concurrent-safe (`pg_advisory_xact_lock`) trigger blocks overlapping `historical_repair` + `expense_payment` on same `reference_id` + `entry_date` with SQLSTATE `23505`.
+- **Executable Proposals Verified in `ROLLBACK`**: Reversing `JE2609-0023` (with `line_number = 1, 2`) and correcting `b86bc680` `statement_start_date` (`0026-05-28` → `2026-05-28`) clears BOTH `duplicate_expense_payment_journal` and `invalid_statement_date` from `vw_financial_integrity_exceptions`.
+- **Known limitation on `get_independent_ap_subledger_reconciliation()`**: `purchase_invoices.total_amount` mixes foreign transaction currencies (USD/INR) for import PIs without FX conversion in the current draft RPC, so the `trade_pi_outstanding` bucket requires multiplying by each invoice's authoritative functional FX rate before comparing directly to IDR GL `2110`.
+
 ## Verification Executed
 - Read-only live PostgreSQL forensics across `bank_statement_lines`, `bank_statement_allocations`, `bank_accounts`, `bank_statement_uploads`, `journal_entries`, `journal_entry_lines`, `finance_expenses`, `payment_vouchers`, `purchase_invoices`, `batches`, and `get_ap_control_reconciliation_summary()`.
-- Safeguard migration `20261223200000_financial_audit_integrity_controls.sql` tested in `BEGIN ... ROLLBACK` (see turn log).
-- Regression tests: `tests/financial-audit-remediation.test.mjs` + existing expense/PO tests.
+- Safeguard & hardening migrations (`20261223200000`, `20261223210000`) tested in `BEGIN ... ROLLBACK`.
+- Regression tests: `tests/financial-audit-remediation.test.mjs` + `tests/financial-audit-integration.test.mjs` (**3/3 passed**, 0 skipped).
