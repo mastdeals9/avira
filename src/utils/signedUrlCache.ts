@@ -179,9 +179,25 @@ export async function getSignedUrlCached(
       return created.objectUrl;
     }
   }
-  const { data, error } = await supabase.storage
+  let { data, error } = await supabase.storage
     .from(bucket)
     .createSignedUrl(path, ttlSeconds, options?.download ? { download: options.download } : undefined);
+  // Legacy batch-documents rows may store %-encoded paths (e.g. "PACKING%20LIST.pdf").
+  // Retry once with the decoded path so double-encoding never causes a broken link.
+  if ((error || !data?.signedUrl) && /%[0-9A-Fa-f]{2}/.test(path)) {
+    try {
+      const decodedPath = decodeURIComponent(path);
+      if (decodedPath !== path) {
+        const retry = await supabase.storage
+          .from(bucket)
+          .createSignedUrl(decodedPath, ttlSeconds, options?.download ? { download: options.download } : undefined);
+        data = retry.data;
+        error = retry.error;
+      }
+    } catch {
+      // Ignore malformed percent sequences and fall through to download fallback.
+    }
+  }
   if (error || !data?.signedUrl) {
     // Legacy finance attachments may live in the private `documents` bucket.
     // If signing is unavailable (for example, a stale public URL), fetch the

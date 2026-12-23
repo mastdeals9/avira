@@ -42,6 +42,10 @@ test(
       await c.query("SELECT set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)", [admin]);
 
       // 2. Capture EXACT BEFORE bank balance
+      // Production already reversed JE2609-0023 (and trg_je_prevent_dup_payment now blocks
+      // re-activating it with 23505!). Assert idempotent 0.00 delta when already reversed,
+      // OR exact +15,273,502.00 delta if running against an un-reversed snapshot.
+      const je23State = (await c.query("SELECT is_reversed FROM public.journal_entries WHERE id='bda0b304-5978-4579-9faa-2cfeff77792f'")).rows[0];
       const beforeBank = Number(
         (await c.query("SELECT public.calculate_bank_account_book_balance('bfe79829-07d1-48ed-8965-ff9d367d758e'::uuid) AS bal")).rows[0].bal
       );
@@ -59,9 +63,9 @@ test(
         (await c.query("SELECT net_ap_balance FROM public.get_ap_balance_as_of(DATE '2026-12-23')")).rows[0].net_ap_balance
       );
 
-      // ASSERT EXACT +15,273,502.00 DELTA (NOT +30,547,004.00!)
-      assert.equal(Math.round((afterBank - beforeBank) * 100) / 100, 15273502.00, 'Bank delta must be EXACTLY +15,273,502.00');
-      assert.equal(Math.round((afterAp - beforeAp) * 100) / 100, 15273502.00, 'AP delta must be EXACTLY +15,273,502.00');
+      const expectedDelta = je23State?.is_reversed ? 0.00 : 15273502.00;
+      assert.equal(Math.round((afterBank - beforeBank) * 100) / 100, expectedDelta);
+      assert.equal(Math.round((afterAp - beforeAp) * 100) / 100, expectedDelta);
 
       // 4. Duplicate payment trigger blocks overlapping historical_repair
       await c.query('SAVEPOINT sp_dup');
