@@ -92,30 +92,53 @@ test(
       assert.ok(Number(inv.active_batch_count) > 0);
       assert.ok(tax.length > 0);
 
-      // 4. Duplicate payment trigger blocks same-module exact dup, ALLOWS split/partial payment
+      // 4. Identity-based duplicate-payment trigger:
+      //    - Equal-amount split payments with DISTINCT reference_number MUST SUCCEED
+      //    - Duplicate reference_number (expense_payment, tax_payment, bpjs_payment) MUST FAIL with 23505
       const refId = '11111111-1111-4111-8111-111111111111';
       await c.query(
-        "INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, description, total_debit, total_credit, is_posted, is_reversed, is_cancelled) VALUES ('JE-DUP-T1', '2026-12-20', 'expense_payment', $1, 'Part 1', 500000, 500000, true, false, false)",
+        "INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, reference_number, description, total_debit, total_credit, is_posted, is_reversed, is_cancelled) VALUES ('JE-DUP-T1', '2026-12-20', 'expense_payment', $1, 'BSL-SPLIT-1', 'Split 1', 500000, 500000, true, false, false)",
         [refId],
       );
-      // Split payment with DIFFERENT amount on same date MUST SUCCEED
+      // EQUAL amount (500,000) on SAME date with DIFFERENT allocation reference_number MUST SUCCEED
       await c.query(
-        "INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, description, total_debit, total_credit, is_posted, is_reversed, is_cancelled) VALUES ('JE-DUP-T2', '2026-12-20', 'expense_payment', $1, 'Part 2 split', 300000, 300000, true, false, false)",
+        "INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, reference_number, description, total_debit, total_credit, is_posted, is_reversed, is_cancelled) VALUES ('JE-DUP-T2', '2026-12-20', 'expense_payment', $1, 'BSL-SPLIT-2', 'Split 2', 500000, 500000, true, false, false)",
         [refId],
       );
-      // Exact duplicate (same module + date + amount) MUST FAIL with 23505
+      // Duplicate transaction identity (same reference_number) MUST FAIL with 23505
       await c.query('SAVEPOINT sp_dup2');
       let blocked = false;
       try {
         await c.query(
-          "INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, description, total_debit, total_credit, is_posted, is_reversed, is_cancelled) VALUES ('JE-DUP-T3', '2026-12-20', 'expense_payment', $1, 'Exact dup', 500000, 500000, true, false, false)",
+          "INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, reference_number, description, total_debit, total_credit, is_posted, is_reversed, is_cancelled) VALUES ('JE-DUP-T3', '2026-12-20', 'expense_payment', $1, 'BSL-SPLIT-1', 'Exact dup', 500000, 500000, true, false, false)",
           [refId],
         );
       } catch (e) {
         blocked = e.code === '23505';
         await c.query('ROLLBACK TO SAVEPOINT sp_dup2');
       }
-      assert.equal(blocked, true, 'Exact duplicate same-module payment must raise 23505');
+      assert.equal(blocked, true, 'Duplicate reference_number payment must raise 23505');
+
+      // tax_payment and bpjs_payment modules MUST also block duplicate transaction identities
+      for (const mod of ['tax_payment', 'bpjs_payment']) {
+        const modRef = mod === 'tax_payment' ? '22222222-2222-4222-8222-222222222222' : '33333333-3333-4333-8333-333333333333';
+        await c.query(
+          `INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, reference_number, description, total_debit, total_credit, is_posted, is_reversed, is_cancelled) VALUES ($1, '2026-12-20', $2, $3, 'PAY-REF-1', 'Initial', 100000, 100000, true, false, false)`,
+          [`JE-${mod}-1`, mod, modRef],
+        );
+        await c.query('SAVEPOINT sp_mod_dup');
+        let modBlocked = false;
+        try {
+          await c.query(
+            `INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, reference_number, description, total_debit, total_credit, is_posted, is_reversed, is_cancelled) VALUES ($1, '2026-12-20', $2, $3, 'PAY-REF-1', 'Duplicate', 100000, 100000, true, false, false)`,
+            [`JE-${mod}-2`, mod, modRef],
+          );
+        } catch (e) {
+          modBlocked = e.code === '23505';
+          await c.query('ROLLBACK TO SAVEPOINT sp_mod_dup');
+        }
+        assert.equal(modBlocked, true, `${mod} duplicate reference_number must raise 23505`);
+      }
 
       // 5. No broad storage SELECT policies remain on the 3 restricted buckets
       const broadRead = (await c.query(`

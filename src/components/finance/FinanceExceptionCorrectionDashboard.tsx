@@ -86,6 +86,42 @@ export function FinanceExceptionCorrectionDashboard({ canManage }: {
   const [runningBatchRepair, setRunningBatchRepair] = useState(false);
   const [repairSummary, setRepairSummary] = useState<{ total_scanned: number; automatically_repaired: number; skipped: number } | null>(null);
   const [integrityExceptions, setIntegrityExceptions] = useState<Array<{ exception_type: string; severity: string; reference: string; amount: number; detail: string; module: string }>>([]);
+  const [asOfDate, setAsOfDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [datedBalances, setDatedBalances] = useState<{
+    ap: number | null;
+    ar: number | null;
+    pettyCash: number | null;
+    inventoryVariance: number | null;
+    taxPendingCount: number | null;
+  }>({ ap: null, ar: null, pettyCash: null, inventoryVariance: null, taxPendingCount: null });
+
+  const loadDatedBalances = useCallback(async (targetDate: string) => {
+    const [apRes, arRes, pcRes, invRes, taxRes] = await Promise.all([
+      supabase.rpc('get_ap_balance_as_of', { p_as_of_date: targetDate }),
+      supabase.rpc('get_ar_balance_as_of', { p_as_of_date: targetDate }),
+      supabase.rpc('get_petty_cash_balance_as_of', { p_as_of_date: targetDate }),
+      supabase.rpc('get_inventory_cogs_bridge'),
+      supabase.rpc('get_tax_period_compliance_audit'),
+    ]);
+    const apRow = (Array.isArray(apRes.data) ? apRes.data[0] : apRes.data) as { net_ap_balance?: number } | null;
+    const arRow = (Array.isArray(arRes.data) ? arRes.data[0] : arRes.data) as { net_ar_balance?: number } | null;
+    const pcRow = (Array.isArray(pcRes.data) ? pcRes.data[0] : pcRes.data) as { net_petty_cash_balance?: number } | null;
+    const invRow = (Array.isArray(invRes.data) ? invRes.data[0] : invRes.data) as { inventory_variance_gl_minus_batch?: number } | null;
+    const taxRows = Array.isArray(taxRes.data) ? (taxRes.data as Array<{ filed_missing_timestamp?: number; paid_unverified?: number }>) : [];
+    setDatedBalances({
+      ap: !apRes.error && apRow?.net_ap_balance != null ? Number(apRow.net_ap_balance) : null,
+      ar: !arRes.error && arRow?.net_ar_balance != null ? Number(arRow.net_ar_balance) : null,
+      pettyCash: !pcRes.error && pcRow?.net_petty_cash_balance != null ? Number(pcRow.net_petty_cash_balance) : null,
+      inventoryVariance: !invRes.error && invRow?.inventory_variance_gl_minus_batch != null ? Number(invRow.inventory_variance_gl_minus_batch) : null,
+      taxPendingCount: !taxRes.error
+        ? taxRows.reduce((s, r) => s + Number(r.filed_missing_timestamp || 0) + Number(r.paid_unverified || 0), 0)
+        : null,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (canManage) void loadDatedBalances(asOfDate);
+  }, [asOfDate, canManage, loadDatedBalances]);
 
   const filter = useCallback((key: string) => searchParams.get(key) || '', [searchParams]);
   const setFilter = useCallback((key: string, value: string) => {
@@ -203,6 +239,44 @@ export function FinanceExceptionCorrectionDashboard({ canManage }: {
     <div className="space-y-2">
     {error && <div className="rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-700">{error}</div>}
     {repairSummary && <div className="rounded-md border border-blue-200 bg-blue-50 p-2 text-xs text-blue-800">Fund Transfer audit: {repairSummary.total_scanned} scanned · {repairSummary.automatically_repaired} repaired · {repairSummary.skipped} skipped for manual review.</div>}
+    {canManage && (
+      <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-2.5 text-xs space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold text-blue-950">Historical As-Of Balances (GL-Backed, Excludes Reversed/Cancelled)</div>
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-gray-600">
+            As of
+            <input
+              type="date"
+              aria-label="As of date"
+              value={asOfDate}
+              onChange={(e) => setAsOfDate(e.target.value)}
+              className="rounded border border-gray-300 bg-white px-2 py-1 text-xs"
+            />
+          </label>
+        </div>
+        <div className="grid gap-2 grid-cols-2 lg:grid-cols-5">
+          {[
+            ['AP (2110)', datedBalances.ap],
+            ['AR (1120)', datedBalances.ar],
+            ['Petty Cash (1102)', datedBalances.pettyCash],
+            ['Inv GL − Batch', datedBalances.inventoryVariance],
+          ].map(([label, val]) => (
+            <div key={String(label)} className="rounded border border-blue-100 bg-white px-2.5 py-1.5">
+              <div className="text-[10px] font-medium uppercase tracking-wide text-gray-500">{label}</div>
+              <div className="mt-0.5 font-mono font-semibold text-gray-900 tabular-nums">
+                {val == null ? '—' : formatAmount(Number(val), 'IDR')}
+              </div>
+            </div>
+          ))}
+          <div className="rounded border border-blue-100 bg-white px-2.5 py-1.5">
+            <div className="text-[10px] font-medium uppercase tracking-wide text-gray-500">Tax Evidence Pending</div>
+            <div className="mt-0.5 font-mono font-semibold text-gray-900 tabular-nums">
+              {datedBalances.taxPendingCount == null ? '—' : `${datedBalances.taxPendingCount} items`}
+            </div>
+          </div>
+        </div>
+      </div>
+    )}
     {canManage && integrityExceptions.length > 0 && (
       <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs space-y-1.5">
         <div className="font-semibold text-amber-900">Read-Only Financial Integrity Exceptions ({integrityExceptions.length})</div>

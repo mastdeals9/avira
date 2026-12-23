@@ -255,15 +255,20 @@ REVOKE ALL ON FUNCTION public.get_independent_ap_subledger_reconciliation() FROM
 GRANT EXECUTE ON FUNCTION public.get_independent_ap_subledger_reconciliation() TO authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
--- 3. Duplicate Payment Trigger Across ALL Payment Modules
+-- 3. Duplicate Payment Trigger Across ALL Payment Modules (Identity-Based)
+--    Includes: historical_repair, expense_payment, payment, payment_voucher,
+--              bank_reconciliation, tax_payment, bpjs_payment.
 --    Blocks:
---      a) historical_repair overlapping any active payment module on same
+--      a) historical_repair overlapping any real payment module on same
 --         reference_id + entry_date
---      b) exact duplicate payment submission (same reference_id, source_module,
---         entry_date, and identical total_debit when total_debit > 0)
+--      b) exact duplicate transaction/allocation identity (same source_module,
+--         reference_id, and matching non-blank reference_number)
+--      c) when reference_number is blank, blocks only identical source_module,
+--         reference_id, entry_date, description, and total_debit
 --    Preserves:
---      - legitimate split payments (different amounts or distinct allocations)
---      - legitimate partial payments on different dates or different amounts
+--      - legitimate EQUAL-AMOUNT split payments (distinct reference_number
+--        such as BSL-1 vs BSL-2 or EXP-PAY-alloc1 vs EXP-PAY-alloc2)
+--      - legitimate partial payments
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.prevent_duplicate_expense_payment_journal()
 RETURNS trigger
@@ -271,12 +276,23 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_ref_num text := NULLIF(btrim(NEW.reference_number), '');
+  v_modules text[] := ARRAY[
+    'historical_repair',
+    'expense_payment',
+    'payment',
+    'payment_voucher',
+    'bank_reconciliation',
+    'tax_payment',
+    'bpjs_payment'
+  ];
 BEGIN
   IF NEW.is_posted = true
      AND NOT COALESCE(NEW.is_reversed, false)
      AND NOT COALESCE(NEW.is_cancelled, false)
      AND NEW.reference_id IS NOT NULL
-     AND NEW.source_module IN ('historical_repair', 'expense_payment', 'payment', 'payment_voucher', 'bank_reconciliation') THEN
+     AND NEW.source_module = ANY(v_modules) THEN
 
     -- Serialize concurrent payment attempts for the same economic reference + date
     PERFORM pg_advisory_xact_lock(hashtext('dup_pay:' || NEW.reference_id::text || ':' || NEW.entry_date::text));
@@ -292,28 +308,48 @@ BEGIN
         AND NOT COALESCE(je.is_reversed, false)
         AND NOT COALESCE(je.is_cancelled, false)
         AND (
-          (NEW.source_module = 'historical_repair' AND je.source_module IN ('expense_payment', 'payment', 'payment_voucher', 'bank_reconciliation'))
-          OR (je.source_module = 'historical_repair' AND NEW.source_module IN ('expense_payment', 'payment', 'payment_voucher', 'bank_reconciliation'))
+          (NEW.source_module = 'historical_repair' AND je.source_module = ANY(v_modules) AND je.source_module <> 'historical_repair')
+          OR (je.source_module = 'historical_repair' AND NEW.source_module <> 'historical_repair')
         )
     ) THEN
       RAISE EXCEPTION 'Duplicate payment blocked: active payment journal already exists for reference_id % on %.', NEW.reference_id, NEW.entry_date
         USING ERRCODE = '23505';
     END IF;
 
-    -- Rule B: block exact duplicate same-module, same-date, same-amount payment
-    IF COALESCE(NEW.total_debit, 0) > 0 AND EXISTS (
+    -- Rule B1: transaction/allocation identity check when reference_number is present
+    --          Allows equal-amount split payments with distinct reference_number!
+    IF v_ref_num IS NOT NULL AND EXISTS (
+      SELECT 1
+      FROM public.journal_entries je
+      WHERE je.id <> NEW.id
+        AND je.reference_id = NEW.reference_id
+        AND je.source_module = NEW.source_module
+        AND NULLIF(btrim(je.reference_number), '') = v_ref_num
+        AND je.is_posted = true
+        AND NOT COALESCE(je.is_reversed, false)
+        AND NOT COALESCE(je.is_cancelled, false)
+    ) THEN
+      RAISE EXCEPTION 'Duplicate payment blocked: transaction reference % already posted for % (reference_id %).', v_ref_num, NEW.source_module, NEW.reference_id
+        USING ERRCODE = '23505';
+    END IF;
+
+    -- Rule B2: fallback when reference_number is omitted — require matching date,
+    --          description AND amount so distinct split descriptions still pass.
+    IF v_ref_num IS NULL AND COALESCE(NEW.total_debit, 0) > 0 AND EXISTS (
       SELECT 1
       FROM public.journal_entries je
       WHERE je.id <> NEW.id
         AND je.reference_id = NEW.reference_id
         AND je.source_module = NEW.source_module
         AND je.entry_date = NEW.entry_date
+        AND NULLIF(btrim(je.reference_number), '') IS NULL
+        AND COALESCE(btrim(je.description), '') = COALESCE(btrim(NEW.description), '')
+        AND COALESCE(je.total_debit, 0) = COALESCE(NEW.total_debit, 0)
         AND je.is_posted = true
         AND NOT COALESCE(je.is_reversed, false)
         AND NOT COALESCE(je.is_cancelled, false)
-        AND COALESCE(je.total_debit, 0) = COALESCE(NEW.total_debit, 0)
     ) THEN
-      RAISE EXCEPTION 'Duplicate payment blocked: identical % journal for reference_id % on % (amount %).', NEW.source_module, NEW.reference_id, NEW.entry_date, NEW.total_debit
+      RAISE EXCEPTION 'Duplicate payment blocked: identical unreferenced % journal for reference_id % on % (amount %).', NEW.source_module, NEW.reference_id, NEW.entry_date, NEW.total_debit
         USING ERRCODE = '23505';
     END IF;
   END IF;
