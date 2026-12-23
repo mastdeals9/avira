@@ -10,7 +10,7 @@
       "hash": "da96678ec710daad3f40510b38712393ee81ad9c4e6d4155638200ac8bb7dd44"
     },
     "admin-update-user": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "248ce8e991c1f1d34d942a8d853374b066893c2ae70a3b35966ad592de325b66"
     },
     "ai-email-assistant": {
@@ -18,15 +18,15 @@
       "hash": "b1e3750d5dbf1a2c2e6c6636686b6669edb5b8349569329715ac0e3e8662575d"
     },
     "backup-database": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "8eebbcb706ca284f22355fedfd746fa75d19179d6a831f1ef4c7934efd87d877"
     },
     "backup-export": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "89a920698da012a5e12e692ae07dcb0448d661ba4a9b05083143b8a510d712ac"
     },
     "backup-import": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "c2a3a9ddee769aea1e8bcf1f883be8864634d83ffbc2cc48897929a821466135"
     },
     "classify-sourcing-email": {
@@ -34,51 +34,51 @@
       "hash": "f89f60c4aaa8ad7ca70bc477f88d408e2d5f0bbca4843eab24382c795601f7c8"
     },
     "daily-sourcing-reminder": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "42f8f135ec696f076604ad3413886fcc97ee6689f0e261790da1db6a51c5c933"
     },
     "enquiry-brain-analyze": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "426208c5cafcd74e4490389d9675d6fc3db7d26094a9be578ea4804afa1a4492eb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "enquiry-brain-document": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "87ebf3d42dcde74c668435d87a27ee791c93f2f92dff8e5a86d888428685236deb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "enquiry-brain-draft": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "214aec03a5d751509ec90bf3c34a5196fd9979c282311199151a5620e6e2f3e4eb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "enquiry-whatsapp-ingress": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "4c354d1c51a42ad89fa132bf4e57a6075e44c8a7d3fa8d3414e71c86b943e8c3eb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "enquiry-whatsapp-outbound": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "c97ee7aa19483e29f1120ad7e41b275f605505acd9eb074d9ca6f5e85169d923eb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "extract-gmail-contacts": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "f0536aea95f0fd9be74bd57e66f3e757fd133d5afe3d289bb195d0891a36de8feb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "fix-stock-reservations": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "a8aa8f4434ba76d7cbb9ff1526fae858fef26f868f67bc09b66ecf0aa6c6ae1feb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "gmail-attachment-save": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "f66fd302fce88a50276f700e896b59e9ae2f4e85df279e41c5544621166aee20eb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "gmail-attachment-view": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "8824dcc542ea50e72b9813583c5c5315e76d6b71fdc9a64eb5baa1782651abb4eb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "gmail-inbox-list": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "792197b30ddfe3f0260d0997a5d364f26c8f6a420fa84d586e6642c32e6490f5eb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "gmail-inbox-message": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "de162720c0f669eae30fd7f95df770449d867ff23f2e96ef73fb8f0228f78230eb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "gmail-oauth-callback": {
@@ -86,15 +86,15 @@
       "hash": "0727d4c0bd007338096be53e57945f14c1f61614ff5607d17e80549610d68c42"
     },
     "import-gmail-sync-worker": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "7c6a0e99100b2ad575e61ceefac481dc354d127bd4345bddd3a3c2dffd428898"
     },
     "import-partner-portal-api": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "c6988e4f832153f3bfe87bae40a99183445e5f452b5671ccb100722b23c8901b"
     },
     "kunal-relevance-classifier": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "d9f01dfc28bd1e9bd1d7ca09606b09e24ec8316299c3a5781b732f7b62e10ea6"
     },
     "parse-bca-statement": {
@@ -102,52 +102,56 @@
       "hash": "fc7ae3d3dc22b83c8fd8b979134fa9af52747b221391f3c27680f3ea778f8313"
     },
     "parse-pharma-email": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "7de8cc86e88d7c3132ea4c0fed74d775eff048bd85d7bb2d9abb3302f48bcfdeeb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "parse-source-reply-email": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "403c763c8c639297877987a3c5aadb3551cac63ca3cd23cf58c68c5e1037cec1"
     },
     "process-bulk-email-campaign": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "58a5382f4e89473b3db60d6b2223c5423f0bd49ea09594c2f335efc1493953ef"
     },
     "process-whatsapp-campaign": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "ef8e7d1973b467a3af62f8309ff8bfb8e41a8c4d8d1959f46c902630c18e7f4a"
     },
     "resolve-inquiry-thread": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "47fb0e55c2c05cb5c2ad1b34ef549f2a0c51520f9eb4aa236844cc2bf73adf0feb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "restore-database": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "2a66e11c18a655b4e58d222134de8eaf22490f0af4539dbbff91b8a0beb69c70"
     },
     "sapj-gmail-agent": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "f37f2a6ce22216717f1e18177b53e9e69989d7ef0d898cf4116b9924031ad1e0eb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "send-app-notifications": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "d6bc270fc8721a802f005f9628dd8fa4acdec8454803329ac19bbe650f0a7e1beb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "send-bulk-email": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "7aca27f1cb9e94d921767bf426d483f8c2b28117ec6ec69fb50a3200b3a03f40eb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "supplier-rfq-api": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "9579c59fcd5459d7f89c8d706dbd7da850d25e8745f61ee2a50021cba7e6242a"
     },
     "sync-gmail-emails": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "05767558e55ecf310a2edcff02f0455acc92048ec11c3afa241ebd1d4c24688aeb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "username-login": {
-      "hasChanged": true,
+      "hasChanged": false,
       "hash": "0c3792983d44aa2aac4ddd5c3582442427082c2a8ea759a47ce924cc99091282"
+    },
+    "import-one-time-trigger": {
+      "hasChanged": false,
+      "hash": "ef9e57a54eef7603c468bab63c9082b06077d4bd2aade7dae8f5040b4006f1a3"
     }
   }
 }
