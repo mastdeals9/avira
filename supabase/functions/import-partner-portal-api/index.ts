@@ -9,7 +9,6 @@ import {
   decodeBase64ToBytes,
   hmacSha256Hex,
   inspectUploadedBytes,
-  isOtpResendAllowed,
   sha256BytesHex,
 } from './portalCore.ts';
 
@@ -106,30 +105,21 @@ Deno.serve(async (req: Request) => {
       return json({ error: 'Invalid or expired invitation.' }, 403);
     }
 
-    // Resend throttle check (60s cooldown)
-    const { data: lastChal, error: lastErr } = await supabase
-      .from('import_external_otp_challenges')
-      .select('created_at')
-      .eq('invitation_id', inv.id)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (lastErr) return json({ error: lastErr.message }, 500);
-    if (!isOtpResendAllowed(lastChal?.created_at)) {
-      await logAudit(inv.id, inv.shipment_id, 'otp_resend_throttled', email);
-      return json({ error: 'Please wait 60 seconds before requesting another code.' }, 429);
-    }
-
+    // Atomic OTP resend throttle & challenge creation RPC (locks invitation row FOR UPDATE)
     const otp = generateSixDigitOtp();
     const otpHash = await hmacSha256Hex(otp, otpHmacSecret);
-    const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
-
-    const { error: chalErr } = await supabase.from('import_external_otp_challenges').insert({
-      invitation_id: inv.id,
-      otp_hash: otpHash,
-      expires_at: expiresAt,
+    const { data: chalRes, error: chalErr } = await supabase.rpc('create_portal_otp_challenge_atomic', {
+      p_invitation_id: inv.id,
+      p_otp_hash: otpHash,
+      p_cooldown_seconds: 60,
+      p_ttl_minutes: 10,
     });
     if (chalErr) return json({ error: `Failed to create OTP challenge: ${chalErr.message}` }, 500);
+    const chalRow = Array.isArray(chalRes) ? chalRes[0] : chalRes;
+    if (!chalRow?.ok) {
+      await logAudit(inv.id, inv.shipment_id, 'otp_resend_throttled', email);
+      return json({ error: chalRow?.message || 'OTP resend throttled.' }, chalRow?.status_code || 429);
+    }
 
     // Put generated OTP in isolated outbox email body (NEVER in HTTP response or logs!)
     const { error: mailErr } = await supabase.from('import_email_outbox').insert({
@@ -165,46 +155,18 @@ Deno.serve(async (req: Request) => {
       return json({ error: 'Invalid or expired invitation.' }, 403);
     }
 
-    const { data: chal, error: chalErr } = await supabase
-      .from('import_external_otp_challenges')
-      .select('id, otp_hash, attempts, max_attempts, expires_at, consumed_at')
-      .eq('invitation_id', inv.id)
-      .is('consumed_at', null)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (chalErr) return json({ error: chalErr.message }, 500);
-    if (!chal || Date.parse(chal.expires_at) <= Date.now()) {
-      return json({ error: 'No active OTP challenge. Please request a new code.' }, 403);
-    }
-    if (chal.attempts >= chal.max_attempts) {
-      await logAudit(inv.id, inv.shipment_id, 'otp_locked_max_attempts', inv.participant_email);
-      return json({ error: 'Maximum OTP attempts exceeded. Request a new code.' }, 429);
-    }
-
+    // Atomic OTP attempt increment, lockout & single-winner consumption RPC
     const providedHash = await hmacSha256Hex(otp, otpHmacSecret);
-    if (providedHash !== chal.otp_hash) {
-      const { error: attErr } = await supabase
-        .from('import_external_otp_challenges')
-        .update({ attempts: chal.attempts + 1 })
-        .eq('id', chal.id);
-      if (attErr) return json({ error: attErr.message }, 500);
-      await logAudit(inv.id, inv.shipment_id, 'otp_verify_failed', inv.participant_email);
-      return json({ error: 'Incorrect verification code.' }, 403);
+    const { data: verRes, error: verErr } = await supabase.rpc('verify_and_consume_portal_otp_atomic', {
+      p_invitation_id: inv.id,
+      p_provided_hash: providedHash,
+    });
+    if (verErr) return json({ error: verErr.message }, 500);
+    const verRow = Array.isArray(verRes) ? verRes[0] : verRes;
+    if (!verRow?.ok) {
+      await logAudit(inv.id, inv.shipment_id, 'otp_verify_failed', inv.participant_email, { status: verRow?.status_code });
+      return json({ error: verRow?.message || 'Verification failed.' }, verRow?.status_code || 403);
     }
-
-    // Atomic single-winner consumption
-    const { data: consumed, error: conErr } = await supabase
-      .from('import_external_otp_challenges')
-      .update({ consumed_at: new Date().toISOString() })
-      .eq('id', chal.id)
-      .is('consumed_at', null)
-      .select('id')
-      .maybeSingle();
-
-    if (conErr) return json({ error: conErr.message }, 500);
-    if (!consumed) return json({ error: 'OTP challenge already consumed.' }, 409);
 
     const sessionToken = generateSessionToken();
     const sessionHash = await hmacSha256Hex(sessionToken, otpHmacSecret);
