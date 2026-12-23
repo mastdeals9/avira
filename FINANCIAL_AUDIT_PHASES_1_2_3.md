@@ -36,6 +36,19 @@
 - **Executable Proposals Verified in `ROLLBACK`**: Reversing `JE2609-0023` (with `line_number = 1, 2`) and correcting `b86bc680` `statement_start_date` (`0026-05-28` → `2026-05-28`) clears BOTH `duplicate_expense_payment_journal` and `invalid_statement_date` from `vw_financial_integrity_exceptions`.
 - **Known limitation on `get_independent_ap_subledger_reconciliation()`**: `purchase_invoices.total_amount` mixes foreign transaction currencies (USD/INR) for import PIs without FX conversion in the current draft RPC, so the `trade_pi_outstanding` bucket requires multiplying by each invoice's authoritative functional FX rate before comparing directly to IDR GL `2110`.
 
+## Supplier-Level Net AP Variance Bridge (Verified Baseline: `-67,021,431.02`)
+
+| Supplier / Bucket | Variance (IDR) | Primary Verified Root Cause |
+| :--- | ---: | :--- |
+| Unassigned | `+205,626,925.98` | Mirror of missing supplier attribution on `JE2609-0452` (`EXP/26/251` rent) + minor clearing |
+| PT Dinamika Suryainti | `-205,350,000.00` | `EXP/26/251` rent payment `JE2609-0452` missing `supplier_id` (nets to `+276,925.98` with Unassigned) |
+| Anzen | `-76,312,879.00` | Historical supplier ledger FX/adjustment items requiring individual invoice review |
+| Freight Liner | `+15,273,502.00` | **Confirmed duplicate payment** `JE2609-0023` (Proposal Script 1 reverses cleanly) |
+| Bintang | `-5,753,597.00` | Historical expense/payment linkage variance pending document review |
+| TELKOM | `-502,883.00` | Utility expense/payment supplier attribution review |
+| Berkat | `-2,500.00` | Minor rounding / bank charge attribution |
+| **Exact Sum** | **`-67,021,431.02`** | **Zero artificial plugs applied** |
+
 ## Verification Executed
 - Read-only live PostgreSQL forensics across `bank_statement_lines`, `bank_statement_allocations`, `bank_accounts`, `bank_statement_uploads`, `journal_entries`, `journal_entry_lines`, `finance_expenses`, `payment_vouchers`, `purchase_invoices`, `batches`, and `get_ap_control_reconciliation_summary()`.
 - Safeguard & hardening migrations (`20261223200000`, `20261223210000`) tested in `BEGIN ... ROLLBACK`.
