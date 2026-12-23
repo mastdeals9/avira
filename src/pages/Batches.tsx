@@ -1598,18 +1598,57 @@ export function Batches() {
                                   </div>
 
                                   {/* Costing Section */}
-                                  {canViewCosting && (
-                                    <div className="bg-blue-50/60 p-2 rounded-lg border border-blue-100/70 text-[11px] flex items-center justify-between">
-                                      <div>
-                                        <span className="text-gray-500">Price/u: </span>
-                                        <span className="font-semibold text-gray-900">{formatCurrency(batch.import_price)}</span>
+                                  {canViewCosting && (() => {
+                                    const hasUSD = Boolean(batch.import_price_usd && batch.exchange_rate_usd_to_idr);
+                                    const containerPerUnit = (batch.import_cost_allocated && batch.import_quantity > 0)
+                                      ? batch.import_cost_allocated / batch.import_quantity
+                                      : 0;
+                                    return (
+                                      <div className="bg-blue-50/60 p-2 rounded-lg border border-blue-100/70 text-[11px] space-y-1.5">
+                                        {hasUSD ? (
+                                          <>
+                                            <div className="grid grid-cols-2 gap-2">
+                                              <div>
+                                                <span className="block text-[10px] text-gray-500 uppercase">Purchase/u (USD)</span>
+                                                <span className="font-semibold text-green-700">{formatCurrency(batch.import_price_usd!, 'USD')}</span>
+                                              </div>
+                                              <div>
+                                                <span className="block text-[10px] text-gray-500 uppercase">Purchase/u (IDR)</span>
+                                                <span className="font-semibold text-gray-900">{formatCurrency(batch.import_price)}</span>
+                                              </div>
+                                            </div>
+                                            <div className="text-[10px] text-gray-500">
+                                              FX Rate: <span className="font-mono font-medium text-gray-700">{batch.exchange_rate_usd_to_idr!.toLocaleString('id-ID')}</span>
+                                            </div>
+                                            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-blue-100/80">
+                                              <div>
+                                                <span className="block text-[10px] text-gray-500 uppercase">Landed/u (USD)</span>
+                                                <span className="font-semibold text-blue-700">{formatCurrency(fullLandedIDR / batch.exchange_rate_usd_to_idr!, 'USD')}</span>
+                                              </div>
+                                              <div>
+                                                <span className="block text-[10px] text-gray-500 uppercase">Landed/u (IDR)</span>
+                                                <span className="font-semibold text-blue-700">{formatCurrency(fullLandedIDR)}</span>
+                                              </div>
+                                            </div>
+                                            {containerPerUnit > 0 && (
+                                              <div className="text-[10px] text-gray-400">incl. ctr {formatCurrency(containerPerUnit)}/u</div>
+                                            )}
+                                          </>
+                                        ) : (
+                                          <div className="flex items-center justify-between gap-2">
+                                            <div>
+                                              <span className="text-gray-500">Price/u: </span>
+                                              <span className="font-semibold text-gray-900">{formatCurrency(batch.import_price)}</span>
+                                            </div>
+                                            <div>
+                                              <span className="text-gray-500">Landed/u: </span>
+                                              <span className="font-semibold text-blue-700">{formatCurrency(fullLandedIDR)}</span>
+                                            </div>
+                                          </div>
+                                        )}
                                       </div>
-                                      <div>
-                                        <span className="text-gray-500">Landed/u: </span>
-                                        <span className="font-semibold text-blue-700">{formatCurrency(fullLandedIDR)}</span>
-                                      </div>
-                                    </div>
-                                  )}
+                                    );
+                                  })()}
                                 </div>
                               );
                             })}

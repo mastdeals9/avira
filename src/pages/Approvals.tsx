@@ -143,30 +143,35 @@ export default function Approvals() {
     try {
       setActionLoading(true);
 
-      await supabase
+      const { error: wfErr } = await supabase
         .from('approval_workflows')
         .update({
           status: 'approved',
           approved_by: user?.id,
         })
         .eq('id', approvalId);
+      if (wfErr) throw wfErr;
 
       const updateData: any = { status: 'approved', approved_by: user?.id };
 
       if (transactionType === 'material_return') {
-        await supabase
+        const { error: txErr } = await supabase
           .from('material_returns')
           .update(updateData)
           .eq('id', transactionId);
+        if (txErr) throw txErr;
       } else if (transactionType === 'stock_rejection') {
-        await supabase
+        const { error: txErr } = await supabase
           .from('stock_rejections')
           .update(updateData)
           .eq('id', transactionId);
+        if (txErr) throw txErr;
       }
 
       alert(t('approvalSuccessful') || 'Approval successful');
       setShowDetailsModal(false);
+      setSelectedApproval(null);
+      setTransactionDetails(null);
       fetchApprovals();
     } catch (error: any) {
       console.error('Error approving:', error);
@@ -185,7 +190,7 @@ export default function Approvals() {
     try {
       setActionLoading(true);
 
-      await supabase
+      const { error: wfErr } = await supabase
         .from('approval_workflows')
         .update({
           status: 'rejected',
@@ -193,6 +198,7 @@ export default function Approvals() {
           rejection_reason: rejectionReason,
         })
         .eq('id', approvalId);
+      if (wfErr) throw wfErr;
 
       const updateData = {
         status: 'rejected',
@@ -200,19 +206,23 @@ export default function Approvals() {
       };
 
       if (transactionType === 'material_return') {
-        await supabase
+        const { error: txErr } = await supabase
           .from('material_returns')
           .update(updateData)
           .eq('id', transactionId);
+        if (txErr) throw txErr;
       } else if (transactionType === 'stock_rejection') {
-        await supabase
+        const { error: txErr } = await supabase
           .from('stock_rejections')
           .update(updateData)
           .eq('id', transactionId);
+        if (txErr) throw txErr;
       }
 
       alert(t('rejectionSuccessful') || 'Rejection successful');
       setShowDetailsModal(false);
+      setSelectedApproval(null);
+      setTransactionDetails(null);
       setRejectionReason('');
       fetchApprovals();
     } catch (error: any) {
@@ -333,7 +343,100 @@ export default function Approvals() {
           </select>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Approval Cards */}
+        <div className="block md:hidden space-y-2.5">
+          {filteredApprovals.map((approval) => (
+            <div
+              key={approval.id}
+              className="rounded-xl border border-gray-200 bg-white p-3 shadow-2xs space-y-2.5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-gray-900 truncate">
+                    {getTypeLabel(approval.transaction_type)}
+                  </div>
+                  <div className="text-xs text-gray-500 mt-0.5 truncate">
+                    {approval.requested_by_profile?.full_name || 'Unknown'}
+                    {approval.requested_by_profile?.email ? ` · ${approval.requested_by_profile.email}` : ''}
+                  </div>
+                </div>
+                <div className="shrink-0">{getStatusBadge(approval.status)}</div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-50 border border-slate-100 p-2 text-xs">
+                <div>
+                  <span className="block text-[10px] uppercase tracking-wide text-gray-500">
+                    {t('amount') || 'Amount'}
+                  </span>
+                  <span className="font-semibold text-gray-900">
+                    {formatCurrency(approval.amount, getApprovalCurrency(approval))}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] uppercase tracking-wide text-gray-500">
+                    {t('quantity') || 'Quantity'}
+                  </span>
+                  <span className="font-medium text-gray-800">{approval.quantity || '-'}</span>
+                </div>
+                <div className="col-span-2">
+                  <span className="text-[10px] uppercase tracking-wide text-gray-500 mr-1.5">
+                    {t('requestDate') || 'Request Date'}:
+                  </span>
+                  <span className="text-gray-700">
+                    {new Date(approval.created_at).toLocaleString()}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleViewDetails(approval)}
+                  className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 active:bg-gray-100"
+                >
+                  <Eye className="w-4 h-4" />
+                  {t('viewDetails') || 'View Details'}
+                </button>
+                {canApprove(approval) && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={actionLoading}
+                      onClick={() =>
+                        handleApprove(
+                          approval.id,
+                          approval.transaction_type,
+                          approval.transaction_id
+                        )
+                      }
+                      className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-green-600 text-white rounded-lg hover:bg-green-700 active:bg-green-800 disabled:opacity-50"
+                    >
+                      <CheckCircle className="w-4 h-4" />
+                      {t('approve') || 'Approve'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionLoading}
+                      onClick={() => handleViewDetails(approval)}
+                      className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-red-600 text-white rounded-lg hover:bg-red-700 active:bg-red-800 disabled:opacity-50"
+                    >
+                      <XCircle className="w-4 h-4" />
+                      {t('reject') || 'Reject'}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
+          {filteredApprovals.length === 0 && (
+            <div className="text-center py-8 text-sm text-gray-500">
+              {t('noApprovalsFound') || 'No approvals found'}
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full">
             <thead className="bg-gray-50 border-b border-gray-200">
               <tr>
