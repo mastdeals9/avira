@@ -12,6 +12,8 @@ export interface ContentExtractionResult extends ExtractedDocFields {
   mfg_date: string | null;
   expiry_date: string | null;
   page_count: number;
+  pages_processed: number;
+  truncated: boolean;
   raw_text_excerpt: string;
   extraction_method: 'pdfjs_dist' | 'pdf_stream_fallback' | 'gemini_ocr_ai' | 'pending_ocr_no_key';
   extraction_status: 'pending_review';
@@ -69,9 +71,12 @@ function extractTextOperators(streamText: string): string {
 
 /**
  * Primary PDF extractor using `pdfjs-dist` (supports embedded fonts, complex
- * layouts, CMap encodings, multi-page PDFs & compressed streams).
+ * layouts, CMap encodings, multi-page PDFs > 25 pages & compressed streams).
  */
-async function extractWithPdfJs(pdfBytes: Uint8Array): Promise<{ text: string; pageCount: number } | null> {
+async function extractWithPdfJs(
+  pdfBytes: Uint8Array,
+  maxPages = 200,
+): Promise<{ text: string; pageCount: number; pagesProcessed: number; truncated: boolean } | null> {
   try {
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
     const loadingTask = pdfjs.getDocument({
@@ -81,14 +86,21 @@ async function extractWithPdfJs(pdfBytes: Uint8Array): Promise<{ text: string; p
       verbosity: 0,
     });
     const doc = await loadingTask.promise;
+    const limit = Math.min(doc.numPages, Math.max(1, maxPages));
     const pages: string[] = [];
-    for (let i = 1; i <= Math.min(doc.numPages, 25); i += 1) {
+    for (let i = 1; i <= limit; i += 1) {
       const page = await doc.getPage(i);
       const content = await page.getTextContent();
       const line = (content.items as Array<{ str?: string }>).map((it) => it.str || '').join(' ');
       if (line.trim()) pages.push(line.replace(/\s+/g, ' ').trim());
+      page.cleanup();
     }
-    return { text: pages.join('\n'), pageCount: doc.numPages };
+    return {
+      text: pages.join('\n'),
+      pageCount: doc.numPages,
+      pagesProcessed: limit,
+      truncated: doc.numPages > limit,
+    };
   } catch {
     return null;
   }
@@ -145,6 +157,8 @@ export async function extractAndAnalyzeDocumentBytes(params: {
   const fetchFn = params.fetchFn || fetch;
   let finalText = '';
   let pageCount = 1;
+  let pagesProcessed = 1;
+  let truncated = false;
   let method: ContentExtractionResult['extraction_method'] = 'pdfjs_dist';
   let retryEligible = false;
   let extractionError: string | null = null;
@@ -154,6 +168,8 @@ export async function extractAndAnalyzeDocumentBytes(params: {
     if (pdfJsRes) {
       finalText = pdfJsRes.text;
       pageCount = pdfJsRes.pageCount;
+      pagesProcessed = pdfJsRes.pagesProcessed;
+      truncated = pdfJsRes.truncated;
       method = 'pdfjs_dist';
     } else {
       finalText = await extractPdfTextFromBytes(params.bytes);
@@ -215,6 +231,8 @@ export async function extractAndAnalyzeDocumentBytes(params: {
     mfg_date: extra.mfg_date,
     expiry_date: extra.expiry_date,
     page_count: pageCount,
+    pages_processed: pagesProcessed,
+    truncated,
     raw_text_excerpt: finalText.slice(0, 600),
     extraction_method: method,
     extraction_status: 'pending_review',

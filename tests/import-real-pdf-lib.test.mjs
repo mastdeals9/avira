@@ -94,3 +94,28 @@ test('Gemini OCR HTTP 429 failure sets retry_eligible=true and keeps pending_rev
   assert.equal(res.extraction_error, 'Gemini OCR HTTP 429');
   assert.equal(res.extraction_status, 'pending_review');
 });
+
+test('30-page PDF processes completely past page 25 without silent truncation', async () => {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let i = 1; i <= 30; i += 1) {
+    const page = doc.addPage([600, 800]);
+    if (i === 1) page.drawText('CERTIFICATE OF ANALYSIS', { x: 40, y: 740, size: 12, font });
+    else if (i === 29) page.drawText('Batch: LATE-PAGE-29 Exp Date: 2029-03-15 Invoice: PFI299', { x: 40, y: 740, size: 12, font });
+    else page.drawText(`Page ${i} analytical filler data`, { x: 40, y: 740, size: 10, font });
+  }
+  const bytes = await doc.save({ useObjectStreams: true });
+  const res = await extractAndAnalyzeDocumentBytes({
+    filename: 'combined_30_pages.pdf',
+    mimeType: 'application/pdf',
+    bytes,
+  });
+  assert.equal(res.page_count, 30);
+  assert.equal(res.pages_processed, 30);
+  assert.equal(res.truncated, false);
+  assert.equal(res.document_type, 'COA');
+  assert.equal(res.batch_number, 'LATE-PAGE-29');
+  assert.equal(res.expiry_date, '2029-03-15');
+  assert.equal(res.invoice_number, 'PFI299');
+  assert.equal(res.extraction_status, 'pending_review');
+});
