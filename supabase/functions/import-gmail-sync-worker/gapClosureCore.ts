@@ -146,7 +146,7 @@ export function isMailboxAuthorized(params: {
   isConnected: boolean;
   syncEnabled: boolean;
 }): { ok: boolean; reason?: string } {
-  if (!['kunal@avira.co.id', 'sales@avira.co.id'].includes(params.mailboxEmail.trim().toLowerCase())) return {ok:false,reason:'Mailbox is outside the active Avira import allowlist.'};
+  if (params.mailboxEmail.trim().toLowerCase() !== 'kunal@avira.co.id') return {ok:false,reason:'Mailbox is outside the Avira import allowlist (only kunal@avira.co.id is authorized; sales@avira.co.id is CRM-only).'};
   if (!params.isConnected) return { ok: false, reason: 'Mailbox is disconnected or retired.' };
   if (!params.syncEnabled) return { ok: false, reason: 'Mailbox sync is disabled.' };
   const role = params.userRole.toLowerCase();

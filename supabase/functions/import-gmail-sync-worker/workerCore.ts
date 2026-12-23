@@ -181,7 +181,20 @@ export async function refreshGmailAccessToken(
     }).toString(),
   });
   if (!res.ok) {
-    throw new Error(`Google OAuth refresh failed: HTTP ${res.status}`);
+    let detail = '';
+    try {
+      const errBody = (await res.json()) as { error?: string; error_description?: string };
+      const code = errBody.error ? String(errBody.error) : '';
+      const desc = errBody.error_description ? String(errBody.error_description) : '';
+      detail = [code, desc].filter(Boolean).join(': ');
+    } catch {
+      detail = '';
+    }
+    const reconnectHint =
+      detail.includes('invalid_grant') || detail.includes('invalid_client') || res.status === 400
+        ? ' (reconnect required)'
+        : '';
+    throw new Error(`Google OAuth refresh failed: HTTP ${res.status}${detail ? ` — ${detail}` : ''}${reconnectHint}`);
   }
   const data = (await res.json()) as { access_token?: string; expires_in?: number };
   if (!data.access_token) {

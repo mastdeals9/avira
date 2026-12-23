@@ -39,6 +39,8 @@ export function ImportGmailDiscoveryPanel({ canManage }: { canManage: boolean })
   const [candidates, setCandidates] = useState<CandidateRow[]>([]);
   const [schemaPending, setSchemaPending] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [lastSyncResult, setLastSyncResult] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -56,7 +58,10 @@ export function ImportGmailDiscoveryPanel({ canManage }: { canManage: boolean })
         setCandidates([]);
       } else {
         setSchemaPending(false);
-        setSyncStates((sRes.data || []) as SyncStateRow[]);
+        const onlyKunal = ((sRes.data || []) as SyncStateRow[]).filter(
+          (s) => s.mailbox_email.trim().toLowerCase() === 'kunal@avira.co.id'
+        );
+        setSyncStates(onlyKunal);
         setCandidates((cRes.data || []) as CandidateRow[]);
       }
     } finally {
@@ -67,6 +72,43 @@ export function ImportGmailDiscoveryPanel({ canManage }: { canManage: boolean })
   useEffect(() => {
     void load();
   }, [load]);
+
+  const handleSyncNow = async () => {
+    if (!canManage || syncingNow) return;
+    setSyncingNow(true);
+    setLastSyncResult(null);
+    try {
+      const { data, error } = await supabase.functions.invoke('import-gmail-sync-worker', {
+        body: { mailboxEmail: 'kunal@avira.co.id', mode: 'incremental' },
+      });
+      if (error) {
+        const msg = error.message || 'Sync request failed.';
+        setLastSyncResult(msg);
+        showToast({ type: 'error', title: 'Gmail Sync Failed', message: msg });
+        return;
+      }
+      if (data?.error) {
+        const msg = String(data.error);
+        setLastSyncResult(msg);
+        showToast({ type: 'error', title: 'Gmail Sync Error', message: msg });
+      } else if (data?.skipped) {
+        const msg = `Skipped: ${data.reason || 'disabled'}`;
+        setLastSyncResult(msg);
+        showToast({ type: 'info', title: 'Gmail Sync Skipped', message: msg });
+      } else {
+        const summary = `Checked ${data?.checked ?? data?.processed ?? 0} · New ${data?.ingested ?? 0} · Attachments ${data?.attachments ?? 0}`;
+        setLastSyncResult(summary);
+        showToast({ type: 'success', title: 'Gmail Sync Completed', message: summary });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setLastSyncResult(msg);
+      showToast({ type: 'error', title: 'Gmail Sync Failed', message: msg });
+    } finally {
+      setSyncingNow(false);
+      await load();
+    }
+  };
 
   const updateCandidateStatus = async (id: string, status: 'confirmed_new' | 'rejected') => {
     const { error } = await supabase
@@ -95,39 +137,71 @@ export function ImportGmailDiscoveryPanel({ canManage }: { canManage: boolean })
       )}
 
       <div className="bg-white border border-gray-200 rounded-lg p-3 space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-semibold text-gray-900">
             <Mail className="w-4 h-4 text-blue-600" />
             Import Gmail Sync Health
+            <span className="text-[11px] font-normal text-gray-500">· Next scheduled: Daily 08:00 WIB (01:00 UTC)</span>
           </div>
-          <button
-            type="button"
-            onClick={() => { void load(); }}
-            className="inline-flex items-center gap-1 px-2 py-1 border rounded text-[11px] hover:bg-gray-50"
-          >
-            <RefreshCw className="w-3 h-3" /> Refresh
-          </button>
+          <div className="flex items-center gap-1.5">
+            {canManage && (
+              <button
+                type="button"
+                disabled={syncingNow}
+                onClick={() => { void handleSyncNow(); }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-600 text-white rounded text-[11px] font-medium hover:bg-blue-700 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${syncingNow ? 'animate-spin' : ''}`} />
+                {syncingNow ? 'Syncing…' : 'Sync now'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => { void load(); }}
+              className="inline-flex items-center gap-1 px-2 py-1 border rounded text-[11px] hover:bg-gray-50"
+            >
+              <RefreshCw className="w-3 h-3" /> Refresh
+            </button>
+          </div>
         </div>
+        {lastSyncResult && (
+          <div className="px-2.5 py-1.5 rounded bg-slate-50 border text-[11px] text-gray-700">
+            Last manual sync result: <span className="font-mono">{lastSyncResult}</span>
+          </div>
+        )}
         {syncStates.length === 0 ? (
           <div className="text-gray-500 py-2">
-            No active import sync workers configured. Existing authorized mailboxes (<span className="font-mono">kunal@avira.co.id</span>,{' '}
-            <span className="font-mono">sales@avira.co.id</span>) remain isolated on CRM ingestion until activation.
+            Import Container Tracker syncs exclusively through <span className="font-mono font-semibold">kunal@avira.co.id</span>.{' '}
+            <span className="font-mono">sales@avira.co.id</span> (CRM-only) and <span className="font-mono">sales@sapharmajaya.co.id</span> are permanently excluded.
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            {syncStates.map((s) => (
-              <div key={s.id} className="p-2.5 bg-slate-50 border rounded flex justify-between items-center">
-                <div>
-                  <div className="font-mono font-semibold">{s.mailbox_email}</div>
-                  <div className="text-[11px] text-gray-500">
-                    Interval: {s.sync_interval_minutes}m · Pending: {s.pending_queue_count} · Failed: {s.dead_letter_count}
+          <div className="space-y-2">
+            {syncStates.map((s) => {
+              const needsReconnect = Boolean(s.last_error && /invalid_grant|invalid_client|HTTP 400|reconnect/i.test(s.last_error));
+              return (
+                <div key={s.id} className="p-2.5 bg-slate-50 border rounded space-y-1.5">
+                  <div className="flex flex-wrap justify-between items-center gap-2">
+                    <div>
+                      <div className="font-mono font-semibold">{s.mailbox_email} <span className="font-sans font-normal text-[11px] text-gray-500">(sole Import Tracker mailbox)</span></div>
+                      <div className="text-[11px] text-gray-600">
+                        Last attempted: {s.last_sync_at ? new Date(s.last_sync_at).toLocaleString() : 'Never'} ·{' '}
+                        Last succeeded: {s.last_success_at ? new Date(s.last_success_at).toLocaleString() : 'Never'} ·{' '}
+                        Failures: {s.consecutive_failures}
+                      </div>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${needsReconnect ? 'bg-rose-100 text-rose-800' : s.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-200 text-gray-700'}`}>
+                      {needsReconnect ? 'Reconnect required' : s.enabled ? 'Enabled' : 'Disabled'}
+                    </span>
                   </div>
+                  {s.last_error && (
+                    <div className="px-2 py-1.5 rounded bg-rose-50 border border-rose-200 text-[11px] text-rose-800">
+                      <strong>Error:</strong> {s.last_error}
+                      {needsReconnect && ' — Redeploy import-gmail-sync-worker with encrypted-token decryption fix or reconnect kunal@avira.co.id in Gmail Settings.'}
+                    </div>
+                  )}
                 </div>
-                <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${s.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-200 text-gray-700'}`}>
-                  {s.enabled ? 'Enabled' : 'Disabled'}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

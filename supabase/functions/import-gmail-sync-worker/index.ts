@@ -5,6 +5,7 @@
 // =============================================================================
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.4';
+import { getGmailConnectionSecret } from '../_shared/gmailSecrets.ts';
 import {
   collectAttachments,
   computeBackoffMinutes,
@@ -110,7 +111,7 @@ Deno.serve(async (req: Request) => {
   const dryRun = body.dryRun !== false;
   const workerId = `worker-${crypto.randomUUID().slice(0, 8)}`;
 
-  if (!['kunal@avira.co.id','sales@avira.co.id'].includes(mailboxEmail)) return json({error:'Mailbox is not active for Avira imports'},403);
+  if (mailboxEmail !== 'kunal@avira.co.id') return json({error:'Only kunal@avira.co.id is authorized for Import Container Tracker (sales@avira.co.id is CRM-only).'},403);
 
   const { data: syncState, error: syncErr } = await supabase
     .from('import_gmail_sync_state')
@@ -135,12 +136,21 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const { data: conn, error: connErr } = await supabase
+    const { data: connMeta, error: connErr } = await supabase
       .from('gmail_connections')
-      .select('id, email_address, is_connected, sync_enabled, access_token, refresh_token, access_token_expires_at')
+      .select('id, email_address, is_connected, sync_enabled')
       .eq('email_address', mailboxEmail)
       .maybeSingle();
-    if (connErr || !conn) return json({ ok: false, error: 'Authorized Gmail connection not found.' }, 400);
+    if (connErr || !connMeta) return json({ ok: false, error: 'Authorized Gmail connection not found.' }, 400);
+
+    // Decrypt OAuth tokens at rest via existing shared helper (fixes HTTP 400 from sending encrypted tokens to Google)
+    const connSecret = await getGmailConnectionSecret(supabase, { connectionId: connMeta.id });
+    const conn = {
+      ...connMeta,
+      access_token: connSecret?.access_token ?? null,
+      refresh_token: connSecret?.refresh_token ?? null,
+      access_token_expires_at: connSecret?.access_token_expires_at ?? null,
+    };
 
     // Mailbox-specific authorization (uses gapClosureCore.isMailboxAuthorized)
     const mbAuth = isMailboxAuthorized({

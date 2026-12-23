@@ -4,13 +4,17 @@ import {
   Plus,
   Package,
   FileCheck2,
-  Link2,
   MessageSquare,
   ShieldAlert,
   Truck,
-  History,
   X,
   AlertTriangle,
+  Eye,
+  Download,
+  Upload,
+  CheckCircle2,
+  XCircle,
+  FileText,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { showToast } from '../ToastNotification';
@@ -136,14 +140,35 @@ interface ActivityLogRow {
 
 type DetailTab =
   | 'overview'
-  | 'products'
-  | 'erp'
-  | 'documents'
-  | 'comms'
+  | 'products_docs'
+  | 'emails'
   | 'actions'
-  | 'regulatory'
-  | 'logistics'
-  | 'history';
+  | 'shipping_inward';
+
+const SHIPMENT_LEVEL_DOC_TYPES = new Set([
+  'COMMERCIAL INVOICE',
+  'PACKING LIST',
+  'DRAFT BL',
+  'FINAL BL',
+  'SEA WAYBILL',
+  'BL INSTRUCTIONS',
+  'FORM A1',
+  'FORM E',
+  'COO',
+  'INSURANCE',
+  'SKI APPLICATION',
+  'SKI APPROVAL',
+  'PIB',
+  'DELIVERY ORDER',
+  'COURIER RECEIPT',
+]);
+
+const UPLOAD_DOC_TYPES = [
+  'COA', 'GMP', 'MSDS', 'HEALTH CERTIFICATE', 'HALAL', 'ISO',
+  'FREE SALE CERTIFICATE', 'PHYTOSANITARY', 'CPP', 'SPECIFICATION',
+  'COMMERCIAL INVOICE', 'PACKING LIST', 'DRAFT BL', 'FINAL BL',
+  'FORM A1', 'COO', 'SKI APPLICATION', 'SKI APPROVAL', 'PIB',
+];
 
 const STATUS_BADGE: Record<string, string> = {
   draft: 'bg-slate-100 text-slate-700',
@@ -172,7 +197,14 @@ export function ImportShipmentsPanel({
   const [loading, setLoading] = useState(true);
   const [schemaPending, setSchemaPending] = useState(false);
   const [selected, setSelected] = useState<ImportShipmentRow | null>(null);
-  const [detailTab, setDetailTab] = useState<DetailTab>('documents');
+  const [detailTab, setDetailTab] = useState<DetailTab>('products_docs');
+  const [showUpload, setShowUpload] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadDocType, setUploadDocType] = useState('COA');
+  const [uploadProductId, setUploadProductId] = useState('');
+  const [uploadNotes, setUploadNotes] = useState('');
+  const [replaceTargetDoc, setReplaceTargetDoc] = useState<ShipmentDocumentRow | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string; mime: string; doc: ShipmentDocumentRow } | null>(null);
   const [showCreate, setShowCreate] = useState(false);
 
   const [items, setItems] = useState<ShipmentItemRow[]>([]);
@@ -218,6 +250,19 @@ export function ImportShipmentsPanel({
     batches: Array<{ batch_number: string; expiry_date: string | null; qty: number }>;
   }>>([]);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [editingLogistics, setEditingLogistics] = useState(false);
+  const [editShip, setEditShip] = useState({
+    status: 'pending_docs',
+    vessel_name: '',
+    voyage_number: '',
+    bl_awb_number: '',
+    port_of_loading: '',
+    port_of_discharge: '',
+    etd: '',
+    eta: '',
+    freight_forwarder: '',
+    customs_broker: '',
+  });
 
   const [createForm, setCreateForm] = useState({
     shipment_number: `SHP-${new Date().getFullYear().toString().slice(-2)}-${String(Math.floor(Math.random() * 900 + 100))}`,
@@ -255,7 +300,10 @@ export function ImportShipmentsPanel({
       setPiOptions(piList);
       setContainerOptions((ctRes.data || []) as Array<{ id: string; container_ref: string }>);
       if (!syncRes.error && syncRes.data) {
-        setSyncStates(syncRes.data as typeof syncStates);
+        const onlyKunal = (syncRes.data as typeof syncStates).filter(
+          (st) => st.mailbox_email.trim().toLowerCase() === 'kunal@avira.co.id'
+        );
+        setSyncStates(onlyKunal);
       }
 
       const reqMap: Record<string, { total: number; verified: number; missing: number; awaitingReview: number }> = {};
@@ -316,7 +364,20 @@ export function ImportShipmentsPanel({
 
   const loadShipmentDetail = useCallback(async (shipment: ImportShipmentRow) => {
     setSelected(shipment);
-    setDetailTab('documents');
+    setDetailTab('products_docs');
+    setEditingLogistics(false);
+    setEditShip({
+      status: shipment.status || 'pending_docs',
+      vessel_name: shipment.vessel_name || '',
+      voyage_number: shipment.voyage_number || '',
+      bl_awb_number: shipment.bl_awb_number || '',
+      port_of_loading: shipment.port_of_loading || '',
+      port_of_discharge: shipment.port_of_discharge || '',
+      etd: shipment.etd ? shipment.etd.slice(0, 10) : '',
+      eta: shipment.eta ? shipment.eta.slice(0, 10) : '',
+      freight_forwarder: shipment.freight_forwarder || '',
+      customs_broker: shipment.customs_broker || '',
+    });
     setDetailError(null);
     setLoadingDetail(true);
     setRequirements([]); setPendingActions([]); setCommunications([]); setDocuments([]); setParties([]);
@@ -535,6 +596,186 @@ export function ImportShipmentsPanel({
     }
   };
 
+  const handleSaveLogistics = async () => {
+    if (!selected || !canManageShipments) return;
+    setBusyAction('save-logistics');
+    try {
+      const updates = {
+        status: editShip.status,
+        vessel_name: editShip.vessel_name.trim() || null,
+        voyage_number: editShip.voyage_number.trim() || null,
+        bl_awb_number: editShip.bl_awb_number.trim() || null,
+        port_of_loading: editShip.port_of_loading.trim() || null,
+        port_of_discharge: editShip.port_of_discharge.trim() || null,
+        etd: editShip.etd || null,
+        eta: editShip.eta || null,
+        freight_forwarder: editShip.freight_forwarder.trim() || null,
+        customs_broker: editShip.customs_broker.trim() || null,
+      };
+      const { error } = await supabase.from('import_shipments').update(updates).eq('id', selected.id);
+      if (error) throw error;
+      await supabase.from('import_shipment_activity_log').insert({
+        shipment_id: selected.id,
+        event_type: 'shipping_updated',
+        summary: `Updated shipping details (status=${updates.status}, vessel=${updates.vessel_name || '—'}, BL=${updates.bl_awb_number || '—'}, ETD=${updates.etd || '—'}, ETA=${updates.eta || '—'}).`,
+      });
+      setEditingLogistics(false);
+      const updated = { ...selected, ...updates };
+      showToast({ type: 'success', title: 'Shipping Updated', message: selected.shipment_number });
+      await Promise.all([loadShipments(), loadShipmentDetail(updated)]);
+    } catch (err) {
+      showToast({ type: 'error', title: 'Save failed', message: err instanceof Error ? err.message : String((err as { message?: string })?.message || err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUploadDocument = async () => {
+    if (!selected || !uploadFile) return;
+    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(uploadFile.type) && !/\.(pdf|jpe?g|png)$/i.test(uploadFile.name)) {
+      showToast({ type: 'error', title: 'Unsupported file', message: 'Upload PDF, JPG, or PNG files only.' });
+      return;
+    }
+    setBusyAction('upload-doc');
+    try {
+      const safeName = uploadFile.name.replace(/[^A-Za-z0-9._-]/g, '_');
+      const storagePath = `import-shipments/${selected.id}/${Date.now()}-${safeName}`;
+      const { error: stErr } = await supabase.storage.from('documents').upload(storagePath, uploadFile, {
+        contentType: uploadFile.type || 'application/octet-stream',
+        upsert: false,
+      });
+      if (stErr) throw stErr;
+
+      const selectedItem = items.find((i) => i.product_id === uploadProductId);
+      let docId = replaceTargetDoc?.id || '';
+      let verId = '';
+
+      if (replaceTargetDoc) {
+        // Versioned replacement: preserve prior version history
+        const { data: maxVerRows } = await supabase
+          .from('universal_document_versions')
+          .select('version_number')
+          .eq('document_id', replaceTargetDoc.id)
+          .order('version_number', { ascending: false })
+          .limit(1);
+        const nextVer = ((maxVerRows?.[0]?.version_number as number | undefined) || 1) + 1;
+        await supabase
+          .from('universal_document_versions')
+          .update({ is_current: false })
+          .eq('document_id', replaceTargetDoc.id);
+        const { data: verRow, error: vErr } = await supabase
+          .from('universal_document_versions')
+          .insert({
+            document_id: replaceTargetDoc.id,
+            version_number: nextVer,
+            storage_bucket: 'documents',
+            storage_path: storagePath,
+            original_file_name: uploadFile.name,
+            file_size: uploadFile.size,
+            mime_type: uploadFile.type || 'application/octet-stream',
+            change_summary: uploadNotes.trim() || `Replaced with ${uploadFile.name}`,
+            is_current: true,
+          })
+          .select('id')
+          .single();
+        if (vErr || !verRow) throw vErr || new Error('Failed to create replacement version');
+        verId = verRow.id;
+        await supabase
+          .from('universal_documents')
+          .update({ current_version_id: verId, lifecycle_status: 'received' })
+          .eq('id', replaceTargetDoc.id);
+      } else {
+        const { data: docRow, error: dErr } = await supabase
+          .from('universal_documents')
+          .insert({
+            title: `${selected.shipment_number} — ${uploadDocType}`,
+            document_type: uploadDocType,
+            lifecycle_status: 'received',
+            source_module: 'import_control_tower',
+            notes: uploadNotes.trim() || null,
+            primary_product_id: selectedItem?.product_id || null,
+            primary_product_source_id: selectedItem?.product_source_id || null,
+            product_name: selectedItem?.products?.product_name || null,
+            manufacturer_name: selectedItem?.product_sources?.supplier_name || null,
+          })
+          .select('id')
+          .single();
+        if (dErr || !docRow) throw dErr || new Error('Failed to create document record');
+        docId = docRow.id;
+
+        const { data: verRow, error: vErr } = await supabase
+          .from('universal_document_versions')
+          .insert({
+            document_id: docId,
+            version_number: 1,
+            storage_bucket: 'documents',
+            storage_path: storagePath,
+            original_file_name: uploadFile.name,
+            file_size: uploadFile.size,
+            mime_type: uploadFile.type || 'application/octet-stream',
+            is_current: true,
+          })
+          .select('id')
+          .single();
+        if (vErr || !verRow) throw vErr || new Error('Failed to create document version');
+        verId = verRow.id;
+
+        await supabase.from('universal_documents').update({ current_version_id: verId }).eq('id', docId);
+
+        const { error: lErr } = await supabase.from('universal_document_links').insert({
+          document_id: docId,
+          document_version_id: verId,
+          entity_type: 'import_shipment',
+          entity_id: selected.id,
+          product_id: selectedItem?.product_id || null,
+          product_source_id: selectedItem?.product_source_id || null,
+          is_primary: true,
+        });
+        if (lErr) throw lErr;
+      }
+
+      // Mark matching requirement as received (never auto-approved!)
+      const matchingReq = requirements.find(
+        (r) => r.document_type.toUpperCase() === uploadDocType.toUpperCase()
+      );
+      if (matchingReq && matchingReq.fulfillment_status !== 'verified') {
+        await supabase
+          .from('import_shipment_requirements')
+          .update({ fulfillment_status: 'received' })
+          .eq('id', matchingReq.id);
+      }
+
+      await supabase.from('import_shipment_activity_log').insert({
+        shipment_id: selected.id,
+        event_type: 'document_uploaded',
+        summary: `Uploaded ${uploadDocType} (${uploadFile.name}) into Universal Document Bank — awaiting Avira review.`,
+      });
+
+      setShowUpload(false);
+      setReplaceTargetDoc(null);
+      setUploadFile(null);
+      setUploadNotes('');
+      showToast({ type: 'success', title: replaceTargetDoc ? 'New Version Uploaded' : 'Document Uploaded', message: `${uploadDocType} saved to Document Bank (pending review).` });
+      await Promise.all([loadShipments(), loadShipmentDetail(selected)]);
+    } catch (err) {
+      showToast({ type: 'error', title: 'Upload failed', message: err instanceof Error ? err.message : String((err as { message?: string })?.message || err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const openPreview = async (d: ShipmentDocumentRow) => {
+    if (!d.storage_bucket || !d.storage_path) return;
+    const { data, error } = await supabase.storage.from(d.storage_bucket).createSignedUrl(d.storage_path, 300);
+    if (error || !data?.signedUrl) {
+      showToast({ type: 'error', title: 'Preview unavailable', message: error?.message || 'Could not generate preview link.' });
+      return;
+    }
+    const name = (d.original_file_name || d.title || '').toLowerCase();
+    const mime = name.endsWith('.png') ? 'image/png' : (name.endsWith('.jpg') || name.endsWith('.jpeg')) ? 'image/jpeg' : 'application/pdf';
+    setPreviewDoc({ title: d.original_file_name || d.title, url: data.signedUrl, mime, doc: d });
+  };
+
   const handleCopyPortalLink = async () => {
     const url = `${window.location.origin}/import-partner-portal`;
     try {
@@ -712,104 +953,88 @@ export function ImportShipmentsPanel({
 
       {listError ? <div role="alert" className="text-red-700 text-xs">{listError}</div> : loading ? (
         <div className="py-10 text-center text-xs text-gray-500">Loading shipments…</div>
-      ) : (
-        <div className="bg-white border border-gray-200 rounded-lg overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="bg-gray-50 border-b text-gray-600">
-              <tr>
-                <th className="px-3 py-2 text-left font-medium">Shipment #</th>
-                <th className="px-3 py-2 text-left font-medium">Status</th>
-                <th className="px-3 py-2 text-left font-medium">Origin → POD</th>
-                <th className="px-3 py-2 text-left font-medium">Vessel / BL</th>
-                <th className="px-3 py-2 text-left font-medium">ETD / ETA</th>
-                <th className="px-3 py-2 text-left font-medium">Docs %</th>
-                <th className="px-3 py-2 text-left font-medium">SKI</th>
-                <th className="px-3 py-2 text-left font-medium">Linked PI</th>
-                <th className="px-3 py-2 text-right font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {(() => {
-                const filtered = shipments.filter((s) => {
-                  const req = allReqSummary[s.id];
-                  if (statusFilter === 'completed') return ['received', 'closed'].includes(s.status);
-                  if (!showArchived && statusFilter === 'all' && ['received', 'closed', 'cancelled'].includes(s.status)) return false;
-                  if (statusFilter === 'docs_pending') return (req?.missing || 0) > 0 || s.status === 'pending_docs';
-                  if (statusFilter === 'awaiting_approval') return (req?.awaitingReview || 0) > 0;
-                  if (statusFilter === 'awaiting_loading') return ['draft', 'pending_docs', 'ski_pending', 'ski_approved'].includes(s.status);
-                  if (statusFilter === 'in_transit') return s.status === 'in_transit';
-                  if (statusFilter === 'arrived') return s.status === 'arrived';
-                  if (statusFilter === 'awaiting_inward') return ['arrived', 'customs_clearance', 'released'].includes(s.status);
-                  return true;
-                });
-                if (filtered.length === 0) {
-                  return (
-                    <tr>
-                      <td colSpan={9} className="px-3 py-8 text-center text-gray-500">
-                        No shipments match this filter.
-                      </td>
-                    </tr>
-                  );
-                }
-                return filtered.map((s) => {
-                  const req = allReqSummary[s.id] || { total: 0, verified: 0, missing: 0, awaitingReview: 0 };
-                  const pct = req.total > 0 ? Math.round((req.verified / req.total) * 100) : 0;
-                  const piLabels = allLinkedPiLabels[s.id] || [];
-                  const actCount = allActionCounts[s.id] || 0;
-                  return (
-                    <tr
-                      key={s.id}
-                      onClick={() => { if (!loadingDetail) void loadShipmentDetail(s); }}
-                      className={`cursor-pointer hover:bg-blue-50/40 ${selected?.id === s.id ? 'bg-blue-50/60' : ''}`}
-                    >
-                      <td className="px-3 py-2 font-mono font-semibold text-blue-700">{s.shipment_number}</td>
-                      <td className="px-3 py-2">
-                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${STATUS_BADGE[s.status] || 'bg-slate-100'}`}>
-                          {s.status.replace(/_/g, ' ')}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2">{s.origin_country || '—'} → {s.port_of_discharge || '—'}</td>
-                      <td className="px-3 py-2">
-                        <div className="font-medium text-gray-800">{s.vessel_name || '—'}</div>
-                        <div className="font-mono text-[10px] text-gray-500">{s.bl_awb_number || '—'}</div>
-                      </td>
-                      <td className="px-3 py-2 text-[11px]">
-                        <div>ETD: {s.etd ? s.etd.slice(0, 10) : '—'}</div>
-                        <div>ETA: {s.eta ? s.eta.slice(0, 10) : '—'}</div>
-                      </td>
-                      <td className="px-3 py-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className={`font-semibold tabular-nums ${pct === 100 && req.total > 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
-                            {req.total > 0 ? `${pct}%` : '—'}
-                          </span>
-                          {req.missing > 0 && (
-                            <span className="text-[10px] text-red-600">({req.missing} missing)</span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-3 py-2">
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                          s.ski_status === 'approved' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'
-                        }`}>
-                          {s.ski_status.replace(/_/g, ' ')}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2 font-mono text-[11px]">{piLabels.length > 0 ? piLabels.join(', ') : '—'}</td>
-                      <td className="px-3 py-2 text-right">
-                        {actCount > 0 ? (
-                          <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold text-[10px]">{actCount} open</span>
-                        ) : (
-                          <span className="text-gray-400">0</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                });
-              })()}
-            </tbody>
-          </table>
-        </div>
-      )}
+      ) : (() => {
+        const filtered = shipments.filter((s) => {
+          const req = allReqSummary[s.id];
+          if (statusFilter === 'completed') return ['received', 'closed'].includes(s.status);
+          if (!showArchived && statusFilter === 'all' && ['received', 'closed', 'cancelled'].includes(s.status)) return false;
+          if (statusFilter === 'docs_pending') return (req?.missing || 0) > 0 || s.status === 'pending_docs';
+          if (statusFilter === 'awaiting_approval') return (req?.awaitingReview || 0) > 0;
+          if (statusFilter === 'awaiting_loading') return ['draft', 'pending_docs', 'ski_pending', 'ski_approved'].includes(s.status);
+          if (statusFilter === 'in_transit') return s.status === 'in_transit';
+          if (statusFilter === 'arrived') return s.status === 'arrived';
+          if (statusFilter === 'awaiting_inward') return ['arrived', 'customs_clearance', 'released'].includes(s.status);
+          return true;
+        });
+        if (filtered.length === 0) {
+          return (
+            <div className="bg-white border border-gray-200 rounded-lg px-3 py-8 text-center text-xs text-gray-500">
+              No shipments match this filter.
+            </div>
+          );
+        }
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {filtered.map((s) => {
+              const req = allReqSummary[s.id] || { total: 0, verified: 0, missing: 0, awaitingReview: 0 };
+              const pct = req.total > 0 ? Math.round((req.verified / req.total) * 100) : 0;
+              const piLabels = allLinkedPiLabels[s.id] || [];
+              const actCount = allActionCounts[s.id] || 0;
+              const isSelected = selected?.id === s.id;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => { if (!loadingDetail) void loadShipmentDetail(s); }}
+                  className={`text-left bg-white border rounded-xl p-3 space-y-2.5 transition hover:border-blue-400 hover:shadow-sm ${
+                    isSelected ? 'border-blue-600 ring-2 ring-blue-100' : 'border-gray-200'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-mono font-bold text-sm text-blue-700">{s.shipment_number}</div>
+                      <div className="text-[11px] text-gray-500">{s.origin_country || '—'} → {s.port_of_discharge || '—'}</div>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold capitalize shrink-0 ${STATUS_BADGE[s.status] || 'bg-slate-100 text-slate-700'}`}>
+                      {s.status.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div><span className="text-gray-400">Vessel:</span> <span className="font-medium text-gray-800">{s.vessel_name || 'TBA'}</span></div>
+                    <div><span className="text-gray-400">BL:</span> <span className="font-mono text-gray-700">{s.bl_awb_number || '—'}</span></div>
+                    <div><span className="text-gray-400">ETD:</span> <span className="text-gray-700">{s.etd ? s.etd.slice(0, 10) : '—'}</span></div>
+                    <div><span className="text-gray-400">ETA:</span> <span className="text-gray-700">{s.eta ? s.eta.slice(0, 10) : 'TBA'}</span></div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-gray-500 font-medium">Documents Approved</span>
+                      <span className={`font-semibold tabular-nums ${pct === 100 && req.total > 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                        {req.total > 0 ? `${req.verified}/${req.total} (${pct}%)` : 'No checklist'}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full bg-gray-100 rounded-full overflow-hidden">
+                      <div className={`h-full rounded-full transition-all ${pct === 100 && req.total > 0 ? 'bg-emerald-500' : 'bg-blue-500'}`} style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t text-[10px]">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className={`px-1.5 py-0.5 rounded font-medium ${s.ski_status === 'approved' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
+                        SKI: {s.ski_status.replace(/_/g, ' ')}
+                      </span>
+                      {piLabels.length > 0 && <span className="font-mono text-gray-600">PI: {piLabels.join(', ')}</span>}
+                    </div>
+                    {actCount > 0 ? (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold">{actCount} open</span>
+                    ) : (
+                      <span className="text-gray-400">Open Workspace →</span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {selected && (
         <div className="bg-white border border-gray-200 rounded-lg p-3 space-y-3">
@@ -821,6 +1046,18 @@ export function ImportShipmentsPanel({
               </p>
             </div>
             <div className="flex items-center gap-2">
+              {canManageShipments && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUploadProductId(items[0]?.product_id || '');
+                    setShowUpload(true);
+                  }}
+                  className="px-2.5 py-1 text-[11px] font-medium bg-blue-600 text-white rounded hover:bg-blue-700"
+                >
+                  + Upload Document
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => { void handleCopyPortalLink(); }}
@@ -836,329 +1073,486 @@ export function ImportShipmentsPanel({
 
           {loadingDetail && <div className="text-xs text-gray-500">Loading shipment evidence…</div>}
           {detailError && <div role="alert" className="text-xs text-red-700 p-2 border border-red-200 rounded">Unable to retrieve complete shipment data: {detailError}</div>}
-          {!loadingDetail && !detailError && <div className="space-y-2 text-xs">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-2 bg-slate-50 p-3 rounded">
-              <div><strong>Status</strong><div>{selected.status.replace(/_/g,' ')}</div></div>
-              <div><strong>BL / AWB</strong><div>{selected.bl_awb_number || 'Not confirmed'}</div></div>
-              <div><strong>ETA</strong><div>{selected.eta || 'Not confirmed'}</div></div>
-              <div><strong>SKI</strong><div>{selected.ski_status.replace(/_/g,' ')}</div></div>
-            </div>
-            {items.length > 0 && <div>{items.map(i => <div key={i.id}><strong>{i.products?.product_name || 'Product to confirm'}</strong> · {i.product_sources?.supplier_name || 'Make to confirm'} · {i.shipped_qty} {i.uom}</div>)}</div>}
-            {selected.notes && <p className="whitespace-pre-wrap text-gray-700">{selected.notes}</p>}
-            <div className="border rounded p-3">
-              <h4 className="font-semibold mb-2">Pending from whom</h4>
-              {pendingActions.filter(a => !['completed','cancelled'].includes(a.status)).length === 0
-                ? <p className="text-gray-500">No recorded open actions. Check the checklist and email evidence before assuming completion.</p>
-                : pendingActions.filter(a => !['completed','cancelled'].includes(a.status)).map(a => {
-                    const party = parties.find(p => p.id === a.external_party_id);
-                    return <div key={a.id} className="border-t py-2">
-                      <strong>{a.title}</strong> · {party?.display_name || party?.email || (a.internal_owner_id ? 'Assigned internal owner' : 'Owner to confirm')}
-                      {(a.due_date || a.expected_response_date) && <span> · {a.due_date || a.expected_response_date}</span>}
-                      <p className="text-gray-600 whitespace-pre-wrap">{a.description || a.status.replace(/_/g,' ')}</p>
-                    </div>;
-                  })}
-            </div>
-            {communications[0] && <div className="bg-slate-50 border rounded p-3">
-              <h4 className="font-semibold">Latest email or update</h4>
-              <p className="text-gray-500">{communications[0].sender_name || communications[0].sender_email} · {new Date(communications[0].event_at).toLocaleString()}</p>
-              <p className="whitespace-pre-wrap">{communications[0].body_text.slice(0,1800)}</p>
-            </div>}
-          </div>}
+
           <div className="flex flex-wrap gap-1 border-b pb-2">
             {[
-              { id: 'products', label: `Products (${items.length})`, icon: Package },
-              { id: 'erp', label: 'Linked PO / PI', icon: Link2 },
-              { id: 'documents', label: `Documents (${requirements.length})`, icon: FileCheck2 },
-              { id: 'comms', label: 'Email history', icon: MessageSquare },
-              { id: 'regulatory', label: 'Regulatory Status', icon: ShieldAlert },
-              { id: 'logistics', label: `Logistics (${physicalContainers.length})`, icon: Truck },
-              { id: 'history', label: `Activity History (${activityLog.length})`, icon: History },
+              { id: 'overview', label: 'Overview', icon: ShieldAlert },
+              { id: 'products_docs', label: `Products & Documents (${requirements.length})`, icon: FileCheck2 },
+              { id: 'emails', label: `Email Conversations (${communications.length})`, icon: MessageSquare },
+              { id: 'actions', label: `Pending Actions (${pendingActions.filter(a => !['completed','cancelled'].includes(a.status)).length})`, icon: AlertTriangle },
+              { id: 'shipping_inward', label: 'Shipping & Inward', icon: Truck },
             ].map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setDetailTab(id as DetailTab)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium ${
+                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded text-[11px] font-medium ${
                   detailTab === id ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                 }`}
               >
-                <Icon className="w-3 h-3" /> {label}
+                <Icon className="w-3.5 h-3.5" /> {label}
               </button>
             ))}
           </div>
 
-          {detailTab === 'overview' && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div><span className="text-gray-500">BL / AWB:</span> <div className="font-mono font-medium">{selected.bl_awb_number || '—'}</div></div>
-              <div><span className="text-gray-500">ETD / ETA:</span> <div>{selected.etd || '—'} / {selected.eta || '—'}</div></div>
-              <div><span className="text-gray-500">SKI Number:</span> <div className="font-mono">{selected.ski_number || '—'} ({selected.ski_status})</div></div>
-              <div><span className="text-gray-500">Customs Broker:</span> <div>{selected.customs_broker || '—'}</div></div>
-            </div>
-          )}
-
-          {detailTab === 'products' && (
-            <div className="space-y-2 text-xs">
-              <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
-                Planned batches are pre-arrival operational tracking records. Actual inventory batches are created only through approved receiving.
+          {!loadingDetail && !detailError && detailTab === 'overview' && (
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-2 bg-slate-50 p-3 rounded border">
+                <div><span className="text-gray-500">Status</span><div className="font-semibold capitalize">{selected.status.replace(/_/g, ' ')}</div></div>
+                <div><span className="text-gray-500">Vessel / Voyage</span><div className="font-medium">{selected.vessel_name || '—'} / {selected.voyage_number || '—'}</div></div>
+                <div><span className="text-gray-500">BL / AWB</span><div className="font-mono font-medium">{selected.bl_awb_number || 'Not confirmed'}</div></div>
+                <div><span className="text-gray-500">ETD / ETA</span><div>{selected.etd ? selected.etd.slice(0, 10) : '—'} / {selected.eta ? selected.eta.slice(0, 10) : 'Not confirmed'}</div></div>
+                <div><span className="text-gray-500">SKI Status</span><div className="font-medium">{selected.ski_status.replace(/_/g, ' ')} {selected.ski_number ? `(${selected.ski_number})` : ''}</div></div>
+                <div><span className="text-gray-500">Regulatory</span><div className="font-medium">{selected.regulatory_status}</div></div>
+                <div><span className="text-gray-500">Document Bank Files</span><div className="font-semibold">{documents.length} linked</div></div>
+                <div><span className="text-gray-500">Products Linked</span><div className="font-semibold">{items.length}</div></div>
               </div>
-              {items.length === 0 ? (
-                <div className="text-gray-500 py-4 text-center">No shipment items added yet.</div>
-              ) : (
-                <table className="w-full">
-                  <thead className="bg-gray-50 border-b">
-                    <tr>
-                      <th className="px-2 py-1.5 text-left">Product</th>
-                      <th className="px-2 py-1.5 text-left">PO #</th>
-                      <th className="px-2 py-1.5 text-right">Shipped</th>
-                      <th className="px-2 py-1.5 text-right">Received</th>
-                      <th className="px-2 py-1.5 text-right">Short/Dmg/Rej</th>
-                      <th className="px-2 py-1.5 text-left">Planned Batches</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {items.map((it) => {
-                      const pbs = plannedBatches.filter((pb) => pb.shipment_item_id === it.id);
-                      return (
-                        <tr key={it.id}>
-                          <td className="px-2 py-1.5 font-medium">{it.products?.product_name || it.product_id}<div className="text-gray-500">{it.product_sources?.supplier_name || 'Make to confirm'} {it.product_sources?.grade || ''}</div></td>
-                          <td className="px-2 py-1.5 font-mono">{it.purchase_orders?.po_number || '—'}</td>
-                          <td className="px-2 py-1.5 text-right">{it.shipped_qty} {it.uom}</td>
-                          <td className="px-2 py-1.5 text-right">{it.received_qty} {it.uom}</td>
-                          <td className="px-2 py-1.5 text-right">{it.shortage_qty} / {it.damaged_qty} / {it.rejected_qty}</td>
-                          <td className="px-2 py-1.5">
-                            {pbs.length === 0 ? '—' : pbs.map((pb) => `${pb.planned_batch_number} (${pb.planned_qty})`).join(', ')}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+              {selected.notes && (
+                <div className="p-3 bg-white border rounded whitespace-pre-wrap text-gray-700">{selected.notes}</div>
+              )}
+              {activityLog.length > 0 && (
+                <div className="border rounded p-3 space-y-1.5">
+                  <div className="font-semibold text-gray-800">Recent Activity ({activityLog.length})</div>
+                  {activityLog.slice(0, 8).map((a) => (
+                    <div key={a.id} className="flex justify-between gap-2 text-[11px] border-t pt-1">
+                      <span><strong>{a.event_type}:</strong> {a.summary}</span>
+                      <span className="text-gray-400 shrink-0">{new Date(a.created_at).toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           )}
 
-          {detailTab === 'erp' && (
+          {!loadingDetail && !detailError && detailTab === 'products_docs' && (() => {
+            const docMatchesType = (docType: string) =>
+              documents.filter((d) => d.document_type.trim().toUpperCase() === docType.trim().toUpperCase());
+            const shipmentLevelReqs = requirements.filter((r) => SHIPMENT_LEVEL_DOC_TYPES.has(r.document_type.trim().toUpperCase()));
+            const productLevelReqs = requirements.filter((r) => !SHIPMENT_LEVEL_DOC_TYPES.has(r.document_type.trim().toUpperCase()));
+            const renderCard = (r: ShipmentRequirementRow) => {
+              const linkedFiles = docMatchesType(r.document_type);
+              const hasRealFile = linkedFiles.length > 0;
+              const isApproved = r.fulfillment_status === 'verified' || r.fulfillment_status === 'approved';
+              const isRejected = r.fulfillment_status === 'rejected';
+              const statusLabel = isApproved
+                ? 'Approved'
+                : isRejected
+                  ? 'Rejected'
+                  : hasRealFile
+                    ? 'Under Review'
+                    : r.fulfillment_status === 'received'
+                      ? 'Reported (no file)'
+                      : 'Not received';
+              const statusCls = isApproved
+                ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                : isRejected
+                  ? 'bg-rose-100 text-rose-800 border-rose-200'
+                  : hasRealFile
+                    ? 'bg-amber-100 text-amber-800 border-amber-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200';
+              return (
+                <div key={r.id} className="p-2.5 bg-white border rounded-lg flex flex-col justify-between gap-2 hover:border-blue-300 transition">
+                  <div className="space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="font-semibold text-gray-900 text-[12px] flex items-center gap-1">
+                        <FileText className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                        <span>{r.document_type}{r.original_required ? ' *' : ''}</span>
+                      </div>
+                      <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium shrink-0 ${statusCls}`}>
+                        {statusLabel}
+                      </span>
+                    </div>
+                    {hasRealFile ? (
+                      <div className="text-[11px] text-gray-600 truncate" title={linkedFiles[0].original_file_name || linkedFiles[0].title}>
+                        {linkedFiles[0].original_file_name || linkedFiles[0].title}
+                        {linkedFiles.length > 1 ? ` (+${linkedFiles.length - 1} more)` : ''}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-gray-400">
+                        No file linked in Document Bank
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1 pt-1.5 border-t">
+                    {!hasRealFile ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplaceTargetDoc(null);
+                          setUploadDocType(r.document_type);
+                          setUploadProductId(items[0]?.product_id || '');
+                          setShowUpload(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-600 text-white text-[10px] font-medium hover:bg-blue-700"
+                      >
+                        <Upload className="w-3 h-3" /> Upload
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void openPreview(linkedFiles[0])}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-gray-300 text-gray-700 text-[10px] font-medium hover:bg-gray-50"
+                        >
+                          <Eye className="w-3 h-3" /> View
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void downloadDocument(linkedFiles[0])}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-gray-300 text-gray-700 text-[10px] font-medium hover:bg-gray-50"
+                        >
+                          <Download className="w-3 h-3" /> Download
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplaceTargetDoc(linkedFiles[0]);
+                            setUploadDocType(r.document_type);
+                            setUploadProductId(items[0]?.product_id || '');
+                            setShowUpload(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-blue-200 text-blue-700 text-[10px] font-medium hover:bg-blue-50"
+                        >
+                          <Upload className="w-3 h-3" /> Replace
+                        </button>
+                      </>
+                    )}
+                    {canManageShipments && hasRealFile && !isApproved && (
+                      <button
+                        type="button"
+                        disabled={busyAction === r.id}
+                        onClick={() => { void handleUpdateRequirementStatus(r, 'verified'); }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-medium hover:bg-emerald-700 disabled:opacity-40"
+                      >
+                        <CheckCircle2 className="w-3 h-3" /> Approve
+                      </button>
+                    )}
+                    {canManageShipments && !isRejected && hasRealFile && (
+                      <button
+                        type="button"
+                        disabled={busyAction === r.id}
+                        onClick={() => { void handleUpdateRequirementStatus(r, 'rejected'); }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 text-white text-[10px] font-medium hover:bg-rose-700 disabled:opacity-40"
+                      >
+                        <XCircle className="w-3 h-3" /> Reject
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            };
+            return (
+              <div className="space-y-3 text-xs">
+                {/* Linked Products */}
+                <div className="border rounded p-2.5 bg-slate-50/70 space-y-1.5">
+                  <div className="font-semibold text-gray-800 flex items-center gap-1.5">
+                    <Package className="w-3.5 h-3.5 text-blue-600" /> Products ({items.length})
+                  </div>
+                  {items.length === 0 ? (
+                    <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1.5">
+                      No ERP product items linked yet. Run migration <span className="font-mono">20261224110000_link_verified_corn_starch_shipment_items.sql</span> or link approved product records.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {items.map((it) => {
+                        const pbs = plannedBatches.filter((pb) => pb.shipment_item_id === it.id);
+                        return (
+                          <div key={it.id} className="p-2 bg-white border rounded flex justify-between gap-2">
+                            <div>
+                              <div className="font-semibold text-gray-900">{it.products?.product_name || it.product_id}</div>
+                              <div className="text-[11px] text-gray-600">
+                                {it.products?.product_code || ''} · {it.product_sources?.supplier_name || 'Manufacturer to confirm'} {it.product_sources?.grade || ''}
+                              </div>
+                              {pbs.length > 0 && <div className="text-[10px] text-gray-500 font-mono">Batches: {pbs.map((pb) => `${pb.planned_batch_number} (${pb.planned_qty})`).join(', ')}</div>}
+                            </div>
+                            <div className="text-right font-mono font-semibold text-blue-700 shrink-0">{it.shipped_qty} {it.uom}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <div className="text-[11px] text-gray-500">
+                    <strong>Honest document rule:</strong> A document counts as <em>Received</em> only when a genuine file is linked in Universal Document Bank.
+                  </div>
+                  {canManageShipments && (
+                    <button type="button" onClick={() => { void handleSnapshotRequirements(); }} className="px-2.5 py-1 bg-indigo-600 text-white rounded text-[11px] font-medium hover:bg-indigo-700">
+                      Refresh checklist
+                    </button>
+                  )}
+                </div>
+
+                {/* Product-Level Document Matrix (Cards) */}
+                <div className="space-y-2">
+                  <div className="font-semibold text-gray-800">Product-Level Certificates ({productLevelReqs.length})</div>
+                  {productLevelReqs.length === 0 ? (
+                    <div className="p-3 bg-white border rounded text-center text-gray-500">No product-level certificate requirements recorded.</div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {productLevelReqs.map(renderCard)}
+                    </div>
+                  )}
+                </div>
+
+                {/* Shipment-Level Documents (Cards) */}
+                <div className="space-y-2">
+                  <div className="font-semibold text-gray-800">Shipment-Level Documents ({shipmentLevelReqs.length})</div>
+                  {shipmentLevelReqs.length === 0 ? (
+                    <div className="p-3 bg-white border rounded text-center text-gray-500">No shipment-level document requirements recorded.</div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {shipmentLevelReqs.map(renderCard)}
+                    </div>
+                  )}
+                </div>
+
+                {/* Genuine Document Bank Files */}
+                <div className="text-xs border rounded p-3 space-y-2 bg-white">
+                  <h4 className="font-semibold">Universal Document Bank Files ({documents.length})</h4>
+                  {documents.length === 0 ? (
+                    <p className="text-gray-500">No genuine files uploaded or synced yet.</p>
+                  ) : documents.map((d, i) => (
+                    <div key={d.id + ':' + d.version_id + ':' + i} className="flex flex-wrap items-center justify-between border-t py-2 gap-2">
+                      <div><strong>{d.title}</strong><div className="text-gray-500">{d.document_type} · {d.original_file_name || 'file'}</div></div>
+                      <div className="flex items-center gap-1.5">
+                        <button type="button" disabled={!d.storage_path || !d.storage_bucket} onClick={() => void openPreview(d)} className="inline-flex items-center gap-1 border rounded px-2 py-1 text-[11px] hover:bg-gray-50 disabled:opacity-50"><Eye className="w-3 h-3" /> View</button>
+                        <button type="button" disabled={!d.storage_path || !d.storage_bucket} onClick={() => void downloadDocument(d)} className="inline-flex items-center gap-1 border rounded px-2 py-1 text-[11px] hover:bg-gray-50 disabled:opacity-50"><Download className="w-3 h-3" /> Download</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
+          {!loadingDetail && !detailError && detailTab === 'emails' && (
+            <div className="space-y-2 text-xs">
+              <div className="p-2 rounded bg-slate-50 border text-[11px] text-gray-600">
+                Authorized Import Tracker mailbox: <span className="font-mono font-semibold">kunal@avira.co.id</span> only (<span className="font-mono">sales@avira.co.id</span> is CRM-only). Outbound sending remains disabled.
+              </div>
+              {communications.length ? communications.map(c => (
+                <details key={c.id} className="border p-2 rounded">
+                  <summary className="cursor-pointer font-medium">{new Date(c.event_at).toLocaleString()} · {c.sender_name || c.sender_email} · {c.subject || 'Update'}</summary>
+                  <p className="whitespace-pre-wrap mt-2">{c.body_text}</p>
+                  {c.gmail_message_id && <a className="text-blue-700" target="_blank" rel="noopener noreferrer" href={'https://mail.google.com/mail/u/0/#all/' + encodeURIComponent(c.gmail_message_id)}>Open original email in Gmail</a>}
+                </details>
+              )) : (
+                <p className="text-gray-500 p-3 border rounded">
+                  No synchronized messages yet from <span className="font-mono">kunal@avira.co.id</span>. Reconnect OAuth if the sync banner reports HTTP 400.
+                </p>
+              )}
+            </div>
+          )}
+
+          {!loadingDetail && !detailError && detailTab === 'actions' && (
+            <div className="space-y-2 text-xs">
+              <div className="border rounded p-3 space-y-2">
+                <h4 className="font-semibold">Open Actions ({pendingActions.filter(a => !['completed','cancelled'].includes(a.status)).length})</h4>
+                {pendingActions.filter(a => !['completed','cancelled'].includes(a.status)).length === 0 ? (
+                  <p className="text-gray-500">No recorded open actions.</p>
+                ) : pendingActions.filter(a => !['completed','cancelled'].includes(a.status)).map(a => {
+                  const party = parties.find(p => p.id === a.external_party_id);
+                  return (
+                    <div key={a.id} className="border-t py-2">
+                      <strong>{a.title}</strong> · {party?.display_name || party?.email || (a.internal_owner_id ? 'Assigned internal owner' : 'Owner to confirm')}
+                      {(a.due_date || a.expected_response_date) && <span> · Due {a.due_date || a.expected_response_date}</span>}
+                      <p className="text-gray-600 whitespace-pre-wrap">{a.description || a.status.replace(/_/g, ' ')}</p>
+                    </div>
+                  );
+                })}
+              </div>
+              {requirements.filter((r) => r.effective_status === 'required' && r.fulfillment_status !== 'verified').map((r) => (
+                <div key={r.id} className="p-2 bg-amber-50 border border-amber-200 rounded">
+                  Pending approval/file: <strong>{r.document_type}</strong>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!loadingDetail && !detailError && detailTab === 'shipping_inward' && (
             <div className="space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <div className="font-semibold text-gray-800">Shipping &amp; Tracking Details</div>
+                {canManageShipments && !editingLogistics && (
+                  <button type="button" onClick={() => setEditingLogistics(true)} className="px-2.5 py-1 border border-blue-200 text-blue-700 bg-blue-50 rounded text-[11px] font-medium hover:bg-blue-100">
+                    Edit Shipping
+                  </button>
+                )}
+              </div>
+              {editingLogistics ? (
+                <div className="p-3 bg-slate-50 border rounded space-y-2">
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                    <select value={editShip.status} onChange={(e) => setEditShip({ ...editShip, status: e.target.value })} className="px-2 py-1.5 border rounded bg-white">
+                      {['draft', 'pending_docs', 'ski_pending', 'ski_approved', 'in_transit', 'arrived', 'customs_clearance', 'released', 'received', 'closed'].map((st) => (
+                        <option key={st} value={st}>{st.replace(/_/g, ' ')}</option>
+                      ))}
+                    </select>
+                    <input value={editShip.vessel_name} onChange={(e) => setEditShip({ ...editShip, vessel_name: e.target.value })} placeholder="Vessel Name" className="px-2 py-1.5 border rounded bg-white" />
+                    <input value={editShip.voyage_number} onChange={(e) => setEditShip({ ...editShip, voyage_number: e.target.value })} placeholder="Voyage #" className="px-2 py-1.5 border rounded bg-white" />
+                    <input value={editShip.bl_awb_number} onChange={(e) => setEditShip({ ...editShip, bl_awb_number: e.target.value })} placeholder="BL / AWB #" className="px-2 py-1.5 border rounded bg-white font-mono" />
+                    <input value={editShip.port_of_loading} onChange={(e) => setEditShip({ ...editShip, port_of_loading: e.target.value })} placeholder="Port of Loading" className="px-2 py-1.5 border rounded bg-white" />
+                    <input value={editShip.port_of_discharge} onChange={(e) => setEditShip({ ...editShip, port_of_discharge: e.target.value })} placeholder="Destination Port" className="px-2 py-1.5 border rounded bg-white" />
+                    <input type="date" value={editShip.etd} onChange={(e) => setEditShip({ ...editShip, etd: e.target.value })} title="ETD / Sailing Date" className="px-2 py-1.5 border rounded bg-white" />
+                    <input type="date" value={editShip.eta} onChange={(e) => setEditShip({ ...editShip, eta: e.target.value })} title="ETA / Expected Arrival" className="px-2 py-1.5 border rounded bg-white" />
+                    <input value={editShip.freight_forwarder} onChange={(e) => setEditShip({ ...editShip, freight_forwarder: e.target.value })} placeholder="Shipping Line / Forwarder" className="px-2 py-1.5 border rounded bg-white col-span-2" />
+                    <input value={editShip.customs_broker} onChange={(e) => setEditShip({ ...editShip, customs_broker: e.target.value })} placeholder="Customs Broker" className="px-2 py-1.5 border rounded bg-white col-span-2" />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setEditingLogistics(false)} className="px-2.5 py-1 border rounded bg-white">Cancel</button>
+                    <button type="button" disabled={busyAction === 'save-logistics'} onClick={() => { void handleSaveLogistics(); }} className="px-3 py-1 bg-blue-600 text-white rounded font-medium disabled:opacity-50">
+                      {busyAction === 'save-logistics' ? 'Saving…' : 'Save Shipping'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 p-2.5 bg-slate-50 border rounded">
+                  <div><span className="text-gray-500">Vessel / Voyage:</span><div className="font-medium">{selected.vessel_name || '—'} / {selected.voyage_number || '—'}</div></div>
+                  <div><span className="text-gray-500">BL / AWB:</span><div className="font-mono">{selected.bl_awb_number || '—'}</div></div>
+                  <div><span className="text-gray-500">ETD / ETA:</span><div>{selected.etd ? selected.etd.slice(0, 10) : '—'} / {selected.eta ? selected.eta.slice(0, 10) : '—'}</div></div>
+                  <div><span className="text-gray-500">Forwarder / Broker:</span><div>{selected.freight_forwarder || '—'} / {selected.customs_broker || '—'}</div></div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="p-3 bg-slate-50 rounded border space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="font-semibold">Linked Purchase Invoices ({linkedInvoices.length})</div>
-                    <a
-                      href="/batches"
-                      className="text-[11px] font-medium text-blue-700 hover:underline"
-                    >
-                      Open Inward (Batches) →
-                    </a>
+                    <a href="/batches" className="text-[11px] font-medium text-blue-700 hover:underline">Open Inward (Batches) →</a>
                   </div>
                   {canManageShipments && (
                     <div className="flex gap-1.5">
-                      <select
-                        value={linkPiSelection}
-                        onChange={(e) => setLinkPiSelection(e.target.value)}
-                        className="flex-1 px-2 py-1 border rounded bg-white text-[11px]"
-                      >
+                      <select value={linkPiSelection} onChange={(e) => setLinkPiSelection(e.target.value)} className="flex-1 px-2 py-1 border rounded bg-white text-[11px]">
                         <option value="">Link existing Purchase Invoice…</option>
-                        {piOptions
-                          .filter((pi) => !linkedInvoices.some((l) => l.purchase_invoice_id === pi.id))
-                          .map((pi) => (
-                            <option key={pi.id} value={pi.id}>{pi.invoice_number}</option>
-                          ))}
+                        {piOptions.filter((pi) => !linkedInvoices.some((l) => l.purchase_invoice_id === pi.id)).map((pi) => (
+                          <option key={pi.id} value={pi.id}>{pi.invoice_number}</option>
+                        ))}
                       </select>
-                      <button
-                        type="button"
-                        disabled={!linkPiSelection || busyAction === 'link-pi'}
-                        onClick={() => { void handleLinkExistingPi(); }}
-                        className="px-2.5 py-1 bg-blue-600 text-white rounded text-[11px] font-medium disabled:opacity-50"
-                      >
+                      <button type="button" disabled={!linkPiSelection || busyAction === 'link-pi'} onClick={() => { void handleLinkExistingPi(); }} className="px-2.5 py-1 bg-blue-600 text-white rounded text-[11px] font-medium disabled:opacity-50">
                         Link PI
                       </button>
                     </div>
                   )}
                   {linkedPiDetails.length === 0 ? (
                     <div className="text-gray-500">No existing Purchase Invoice linked yet.</div>
-                  ) : (
-                    linkedPiDetails.map((pi) => {
-                      const pctIn = pi.total_ordered > 0 ? Math.min(100, Math.round((pi.total_received / pi.total_ordered) * 100)) : 0;
-                      const isComplete = pi.total_ordered > 0 && pi.total_received >= pi.total_ordered - 0.0001;
-                      return (
-                        <div key={pi.id} className="p-2 bg-white border rounded space-y-1">
-                          <div className="flex items-center justify-between">
-                            <span className="font-mono font-semibold text-blue-700">{pi.invoice_number}</span>
-                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${isComplete ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                              {isComplete ? 'IMPORT COMPLETED' : `Inward ${pctIn}% (${pi.total_received} / ${pi.total_ordered})`}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-gray-600">{pi.supplier_name || '—'} · {pi.invoice_date ? pi.invoice_date.slice(0, 10) : '—'}</div>
-                          {pi.batches.length > 0 && (
-                            <div className="text-[10px] text-gray-500 font-mono">
-                              Batches: {pi.batches.map((b) => `${b.batch_number}${b.expiry_date ? ` (exp ${b.expiry_date.slice(0, 10)})` : ''}`).join(', ')}
-                            </div>
-                          )}
+                  ) : linkedPiDetails.map((pi) => {
+                    const pctIn = pi.total_ordered > 0 ? Math.min(100, Math.round((pi.total_received / pi.total_ordered) * 100)) : 0;
+                    const isComplete = pi.total_ordered > 0 && pi.total_received >= pi.total_ordered - 0.0001;
+                    return (
+                      <div key={pi.id} className="p-2 bg-white border rounded space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-semibold text-blue-700">{pi.invoice_number}</span>
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${isComplete ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                            {isComplete ? 'IMPORT COMPLETED' : `Inward ${pctIn}% (${pi.total_received} / ${pi.total_ordered})`}
+                          </span>
                         </div>
-                      );
-                    })
-                  )}
-                </div>
-                <div className="p-3 bg-slate-50 rounded border space-y-2">
-                  <div className="font-semibold">Linked Landed-Cost Containers ({linkedContainers.length})</div>
-                  {linkedContainers.length === 0 ? <div className="text-gray-500">None linked.</div> : linkedContainers.map((lc) => {
-                    const label = containerOptions.find((c) => c.id === lc.import_container_id)?.container_ref || lc.import_container_id;
-                    return <div key={lc.id} className="p-2 bg-white border rounded font-medium">{label}</div>;
+                        <div className="text-[11px] text-gray-600">{pi.supplier_name || '—'} · {pi.invoice_date ? pi.invoice_date.slice(0, 10) : '—'}</div>
+                        {pi.batches.length > 0 && <div className="text-[10px] text-gray-500 font-mono">Batches: {pi.batches.map((b) => `${b.batch_number}${b.expiry_date ? ` (exp ${b.expiry_date.slice(0, 10)})` : ''}`).join(', ')}</div>}
+                      </div>
+                    );
                   })}
                 </div>
+                <div className="p-3 bg-slate-50 rounded border space-y-2">
+                  <div className="font-semibold">Physical Containers ({physicalContainers.length})</div>
+                  {physicalContainers.length === 0 ? (
+                    <div className="text-gray-500">No physical shipping containers recorded.</div>
+                  ) : physicalContainers.map((pc) => (
+                    <div key={pc.id} className="p-2 bg-white border rounded font-mono">{pc.container_number} · {pc.container_size || '—'} · Seal: {pc.seal_number || '—'}</div>
+                  ))}
+                  {linkedContainers.length > 0 && (
+                    <div className="pt-1 border-t">
+                      <div className="font-semibold mb-1">Linked Landed-Cost Containers ({linkedContainers.length})</div>
+                      {linkedContainers.map((lc) => (
+                        <div key={lc.id} className="text-[11px]">{containerOptions.find((c) => c.id === lc.import_container_id)?.container_ref || lc.import_container_id}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-              <div className="text-[11px] text-gray-500">
-                Purchase Invoices, Batches, and Warehouse Inward remain authoritative in existing Avira ERP modules. Partial receiving stays open until full quantities are confirmed through Inward.
-              </div>
+              {activityLog.length > 0 && (
+                <div className="border rounded p-2.5 space-y-1">
+                  <div className="font-semibold text-gray-800">Activity History ({activityLog.length})</div>
+                  {activityLog.map((a) => (
+                    <div key={a.id} className="flex justify-between gap-2 text-[11px] border-t pt-1">
+                      <span><strong>{a.event_type}:</strong> {a.summary}</span>
+                      <span className="text-gray-400 shrink-0">{new Date(a.created_at).toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
+        </div>
+      )}
 
-          {!loadingDetail && !detailError && detailTab === 'documents' && (
-            <div className="space-y-2 text-xs">
-              {canManageShipments && (
+      {previewDoc && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border shadow-2xl w-full max-w-4xl h-[85vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-2.5 border-b bg-gray-50">
+              <div className="font-semibold text-sm text-gray-900 truncate">{previewDoc.title}</div>
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => { void handleSnapshotRequirements(); }}
-                  className="px-2.5 py-1 bg-indigo-600 text-white rounded text-[11px] font-medium hover:bg-indigo-700"
+                  onClick={() => void downloadDocument(previewDoc.doc)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 border rounded text-xs font-medium hover:bg-white"
                 >
-                  Refresh document checklist from approved requirements
+                  <Download className="w-3.5 h-3.5" /> Download
                 </button>
-              )}
-              {requirements.length === 0 ? (
-                <div className="text-gray-500 py-4 text-center">No approved checklist recorded yet. Review product / Make requirements.</div>
+                <button type="button" onClick={() => setPreviewDoc(null)} className="p-1 text-gray-500 hover:text-gray-900">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-100 flex items-center justify-center overflow-auto p-2">
+              {previewDoc.mime.startsWith('image/') ? (
+                <img src={previewDoc.url} alt={previewDoc.title} className="max-w-full max-h-full object-contain rounded shadow" />
               ) : (
-                <table className="w-full">
-                  <thead className="bg-gray-50 border-b">
-                    <tr>
-                      <th className="px-2 py-1.5 text-left">Document</th>
-                      <th className="px-2 py-1.5 text-left">Status</th>
-                      <th className="px-2 py-1.5 text-left">Layer / Source</th>
-                      <th className="px-2 py-1.5 text-left">Scope</th>
-                      <th className="px-2 py-1.5 text-left">Fulfillment</th>
-                      {canManageShipments && <th className="px-2 py-1.5 text-right">Review</th>}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {requirements.map((r) => {
-                      const badge =
-                        r.fulfillment_status === 'verified' || r.fulfillment_status === 'approved'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : r.fulfillment_status === 'rejected'
-                            ? 'bg-rose-100 text-rose-800'
-                            : ['received', 'awaiting_review', 'pending_review'].includes(r.fulfillment_status)
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-slate-100 text-slate-700';
-                      return (
-                        <tr key={r.id}>
-                          <td className="px-2 py-1.5 font-medium">{r.document_type}{r.original_required ? ' *' : ''}</td>
-                          <td className="px-2 py-1.5">{r.effective_status}</td>
-                          <td className="px-2 py-1.5">{r.inherited_from} · {r.requirement_source}</td>
-                          <td className="px-2 py-1.5">{r.document_scope}</td>
-                          <td className="px-2 py-1.5">
-                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${badge}`}>
-                              {r.fulfillment_status.replace(/_/g, ' ')}
-                            </span>
-                          </td>
-                          {canManageShipments && (
-                            <td className="px-2 py-1.5 text-right space-x-1 whitespace-nowrap">
-                              <button
-                                type="button"
-                                disabled={busyAction === r.id || r.fulfillment_status === 'verified'}
-                                onClick={() => { void handleUpdateRequirementStatus(r, 'verified'); }}
-                                className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] disabled:opacity-40"
-                              >
-                                Approve
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyAction === r.id || r.fulfillment_status === 'rejected'}
-                                onClick={() => { void handleUpdateRequirementStatus(r, 'rejected'); }}
-                                className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] disabled:opacity-40"
-                              >
-                                Reject
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                <iframe src={previewDoc.url} title={previewDoc.title} className="w-full h-full rounded border bg-white" />
               )}
             </div>
-          )}
+          </div>
+        </div>
+      )}
 
-          {!loadingDetail && !detailError && detailTab === 'comms' && (
-            <div className="space-y-2 text-xs">
-              {communications.length ? communications.map(c => <details key={c.id} className="border p-2 rounded">
-                <summary className="cursor-pointer font-medium">{new Date(c.event_at).toLocaleString()} · {c.sender_name || c.sender_email} · {c.subject || 'Update'}</summary>
-                <p className="whitespace-pre-wrap mt-2">{c.body_text}</p>
-                {c.gmail_message_id && <a className="text-blue-700" target="_blank" rel="noopener noreferrer" href={'https://mail.google.com/mail/u/0/#all/' + encodeURIComponent(c.gmail_message_id)}>Open original email (matching mailbox)</a>}
-              </details>) : <p className="text-gray-500">No synchronized messages yet.</p>}
+      {showUpload && selected && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border shadow-xl w-full max-w-md p-4 space-y-3 text-xs">
+            <div className="flex items-center justify-between border-b pb-2">
+              <h3 className="text-sm font-bold">Upload Document — {selected.shipment_number}</h3>
+              <button type="button" onClick={() => setShowUpload(false)}><X className="w-4 h-4 text-gray-500" /></button>
             </div>
-          )}
-
-          {!loadingDetail && !detailError && detailTab === 'documents' && (
-            <div className="text-xs border rounded p-3 space-y-2">
-              <h4 className="font-semibold">Received files in Document Bank ({documents.length})</h4>
-              <p className="text-gray-500">Receiving a file does not constitute regulatory approval.</p>
-              {documents.map((d,i) => <div key={d.id + ':' + d.version_id + ':' + i} className="flex items-center justify-between border-t py-2 gap-2">
-                <div><strong>{d.title}</strong><div className="text-gray-500">{d.document_type}</div></div>
-                <button type="button" disabled={!d.storage_path || !d.storage_bucket} onClick={() => void downloadDocument(d)} className="border rounded px-2 py-1 disabled:opacity-50">Download</button>
-              </div>)}
+            <div className="space-y-2">
+              <label className="block space-y-1">
+                <span className="font-medium text-gray-700">Document Type</span>
+                <select value={uploadDocType} onChange={(e) => setUploadDocType(e.target.value)} className="w-full px-2 py-1.5 border rounded bg-white">
+                  {UPLOAD_DOC_TYPES.map((dt) => <option key={dt} value={dt}>{dt}</option>)}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="font-medium text-gray-700">Product (optional, for certificates)</span>
+                <select value={uploadProductId} onChange={(e) => setUploadProductId(e.target.value)} className="w-full px-2 py-1.5 border rounded bg-white">
+                  <option value="">Shipment-wide / Not product-specific</option>
+                  {items.map((it) => (
+                    <option key={it.id} value={it.product_id}>
+                      {it.products?.product_name || it.product_id} ({it.product_sources?.supplier_name || '—'})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="font-medium text-gray-700">File (PDF, JPG, PNG)</span>
+                <input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={(e) => setUploadFile(e.target.files?.[0] || null)} className="w-full px-2 py-1.5 border rounded bg-white" />
+              </label>
+              <input value={uploadNotes} onChange={(e) => setUploadNotes(e.target.value)} placeholder="Notes (optional)" className="w-full px-2 py-1.5 border rounded" />
             </div>
-          )}
-          {detailTab === 'actions' && (
-            <div className="text-xs space-y-1">
-              {requirements.filter((r) => r.effective_status === 'required' && r.fulfillment_status !== 'verified').map((r) => (
-                <div key={r.id} className="p-2 bg-amber-50 border border-amber-200 rounded">
-                  Missing/unverified: <strong>{r.document_type}</strong> ({r.document_scope})
-                </div>
-              ))}
-              {requirements.filter((r) => r.effective_status === 'required' && r.fulfillment_status !== 'verified').length === 0 && (
-                <div className="text-gray-500 py-4 text-center">No pending required document actions.</div>
-              )}
+            <div className="flex justify-end gap-2 pt-2 border-t">
+              <button type="button" onClick={() => setShowUpload(false)} className="px-3 py-1.5 border rounded">Cancel</button>
+              <button type="button" disabled={!uploadFile || busyAction === 'upload-doc'} onClick={() => { void handleUploadDocument(); }} className="px-3 py-1.5 bg-blue-600 text-white rounded font-medium disabled:opacity-50">
+                {busyAction === 'upload-doc' ? 'Uploading…' : 'Upload to Document Bank'}
+              </button>
             </div>
-          )}
-
-          {detailTab === 'regulatory' && (
-            <div className="text-xs space-y-1">
-              <div>Regulatory Status: <strong>{selected.regulatory_status}</strong></div>
-              <div>SKI Status: <strong>{selected.ski_status}</strong> ({selected.ski_number || 'no number'})</div>
-              <div>Snapshot Rows: <strong>{requirements.length}</strong></div>
-            </div>
-          )}
-
-          {detailTab === 'logistics' && (
-            <div className="text-xs space-y-2">
-              <div>Vessel / Voyage: {selected.vessel_name || '—'} / {selected.voyage_number || '—'}</div>
-              <div className="font-semibold">Physical Containers ({physicalContainers.length})</div>
-              {physicalContainers.length === 0 ? (
-                <div className="text-gray-500">No physical shipping containers recorded (kept separate from financial landed-cost containers).</div>
-              ) : (
-                physicalContainers.map((pc) => (
-                  <div key={pc.id} className="p-2 bg-slate-50 border rounded font-mono">
-                    {pc.container_number} · {pc.container_size || '—'} · Seal: {pc.seal_number || '—'}
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {detailTab === 'history' && (
-            <div className="text-xs space-y-1.5">
-              {activityLog.length === 0 ? (
-                <div className="text-gray-500 py-4 text-center">No activity logged yet.</div>
-              ) : (
-                activityLog.map((a) => (
-                  <div key={a.id} className="p-2 bg-gray-50 rounded border flex justify-between gap-2">
-                    <span><strong>{a.event_type}:</strong> {a.summary}</span>
-                    <span className="text-gray-400 shrink-0">{new Date(a.created_at).toLocaleString()}</span>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
+          </div>
         </div>
       )}
 
