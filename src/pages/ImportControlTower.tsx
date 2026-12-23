@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
-import { ShieldCheck, Plus, BookOpen, Layers, CheckCircle2, AlertTriangle, RefreshCw } from 'lucide-react';
+import { ShieldCheck, Plus, BookOpen, Layers, CheckCircle2, AlertTriangle, RefreshCw, Ship } from 'lucide-react';
+import { ImportShipmentsPanel } from '../components/import-control/ImportShipmentsPanel';
 import { supabase } from '../lib/supabase';
 import { Layout } from '../components/Layout';
 import { useAuth } from '../contexts/AuthContext';
@@ -56,10 +57,11 @@ const DOC_TYPES = [
 ];
 
 export default function ImportControlTower() {
-  const { profile } = useAuth();
-  const canManage = profile?.role === 'admin' || profile?.role === 'manager';
+  const { profile, hasPermission } = useAuth();
+  const canManage = hasPermission('import_control.manage_regulatory_profiles') || hasPermission('import_control.prepare_rules') || hasPermission('import_control.approve_rules');
+  const canManageShipments = hasPermission('import_control.manage_shipments') || hasPermission('import_control.manage_ski');
 
-  const [tab, setTab] = useState<'profiles' | 'rules' | 'knowledge'>('profiles');
+  const [tab, setTab] = useState<'shipments' | 'profiles' | 'rules' | 'knowledge'>('shipments');
   const [loading, setLoading] = useState(true);
   const [schemaPending, setSchemaPending] = useState(false);
 
@@ -238,8 +240,9 @@ export default function ImportControlTower() {
           </div>
         )}
 
-        <div className="flex gap-1.5 border-b border-gray-200">
+        <div className="flex gap-1.5 border-b border-gray-200 overflow-x-auto">
           {[
+            { id: 'shipments', label: 'Shipments (Phase 2)', icon: Ship },
             { id: 'profiles', label: `Regulatory Profiles (${profiles.length})`, icon: ShieldCheck },
             { id: 'rules', label: `Requirement Rules (${rules.length})`, icon: Layers },
             { id: 'knowledge', label: `Knowledge Bank (${knowledge.length})`, icon: BookOpen },
@@ -262,6 +265,12 @@ export default function ImportControlTower() {
 
         {loading ? (
           <div className="py-12 text-center text-xs text-gray-500">Loading regulatory foundation…</div>
+        ) : tab === 'shipments' ? (
+          <ImportShipmentsPanel
+            canManageShipments={canManageShipments}
+            profiles={profiles}
+            rules={rules}
+          />
         ) : tab === 'profiles' ? (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
             <div className="lg:col-span-2 bg-white border border-gray-200 rounded-lg p-3 space-y-3">
