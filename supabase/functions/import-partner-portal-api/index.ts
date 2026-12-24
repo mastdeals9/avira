@@ -1,6 +1,11 @@
 // =============================================================================
 // import-partner-portal-api — Zero-Trust External Shipment Partner Portal API
 // Uses pure tested security helpers from ./portalCore.ts.
+// NOTE: gateway JWT verification is disabled (verify_jwt = false) because
+// partners authenticate with shipment-scoped direct-link bearer tokens, not
+// Supabase user JWTs. All authorization is enforced server-side in
+// requireSession() below — every request must present a valid, unexpired,
+// unrevoked token hash scoped to exactly one shipment.
 // =============================================================================
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.57.4';

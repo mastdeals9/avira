@@ -366,7 +366,7 @@ Deno.serve(async (req: Request) => {
 
           const { error: upErr } = await supabase.storage
             .from('documents')
-            .upload(storagePath, bytes, { contentType: 'application/octet-stream', upsert: true });
+            .upload(storagePath, bytes, { contentType: att.mimeType || 'application/pdf', upsert: true });
           if (upErr) {
             localErrors.push(`storage ${att.filename}: ${upErr.message}`);
             continue;

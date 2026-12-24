@@ -87,11 +87,11 @@
     },
     "import-gmail-sync-worker": {
       "hasChanged": false,
-      "hash": "7c6a0e99100b2ad575e61ceefac481dc354d127bd4345bddd3a3c2dffd428898"
+      "hash": "32b94e9a58b7b51ad37c2ca3388f8bd7e203036a664e48221d3203df6097dd46eb30bdece132863eadc66faac537ee5172e682b1afee437a1c920e53f12d4577"
     },
     "import-partner-portal-api": {
       "hasChanged": false,
-      "hash": "c6988e4f832153f3bfe87bae40a99183445e5f452b5671ccb100722b23c8901b"
+      "hash": "19b1ed9b2eb07a58ef5cc09c12c95536be1763158802544fb0023edc8679bde6"
     },
     "kunal-relevance-classifier": {
       "hasChanged": false,
