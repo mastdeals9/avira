@@ -31,7 +31,7 @@ import { extractAndAnalyzeDocumentBytes } from './documentContentExtractor.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-worker-secret',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
@@ -88,9 +88,19 @@ Deno.serve(async (req: Request) => {
 
   const authHeader = req.headers.get('Authorization') || '';
   const token = authHeader.replace(/^Bearer\s+/i, '');
-  if (!token) return json({ error: 'Missing Authorization header' }, 401);
+  const workerSecretHeader = req.headers.get('x-worker-secret') || '';
+  const expectedWorkerSecrets = [
+    Deno.env.get('IMPORT_GMAIL_WORKER_SECRET') || '',
+    Deno.env.get('BULK_EMAIL_WORKER_SECRET') || '',
+  ].filter(Boolean);
+  const isValidWorkerSecret = Boolean(
+    workerSecretHeader && expectedWorkerSecrets.some((s) => s === workerSecretHeader)
+  );
+  const isServiceCall = (token && token === serviceKey) || isValidWorkerSecret;
 
-  const isServiceCall = token === serviceKey;
+  if (!isServiceCall && !token) {
+    return json({ error: 'Missing Authorization header or valid x-worker-secret' }, 401);
+  }
   let callerRole = 'admin';
   if (!isServiceCall) {
     const { data: userRes, error: authErr } = await supabase.auth.getUser(token);

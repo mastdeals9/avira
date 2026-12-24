@@ -453,7 +453,7 @@ verify_jwt = true
 verify_jwt = true
 
 [functions.import-gmail-sync-worker]
-verify_jwt = true
+verify_jwt = false
 
 [functions.sapj-gmail-agent]
 verify_jwt = false
