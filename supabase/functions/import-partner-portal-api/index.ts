@@ -14,7 +14,7 @@ import {
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-portal-session',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-portal-session, x-portal-token',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
@@ -63,6 +63,26 @@ Deno.serve(async (req: Request) => {
   };
 
   const requireSession = async () => {
+    // 1. Direct bearer link mode (no OTP / no email login)
+    const rawDirectToken = req.headers.get('x-portal-token') || String(body.directToken || '');
+    if (rawDirectToken) {
+      const tokenHash = await sha256BytesHex(new TextEncoder().encode(rawDirectToken));
+      const { data: inv, error: invErr } = await supabase
+        .from('import_external_invitations')
+        .select('id, shipment_id, participant_email, participant_name, allowed_requirement_ids, allow_upload, allow_reply, allow_logistics_update, expires_at, revoked_at, access_mode')
+        .eq('token_hash', tokenHash)
+        .eq('access_mode', 'direct_link')
+        .maybeSingle();
+
+      if (invErr || !inv || inv.revoked_at || Date.parse(inv.expires_at) <= Date.now()) return null;
+      await supabase
+        .from('import_external_invitations')
+        .update({ last_accessed_at: new Date().toISOString() })
+        .eq('id', inv.id);
+      return { sess: { id: inv.id, invitation_id: inv.id, shipment_id: inv.shipment_id }, inv };
+    }
+
+    // 2. Legacy OTP session mode (kept for backward compatibility)
     const rawSession = req.headers.get('x-portal-session') || '';
     if (!rawSession) return null;
     const sessionHash = await hmacSha256Hex(rawSession, otpHmacSecret);
@@ -191,19 +211,36 @@ Deno.serve(async (req: Request) => {
   if (action === 'get_shipment') {
     const { data: shipment, error: shErr } = await supabase
       .from('import_shipments')
-      .select('shipment_number, transport_mode, origin_country, port_of_loading, port_of_discharge, etd, eta, status')
+      .select('id, shipment_number, transport_mode, origin_country, port_of_loading, port_of_discharge, shipping_line, vessel_name, voyage_number, container_number, seal_number, bl_awb_number, etd, actual_departure, eta, actual_arrival, status')
       .eq('id', sess.shipment_id)
       .maybeSingle();
     if (shErr) return json({ error: shErr.message }, 500);
 
-    const { data: reqs, error: reqErr } = inv.allowed_requirement_ids.length > 0
+    const { data: itemsData } = await supabase
+      .from('import_shipment_items')
+      .select('id, product_id, shipped_qty, uom, products(product_name, product_code), product_sources(supplier_name)')
+      .eq('shipment_id', sess.shipment_id);
+
+    const isDirect = (inv as { access_mode?: string }).access_mode === 'direct_link';
+    const { data: reqs, error: reqErr } = isDirect
       ? await supabase
           .from('import_shipment_requirements')
-          .select('id, document_type, effective_status, fulfillment_status, original_required')
+          .select('id, shipment_item_id, document_type, effective_status, fulfillment_status, original_required')
+          .eq('shipment_id', sess.shipment_id)
+      : inv.allowed_requirement_ids.length > 0
+      ? await supabase
+          .from('import_shipment_requirements')
+          .select('id, shipment_item_id, document_type, effective_status, fulfillment_status, original_required')
           .eq('shipment_id', sess.shipment_id)
           .in('id', inv.allowed_requirement_ids)
       : { data: [], error: null };
     if (reqErr) return json({ error: reqErr.message }, 500);
+
+    const { data: uploads } = await supabase
+      .from('import_external_uploads')
+      .select('id, requirement_id, original_filename, safe_filename, quarantine_status, review_status, rejection_reason, partner_comment, created_at, reviewed_at')
+      .eq('shipment_id', sess.shipment_id)
+      .order('created_at', { ascending: false });
 
     const { data: shares, error: shrErr } = await supabase
       .from('import_external_document_shares')
@@ -216,6 +253,8 @@ Deno.serve(async (req: Request) => {
     return json({
       ok: true,
       shipment,
+      items: itemsData || [],
+      uploads: uploads || [],
       permissions: {
         allow_upload: inv.allow_upload,
         allow_reply: inv.allow_reply,
@@ -224,6 +263,34 @@ Deno.serve(async (req: Request) => {
       requirements: reqs || [],
       sharedDocuments: shares || [],
     });
+  }
+
+  if (action === 'update_shipping') {
+    if (!inv.allow_logistics_update) return json({ error: 'Shipping updates not permitted for this link.' }, 403);
+    const allowedFields = [
+      'shipping_line', 'vessel_name', 'voyage_number', 'container_number',
+      'seal_number', 'bl_awb_number', 'port_of_loading', 'port_of_discharge',
+      'etd', 'actual_departure', 'eta', 'actual_arrival',
+    ];
+    const patch: Record<string, string | null> = {};
+    for (const k of allowedFields) {
+      if (k in body) {
+        const val = body[k] ? String(body[k]).trim().slice(0, 200) : null;
+        patch[k] = val || null;
+      }
+    }
+    if (Object.keys(patch).length === 0) return json({ error: 'No valid shipping fields provided.' }, 400);
+
+    const { data: updated, error: upErr } = await supabase
+      .from('import_shipments')
+      .update(patch)
+      .eq('id', sess.shipment_id)
+      .select('id, shipment_number, shipping_line, vessel_name, voyage_number, container_number, seal_number, bl_awb_number, port_of_loading, port_of_discharge, etd, actual_departure, eta, actual_arrival, status')
+      .single();
+    if (upErr) return json({ error: upErr.message }, 500);
+
+    await logAudit(inv.id, sess.shipment_id, 'shipping_updated_by_partner', inv.participant_email, { fields: Object.keys(patch) });
+    return json({ ok: true, shipment: updated });
   }
 
   if (action === 'get_document_signed_url') {
@@ -283,7 +350,8 @@ Deno.serve(async (req: Request) => {
     }
 
     const reqId = body.requirementId ? String(body.requirementId) : null;
-    if (reqId && !inv.allowed_requirement_ids.includes(reqId)) {
+    const isDirect = (inv as { access_mode?: string }).access_mode === 'direct_link';
+    if (reqId && !isDirect && !inv.allowed_requirement_ids.includes(reqId)) {
       return json({ error: 'Requirement not within invitation scope.' }, 403);
     }
 

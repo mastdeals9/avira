@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
-import { ShieldCheck, Plus, BookOpen, Layers, CheckCircle2, AlertTriangle, RefreshCw, Ship, Mail, FileBadge } from 'lucide-react';
+import { ShieldCheck, Plus, BookOpen, Layers, CheckCircle2, AlertTriangle, RefreshCw, Ship, Mail } from 'lucide-react';
 import { ImportShipmentsPanel } from '../components/import-control/ImportShipmentsPanel';
 import { ImportGmailDiscoveryPanel } from '../components/import-control/ImportGmailDiscoveryPanel';
 import { ImportSkiWorkspacePanel } from '../components/import-control/ImportSkiWorkspacePanel';
@@ -244,13 +244,12 @@ export default function ImportControlTower() {
 
         <div className="flex gap-1.5 border-b border-gray-200 overflow-x-auto">
           {[
-            { id: 'shipments', label: 'Active shipments', icon: Ship },
-            { id: 'gmail', label: 'Email connections', icon: Mail },
-            { id: 'ski', label: 'SKI details', icon: FileBadge },
+            { id: 'shipments', label: 'Shipments', icon: Ship },
+            { id: 'gmail', label: 'Gmail Sync', icon: Mail },
             { id: 'profiles', label: `Document settings (${profiles.length})`, icon: ShieldCheck },
             { id: 'rules', label: `Requirements (${rules.length})`, icon: Layers },
             { id: 'knowledge', label: `Knowledge Bank (${knowledge.length})`, icon: BookOpen },
-          ].filter(({ id }) => id === 'shipments' || (id === 'gmail' && canManageShipments) || (id === 'ski' && canManageSki) || (['profiles', 'rules', 'knowledge'].includes(id) && canManage)).map(({ id, label, icon: Icon }) => (
+          ].filter(({ id }) => id === 'shipments' || (id === 'gmail' && canManageShipments) || (['profiles', 'rules', 'knowledge'].includes(id) && canManage)).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"

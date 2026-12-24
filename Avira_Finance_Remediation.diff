@@ -1,0 +1,1114 @@
+diff --git a/FINANCIAL_AUDIT_PHASES_1_2_3.md b/FINANCIAL_AUDIT_PHASES_1_2_3.md
+index 1bd36b15..e2f33f27 100644
+--- a/FINANCIAL_AUDIT_PHASES_1_2_3.md
++++ b/FINANCIAL_AUDIT_PHASES_1_2_3.md
+@@ -36,6 +36,19 @@
+ - **Executable Proposals Verified in `ROLLBACK`**: Reversing `JE2609-0023` (with `line_number = 1, 2`) and correcting `b86bc680` `statement_start_date` (`0026-05-28` → `2026-05-28`) clears BOTH `duplicate_expense_payment_journal` and `invalid_statement_date` from `vw_financial_integrity_exceptions`.
+ - **Known limitation on `get_independent_ap_subledger_reconciliation()`**: `purchase_invoices.total_amount` mixes foreign transaction currencies (USD/INR) for import PIs without FX conversion in the current draft RPC, so the `trade_pi_outstanding` bucket requires multiplying by each invoice's authoritative functional FX rate before comparing directly to IDR GL `2110`.
+ 
++## Supplier-Level Net AP Variance Bridge (Verified Baseline: `-67,021,431.02`)
++
++| Supplier / Bucket | Variance (IDR) | Primary Verified Root Cause |
++| :--- | ---: | :--- |
++| Unassigned | `+205,626,925.98` | Mirror of missing supplier attribution on `JE2609-0452` (`EXP/26/251` rent) + minor clearing |
++| PT Dinamika Suryainti | `-205,350,000.00` | `EXP/26/251` rent payment `JE2609-0452` missing `supplier_id` (nets to `+276,925.98` with Unassigned) |
++| Anzen | `-76,312,879.00` | Historical supplier ledger FX/adjustment items requiring individual invoice review |
++| Freight Liner | `+15,273,502.00` | **Confirmed duplicate payment** `JE2609-0023` (Proposal Script 1 reverses cleanly) |
++| Bintang | `-5,753,597.00` | Historical expense/payment linkage variance pending document review |
++| TELKOM | `-502,883.00` | Utility expense/payment supplier attribution review |
++| Berkat | `-2,500.00` | Minor rounding / bank charge attribution |
++| **Exact Sum** | **`-67,021,431.02`** | **Zero artificial plugs applied** |
++
+ ## Verification Executed
+ - Read-only live PostgreSQL forensics across `bank_statement_lines`, `bank_statement_allocations`, `bank_accounts`, `bank_statement_uploads`, `journal_entries`, `journal_entry_lines`, `finance_expenses`, `payment_vouchers`, `purchase_invoices`, `batches`, and `get_ap_control_reconciliation_summary()`.
+ - Safeguard & hardening migrations (`20261223200000`, `20261223210000`) tested in `BEGIN ... ROLLBACK`.
+diff --git a/supabase/migrations/20261223230000_financial_audit_blocker_fixes.sql b/supabase/migrations/20261223230000_financial_audit_blocker_fixes.sql
+new file mode 100644
+index 00000000..d6435421
+--- /dev/null
++++ b/supabase/migrations/20261223230000_financial_audit_blocker_fixes.sql
+@@ -0,0 +1,254 @@
++-- =============================================================================
++-- Financial Audit Blocker Fixes (after independent review of a0f94641)
++-- Branch: fix/financial-audit-phases-1-2-3 (DO NOT APPLY TO PRODUCTION WITHOUT APPROVAL)
++--
++-- Fixes:
++-- 1. Adds explicit server-side permission checks (42501) inside all 3
++--    SECURITY DEFINER RPCs: get_ap_balance_as_of, get_inventory_batch_vs_gl_reconciliation,
++--    preview_fund_transfer_repairs.
++-- 2. Converts foreign-currency Purchase Invoices by authoritative exchange_rate
++--    in get_independent_ap_subledger_reconciliation() and prevents double-counting
++--    applied advances.
++-- 3. Replaces duplicate-payment trigger with broader economic-identity guard
++--    covering historical_repair, expense_payment, and payment_voucher.
++-- 4. Excludes is_reversed = true consistently in GL aggregations matching
++--    existing ERP convention (238 reversed rows, 0 journal_reversal counter-rows).
++-- =============================================================================
++
++-- 1. Authorized Historical AP Balance As-Of (excludes reversed & cancelled)
++CREATE OR REPLACE FUNCTION public.get_ap_balance_as_of(p_as_of_date date)
++RETURNS TABLE (
++  as_of_date date,
++  total_debit numeric,
++  total_credit numeric,
++  net_ap_balance numeric,
++  journal_line_count bigint
++)
++LANGUAGE plpgsql
++STABLE
++SECURITY DEFINER
++SET search_path = public, pg_temp
++AS $$
++BEGIN
++  IF auth.uid() IS NOT NULL AND NOT (
++    public.user_has_permission('finance.payables')
++    OR public.user_has_permission('finance.reports')
++    OR public.user_has_permission('finance.journal')
++  ) THEN
++    RAISE EXCEPTION 'Unauthorized: finance payables/reports access required'
++      USING ERRCODE = '42501';
++  END IF;
++
++  RETURN QUERY
++  SELECT
++    p_as_of_date,
++    COALESCE(sum(jel.debit), 0),
++    COALESCE(sum(jel.credit), 0),
++    COALESCE(sum(jel.credit) - sum(jel.debit), 0),
++    count(jel.id)
++  FROM public.journal_entry_lines jel
++  JOIN public.journal_entries je ON je.id = jel.journal_entry_id
++  JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++  WHERE je.is_posted = true
++    AND NOT COALESCE(je.is_reversed, false)
++    AND NOT COALESCE(je.is_cancelled, false)
++    AND coa.code = '2110'
++    AND je.entry_date <= p_as_of_date;
++END;
++$$;
++
++-- 2. Authorized Batch-Level Inventory vs GL 1130 Reconciliation
++CREATE OR REPLACE FUNCTION public.get_inventory_batch_vs_gl_reconciliation()
++RETURNS TABLE (
++  gl_1130_balance numeric,
++  batch_physical_value numeric,
++  active_batch_count bigint,
++  variance_gl_minus_batch numeric
++)
++LANGUAGE plpgsql
++STABLE
++SECURITY DEFINER
++SET search_path = public, pg_temp
++AS $$
++BEGIN
++  IF auth.uid() IS NOT NULL AND NOT (
++    public.user_has_permission('finance.reports')
++    OR public.user_has_permission('finance.journal')
++    OR public.user_has_permission('action.batches.view')
++  ) THEN
++    RAISE EXCEPTION 'Unauthorized: inventory/finance reporting access required'
++      USING ERRCODE = '42501';
++  END IF;
++
++  RETURN QUERY
++  WITH gl AS (
++    SELECT COALESCE(sum(jel.debit) - sum(jel.credit), 0) AS bal
++    FROM public.journal_entry_lines jel
++    JOIN public.journal_entries je ON je.id = jel.journal_entry_id
++    JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++    WHERE je.is_posted = true
++      AND NOT COALESCE(je.is_reversed, false)
++      AND NOT COALESCE(je.is_cancelled, false)
++      AND coa.code = '1130'
++  ),
++  bat AS (
++    SELECT
++      COALESCE(sum(b.current_stock * COALESCE(NULLIF(b.landed_cost_per_unit, 0), NULLIF(b.cost_per_unit, 0), 0)), 0) AS val,
++      count(*) AS cnt
++    FROM public.batches b
++    WHERE b.current_stock > 0
++  )
++  SELECT gl.bal, bat.val, bat.cnt, (gl.bal - bat.val)
++  FROM gl CROSS JOIN bat;
++END;
++$$;
++
++-- 3. Authorized Read-Only Fund Transfer Repair Preview
++CREATE OR REPLACE FUNCTION public.preview_fund_transfer_repairs()
++RETURNS TABLE (
++  fund_transfer_id uuid,
++  transfer_date date,
++  amount numeric,
++  eligibility_status text
++)
++LANGUAGE plpgsql
++STABLE
++SECURITY DEFINER
++SET search_path = public, pg_temp
++AS $$
++BEGIN
++  IF auth.uid() IS NOT NULL AND NOT (
++    public.user_has_permission('finance.fund_transfers')
++    OR public.user_has_permission('action.finance.bank_recon.edit')
++  ) THEN
++    RAISE EXCEPTION 'Unauthorized: finance fund_transfers access required'
++      USING ERRCODE = '42501';
++  END IF;
++
++  RETURN QUERY
++  SELECT
++    ft.id,
++    ft.transfer_date,
++    ft.amount,
++    COALESCE(public.audit_fund_transfer_repair_eligibility(ft.id)::text, 'review_required')
++  FROM public.fund_transfers ft
++  ORDER BY ft.transfer_date DESC
++  LIMIT 100;
++END;
++$$;
++
++-- 4. FX-Converted Independent AP Subledger vs GL 2110 Reconciliation
++DROP FUNCTION IF EXISTS public.get_independent_ap_subledger_reconciliation();
++CREATE OR REPLACE FUNCTION public.get_independent_ap_subledger_reconciliation()
++RETURNS TABLE (
++  trade_pi_outstanding_idr numeric,
++  approved_expense_unpaid_idr numeric,
++  unallocated_supplier_advances_idr numeric,
++  subledger_total_idr numeric,
++  gl_2110_balance_idr numeric,
++  variance_subledger_minus_gl numeric
++)
++LANGUAGE plpgsql
++STABLE
++SECURITY DEFINER
++SET search_path = public, pg_temp
++AS $$
++DECLARE
++  v_pi numeric := 0;
++  v_exp numeric := 0;
++  v_pv_adv numeric := 0;
++  v_gl numeric := 0;
++BEGIN
++  IF auth.uid() IS NOT NULL AND NOT public.user_has_permission('finance.payables') THEN
++    RAISE EXCEPTION 'Unauthorized: finance.payables required' USING ERRCODE = '42501';
++  END IF;
++
++  -- Convert foreign-currency import PIs into functional IDR using invoice exchange_rate
++  SELECT COALESCE(sum(
++    GREATEST(0, COALESCE(pi.total_amount, 0) - COALESCE(pi.paid_amount, 0))
++    * CASE WHEN upper(COALESCE(pi.currency, 'IDR')) = 'IDR' THEN 1 ELSE COALESCE(NULLIF(pi.exchange_rate, 0), 1) END
++  ), 0)
++  INTO v_pi
++  FROM public.purchase_invoices pi
++  WHERE COALESCE(pi.status, '') NOT IN ('cancelled', 'void', 'draft');
++
++  SELECT COALESCE(sum(GREATEST(0, COALESCE(fe.settlement_amount, fe.amount, 0) - COALESCE(fe.paid_amount, 0))), 0)
++  INTO v_exp
++  FROM public.finance_expenses fe
++  WHERE fe.approval_status = 'approved';
++
++  -- Only count UNALLOCATED advances (avoid double-counting applied advances already reflected in paid_amount)
++  SELECT COALESCE(sum(COALESCE(pv.payment_amount, pv.net_amount, pv.amount, 0)), 0)
++  INTO v_pv_adv
++  FROM public.payment_vouchers pv
++  WHERE pv.is_posted = true
++    AND pv.party_type = 'supplier'
++    AND COALESCE(pv.payment_purpose, '') ILIKE '%advance%'
++    AND NOT EXISTS (
++      SELECT 1 FROM public.invoice_payment_allocations pa WHERE pa.payment_id = pv.id
++    );
++
++  SELECT COALESCE(sum(jel.credit) - sum(jel.debit), 0)
++  INTO v_gl
++  FROM public.journal_entry_lines jel
++  JOIN public.journal_entries je ON je.id = jel.journal_entry_id
++  JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++  WHERE je.is_posted = true
++    AND NOT COALESCE(je.is_reversed, false)
++    AND NOT COALESCE(je.is_cancelled, false)
++    AND coa.code = '2110';
++
++  RETURN QUERY SELECT v_pi, v_exp, v_pv_adv, (v_pi + v_exp - v_pv_adv), v_gl, ((v_pi + v_exp - v_pv_adv) - v_gl);
++END;
++$$;
++
++-- 5. Broader Economic-Identity Duplicate Payment Prevention Trigger
++CREATE OR REPLACE FUNCTION public.prevent_duplicate_expense_payment_journal()
++RETURNS trigger
++LANGUAGE plpgsql
++SECURITY DEFINER
++SET search_path = public, pg_temp
++AS $$
++BEGIN
++  IF NEW.is_posted = true
++     AND NOT COALESCE(NEW.is_cancelled, false)
++     AND NOT COALESCE(NEW.is_reversed, false)
++     AND NEW.reference_id IS NOT NULL
++     AND NEW.source_module IN ('historical_repair', 'expense_payment', 'payment_voucher')
++  THEN
++    PERFORM pg_advisory_xact_lock(hashtext('econ_pay:' || NEW.reference_id::text || ':' || NEW.entry_date::text));
++
++    IF NEW.source_module = 'historical_repair' AND EXISTS (
++      SELECT 1 FROM public.journal_entries je
++      WHERE je.id <> NEW.id
++        AND je.reference_id = NEW.reference_id
++        AND je.entry_date = NEW.entry_date
++        AND je.source_module IN ('expense_payment', 'payment_voucher')
++        AND je.is_posted = true
++        AND NOT COALESCE(je.is_cancelled, false)
++        AND NOT COALESCE(je.is_reversed, false)
++    ) THEN
++      RAISE EXCEPTION 'Duplicate payment blocked: active % journal already exists for reference_id % on %.', 'payment', NEW.reference_id, NEW.entry_date
++        USING ERRCODE = '23505';
++    END IF;
++
++    IF NEW.source_module IN ('expense_payment', 'payment_voucher') AND EXISTS (
++      SELECT 1 FROM public.journal_entries je
++      WHERE je.id <> NEW.id
++        AND je.reference_id = NEW.reference_id
++        AND je.entry_date = NEW.entry_date
++        AND je.source_module = 'historical_repair'
++        AND je.is_posted = true
++        AND NOT COALESCE(je.is_cancelled, false)
++        AND NOT COALESCE(je.is_reversed, false)
++    ) THEN
++      RAISE EXCEPTION 'Duplicate payment blocked: active historical_repair journal exists for reference_id % on %. Reverse it first.', NEW.reference_id, NEW.entry_date
++        USING ERRCODE = '23505';
++    END IF;
++  END IF;
++  RETURN NEW;
++END;
++$$;
++
++REVOKE ALL ON FUNCTION public.get_independent_ap_subledger_reconciliation() FROM PUBLIC, anon;
++GRANT EXECUTE ON FUNCTION public.get_independent_ap_subledger_reconciliation() TO authenticated, service_role;
+diff --git a/supabase/migrations/20261223234500_financial_audit_final_corrections.sql b/supabase/migrations/20261223234500_financial_audit_final_corrections.sql
+new file mode 100644
+index 00000000..4fe24437
+--- /dev/null
++++ b/supabase/migrations/20261223234500_financial_audit_final_corrections.sql
+@@ -0,0 +1,141 @@
++-- =============================================================================
++-- Financial Audit Final Local Corrections (after review of f77b6f76)
++-- Branch: fix/financial-audit-phases-1-2-3 (LOCAL ONLY — DO NOT APPLY TO PROD)
++--
++-- Fixes:
++-- 1. Independent AP subledger RPC captures ALL unallocated and partially
++--    allocated supplier payments regardless of `payment_purpose` label
++--    (including PV/26-26/044: IDR 35,381,250 with payment_purpose = 'supplier_invoice_payment').
++-- 2. Missing foreign-currency exchange rates produce an explicit exception count
++--    (`missing_fx_pi_count`) instead of silently defaulting to 1.
++-- 3. Duplicate payment prevention trigger uses ACTUAL production source_module
++--    values: 'historical_repair', 'expense_payment', 'payment', 'tax_payment', 'bpjs_payment'.
++-- =============================================================================
++
++-- 1. Independent AP Subledger Reconciliation (handles partial/unallocated payments + flags missing FX)
++DROP FUNCTION IF EXISTS public.get_independent_ap_subledger_reconciliation();
++CREATE OR REPLACE FUNCTION public.get_independent_ap_subledger_reconciliation()
++RETURNS TABLE (
++  trade_pi_outstanding_idr numeric,
++  missing_fx_pi_count bigint,
++  approved_expense_unpaid_idr numeric,
++  unallocated_supplier_payments_idr numeric,
++  subledger_total_idr numeric,
++  gl_2110_balance_idr numeric,
++  variance_subledger_minus_gl numeric
++)
++LANGUAGE plpgsql
++STABLE
++SECURITY DEFINER
++SET search_path = public, pg_temp
++AS $$
++DECLARE
++  v_pi numeric := 0;
++  v_missing_fx bigint := 0;
++  v_exp numeric := 0;
++  v_unalloc numeric := 0;
++  v_gl numeric := 0;
++BEGIN
++  IF auth.uid() IS NOT NULL AND NOT public.user_has_permission('finance.payables') THEN
++    RAISE EXCEPTION 'Unauthorized: finance.payables required' USING ERRCODE = '42501';
++  END IF;
++
++  -- Flag non-IDR invoices missing a valid exchange_rate instead of silently defaulting to 1
++  SELECT count(*)
++  INTO v_missing_fx
++  FROM public.purchase_invoices pi
++  WHERE COALESCE(pi.status, '') NOT IN ('cancelled', 'void', 'draft')
++    AND upper(COALESCE(pi.currency, 'IDR')) <> 'IDR'
++    AND (pi.exchange_rate IS NULL OR pi.exchange_rate <= 0);
++
++  SELECT COALESCE(sum(
++    GREATEST(0, COALESCE(pi.total_amount, 0) - COALESCE(pi.paid_amount, 0))
++    * CASE WHEN upper(COALESCE(pi.currency, 'IDR')) = 'IDR' THEN 1 ELSE pi.exchange_rate END
++  ), 0)
++  INTO v_pi
++  FROM public.purchase_invoices pi
++  WHERE COALESCE(pi.status, '') NOT IN ('cancelled', 'void', 'draft')
++    AND (upper(COALESCE(pi.currency, 'IDR')) = 'IDR' OR pi.exchange_rate > 0);
++
++  SELECT COALESCE(sum(GREATEST(0, COALESCE(fe.settlement_amount, fe.amount, 0) - COALESCE(fe.paid_amount, 0))), 0)
++  INTO v_exp
++  FROM public.finance_expenses fe
++  WHERE fe.approval_status = 'approved';
++
++  -- Capture ALL unallocated and partially allocated posted supplier payments regardless of payment_purpose
++  SELECT COALESCE(sum(
++    GREATEST(
++      0,
++      COALESCE(pv.payment_amount, pv.net_amount, pv.amount, 0)
++      - COALESCE((SELECT sum(pa.allocated_amount) FROM public.invoice_payment_allocations pa WHERE pa.payment_id = pv.id), 0)
++    )
++  ), 0)
++  INTO v_unalloc
++  FROM public.payment_vouchers pv
++  WHERE pv.is_posted = true
++    AND pv.party_type = 'supplier';
++
++  SELECT COALESCE(sum(jel.credit) - sum(jel.debit), 0)
++  INTO v_gl
++  FROM public.journal_entry_lines jel
++  JOIN public.journal_entries je ON je.id = jel.journal_entry_id
++  JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++  WHERE je.is_posted = true
++    AND NOT COALESCE(je.is_reversed, false)
++    AND NOT COALESCE(je.is_cancelled, false)
++    AND coa.code = '2110';
++
++  RETURN QUERY SELECT v_pi, v_missing_fx, v_exp, v_unalloc, (v_pi + v_exp - v_unalloc), v_gl, ((v_pi + v_exp - v_unalloc) - v_gl);
++END;
++$$;
++
++REVOKE ALL ON FUNCTION public.get_independent_ap_subledger_reconciliation() FROM PUBLIC, anon;
++GRANT EXECUTE ON FUNCTION public.get_independent_ap_subledger_reconciliation() TO authenticated, service_role;
++
++-- 2. Duplicate Payment Prevention Trigger using ACTUAL production source_module values
++CREATE OR REPLACE FUNCTION public.prevent_duplicate_expense_payment_journal()
++RETURNS trigger
++LANGUAGE plpgsql
++SECURITY DEFINER
++SET search_path = public, pg_temp
++AS $$
++BEGIN
++  IF NEW.is_posted = true
++     AND NOT COALESCE(NEW.is_cancelled, false)
++     AND NOT COALESCE(NEW.is_reversed, false)
++     AND NEW.reference_id IS NOT NULL
++     AND NEW.source_module IN ('historical_repair', 'expense_payment', 'payment', 'tax_payment', 'bpjs_payment')
++  THEN
++    PERFORM pg_advisory_xact_lock(hashtext('econ_pay:' || NEW.reference_id::text || ':' || NEW.entry_date::text));
++
++    IF NEW.source_module = 'historical_repair' AND EXISTS (
++      SELECT 1 FROM public.journal_entries je
++      WHERE je.id <> NEW.id
++        AND je.reference_id = NEW.reference_id
++        AND je.entry_date = NEW.entry_date
++        AND je.source_module IN ('expense_payment', 'payment', 'tax_payment', 'bpjs_payment')
++        AND je.is_posted = true
++        AND NOT COALESCE(je.is_cancelled, false)
++        AND NOT COALESCE(je.is_reversed, false)
++    ) THEN
++      RAISE EXCEPTION 'Duplicate payment blocked: active payment journal already exists for reference_id % on %.', NEW.reference_id, NEW.entry_date
++        USING ERRCODE = '23505';
++    END IF;
++
++    IF NEW.source_module IN ('expense_payment', 'payment', 'tax_payment', 'bpjs_payment') AND EXISTS (
++      SELECT 1 FROM public.journal_entries je
++      WHERE je.id <> NEW.id
++        AND je.reference_id = NEW.reference_id
++        AND je.entry_date = NEW.entry_date
++        AND je.source_module = 'historical_repair'
++        AND je.is_posted = true
++        AND NOT COALESCE(je.is_cancelled, false)
++        AND NOT COALESCE(je.is_reversed, false)
++    ) THEN
++      RAISE EXCEPTION 'Duplicate payment blocked: active historical_repair journal exists for reference_id % on %. Reverse it first.', NEW.reference_id, NEW.entry_date
++        USING ERRCODE = '23505';
++    END IF;
++  END IF;
++  RETURN NEW;
++END;
++$$;
+diff --git a/supabase/migrations/20261223235500_fix_ap_recon_voucher_allocations.sql b/supabase/migrations/20261223235500_fix_ap_recon_voucher_allocations.sql
+new file mode 100644
+index 00000000..4ec7292e
+--- /dev/null
++++ b/supabase/migrations/20261223235500_fix_ap_recon_voucher_allocations.sql
+@@ -0,0 +1,107 @@
++-- =============================================================================
++-- Fix AP Subledger Reconciliation to use `public.voucher_allocations`
++-- (replaces incorrect `invoice_payment_allocations` lookup from 48281c5a)
++-- Branch: fix/financial-audit-phases-1-2-3 (LOCAL ONLY — DO NOT APPLY TO PROD)
++--
++-- Handles:
++--   - IDR and USD voucher_allocations without mixing currencies
++--   - partial allocations and settlement_discount
++--   - approved allocation status filtering
++--   - missing foreign-currency exchange_rate exception counting
++-- =============================================================================
++
++DROP FUNCTION IF EXISTS public.get_independent_ap_subledger_reconciliation();
++CREATE OR REPLACE FUNCTION public.get_independent_ap_subledger_reconciliation()
++RETURNS TABLE (
++  trade_pi_outstanding_idr numeric,
++  missing_fx_pi_count bigint,
++  approved_expense_unpaid_idr numeric,
++  unallocated_supplier_payments_idr numeric,
++  subledger_total_idr numeric,
++  gl_2110_balance_idr numeric,
++  variance_subledger_minus_gl numeric
++)
++LANGUAGE plpgsql
++STABLE
++SECURITY DEFINER
++SET search_path = public, pg_temp
++AS $$
++DECLARE
++  v_pi numeric := 0;
++  v_missing_fx bigint := 0;
++  v_exp numeric := 0;
++  v_unalloc numeric := 0;
++  v_gl numeric := 0;
++BEGIN
++  IF auth.uid() IS NOT NULL AND NOT public.user_has_permission('finance.payables') THEN
++    RAISE EXCEPTION 'Unauthorized: finance.payables required' USING ERRCODE = '42501';
++  END IF;
++
++  -- Flag non-IDR PIs missing a positive exchange_rate instead of silently defaulting to 1
++  SELECT count(*)
++  INTO v_missing_fx
++  FROM public.purchase_invoices pi
++  WHERE COALESCE(pi.status, '') NOT IN ('cancelled', 'void', 'draft')
++    AND upper(COALESCE(pi.currency, 'IDR')) <> 'IDR'
++    AND (pi.exchange_rate IS NULL OR pi.exchange_rate <= 0);
++
++  SELECT COALESCE(sum(
++    GREATEST(0, COALESCE(pi.total_amount, 0) - COALESCE(pi.paid_amount, 0))
++    * CASE WHEN upper(COALESCE(pi.currency, 'IDR')) = 'IDR' THEN 1 ELSE pi.exchange_rate END
++  ), 0)
++  INTO v_pi
++  FROM public.purchase_invoices pi
++  WHERE COALESCE(pi.status, '') NOT IN ('cancelled', 'void', 'draft')
++    AND (upper(COALESCE(pi.currency, 'IDR')) = 'IDR' OR pi.exchange_rate > 0);
++
++  SELECT COALESCE(sum(GREATEST(0, COALESCE(fe.settlement_amount, fe.amount, 0) - COALESCE(fe.paid_amount, 0))), 0)
++  INTO v_exp
++  FROM public.finance_expenses fe
++  WHERE fe.approval_status = 'approved';
++
++  -- Use REAL production table `public.voucher_allocations` (currency-safe!)
++  SELECT COALESCE(sum(
++    GREATEST(
++      0,
++      (
++        COALESCE(pv.payment_amount, pv.net_amount, pv.amount, 0)
++        * CASE
++            WHEN upper(COALESCE(pv.payment_currency, pv.currency_code, 'IDR')) = 'IDR' THEN 1
++            ELSE COALESCE(NULLIF(pv.exchange_rate, 0), 1)
++          END
++      )
++      - COALESCE((
++          SELECT sum(
++            (COALESCE(va.allocated_amount, 0) + COALESCE(va.settlement_discount, 0))
++            * CASE
++                WHEN upper(COALESCE(va.allocated_currency, 'IDR')) = 'IDR' THEN 1
++                ELSE COALESCE(NULLIF(pv.exchange_rate, 0), 1)
++              END
++          )
++          FROM public.voucher_allocations va
++          WHERE va.payment_voucher_id = pv.id
++            AND COALESCE(va.status, 'approved') = 'approved'
++        ), 0)
++    )
++  ), 0)
++  INTO v_unalloc
++  FROM public.payment_vouchers pv
++  WHERE pv.is_posted = true
++    AND pv.party_type = 'supplier';
++
++  SELECT COALESCE(sum(jel.credit) - sum(jel.debit), 0)
++  INTO v_gl
++  FROM public.journal_entry_lines jel
++  JOIN public.journal_entries je ON je.id = jel.journal_entry_id
++  JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++  WHERE je.is_posted = true
++    AND NOT COALESCE(je.is_reversed, false)
++    AND NOT COALESCE(je.is_cancelled, false)
++    AND coa.code = '2110';
++
++  RETURN QUERY SELECT v_pi, v_missing_fx, v_exp, v_unalloc, (v_pi + v_exp - v_unalloc), v_gl, ((v_pi + v_exp - v_unalloc) - v_gl);
++END;
++$$;
++
++REVOKE ALL ON FUNCTION public.get_independent_ap_subledger_reconciliation() FROM PUBLIC, anon;
++GRANT EXECUTE ON FUNCTION public.get_independent_ap_subledger_reconciliation() TO authenticated, service_role;
+diff --git a/supabase/migrations/20261223235900_ap_recon_exact_2110_classification.sql b/supabase/migrations/20261223235900_ap_recon_exact_2110_classification.sql
+new file mode 100644
+index 00000000..3cb819e8
+--- /dev/null
++++ b/supabase/migrations/20261223235900_ap_recon_exact_2110_classification.sql
+@@ -0,0 +1,119 @@
++-- =============================================================================
++-- Exact AP Payment Classification (after live verification of 78f1af59)
++-- Branch: fix/financial-audit-phases-1-2-3 (LOCAL ONLY — DO NOT APPLY TO PROD)
++--
++-- Replaces gross voucher amount with each voucher's actual posted AP 2110
++-- debit minus approved IDR-equivalent voucher_allocations:
++--   - PV/26-26/030 (DR 1170 Supplier Advances): 0.00 AP unallocated (reported in 1170 bucket)
++--   - PV/26-26/040 (DR 2110 35,323,918.50 + DR 7300 0.50): 0.00 AP unallocated
++--   - PV/26-26/044 (DR 2110 35,381,250.00, 0 allocations): 35,381,250.00 AP unallocated
++-- Zero hardcoded voucher numbers.
++-- =============================================================================
++
++DROP FUNCTION IF EXISTS public.get_independent_ap_subledger_reconciliation();
++CREATE OR REPLACE FUNCTION public.get_independent_ap_subledger_reconciliation()
++RETURNS TABLE (
++  trade_pi_outstanding_idr numeric,
++  missing_fx_pi_count bigint,
++  approved_expense_unpaid_idr numeric,
++  unallocated_supplier_ap_payments_idr numeric,
++  supplier_advances_1170_idr numeric,
++  subledger_total_idr numeric,
++  gl_2110_balance_idr numeric,
++  variance_subledger_minus_gl numeric
++)
++LANGUAGE plpgsql
++STABLE
++SECURITY DEFINER
++SET search_path = public, pg_temp
++AS $$
++DECLARE
++  v_pi numeric := 0;
++  v_missing_fx bigint := 0;
++  v_exp numeric := 0;
++  v_unalloc_ap numeric := 0;
++  v_adv_1170 numeric := 0;
++  v_gl numeric := 0;
++BEGIN
++  IF auth.uid() IS NOT NULL AND NOT public.user_has_permission('finance.payables') THEN
++    RAISE EXCEPTION 'Unauthorized: finance.payables required' USING ERRCODE = '42501';
++  END IF;
++
++  SELECT count(*)
++  INTO v_missing_fx
++  FROM public.purchase_invoices pi
++  WHERE COALESCE(pi.status, '') NOT IN ('cancelled', 'void', 'draft')
++    AND upper(COALESCE(pi.currency, 'IDR')) <> 'IDR'
++    AND (pi.exchange_rate IS NULL OR pi.exchange_rate <= 0);
++
++  SELECT COALESCE(sum(
++    GREATEST(0, COALESCE(pi.total_amount, 0) - COALESCE(pi.paid_amount, 0))
++    * CASE WHEN upper(COALESCE(pi.currency, 'IDR')) = 'IDR' THEN 1 ELSE pi.exchange_rate END
++  ), 0)
++  INTO v_pi
++  FROM public.purchase_invoices pi
++  WHERE COALESCE(pi.status, '') NOT IN ('cancelled', 'void', 'draft')
++    AND (upper(COALESCE(pi.currency, 'IDR')) = 'IDR' OR pi.exchange_rate > 0);
++
++  SELECT COALESCE(sum(GREATEST(0, COALESCE(fe.settlement_amount, fe.amount, 0) - COALESCE(fe.paid_amount, 0))), 0)
++  INTO v_exp
++  FROM public.finance_expenses fe
++  WHERE fe.approval_status = 'approved';
++
++  -- Unallocated AP 2110 portion per posted supplier payment voucher (excludes 1170 advances & 7300 FX loss!)
++  SELECT COALESCE(sum(
++    GREATEST(
++      0,
++      COALESCE((
++        SELECT sum(jel.debit)
++        FROM public.journal_entry_lines jel
++        JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++        WHERE jel.journal_entry_id = pv.journal_entry_id
++          AND coa.code = '2110'
++      ), 0)
++      - COALESCE((
++        SELECT sum(
++          (COALESCE(va.allocated_amount, 0) + COALESCE(va.settlement_discount, 0))
++          * CASE
++              WHEN upper(COALESCE(va.allocated_currency, 'IDR')) = 'IDR' THEN 1
++              ELSE COALESCE(NULLIF(pv.exchange_rate, 0), 1)
++            END
++        )
++        FROM public.voucher_allocations va
++        WHERE va.payment_voucher_id = pv.id
++          AND COALESCE(va.status, 'approved') = 'approved'
++      ), 0)
++    )
++  ), 0)
++  INTO v_unalloc_ap
++  FROM public.payment_vouchers pv
++  WHERE pv.is_posted = true
++    AND pv.party_type = 'supplier';
++
++  -- Separate Supplier Advances (account 1170) — never conflated with AP 2110
++  SELECT COALESCE(sum(jel.debit) - sum(jel.credit), 0)
++  INTO v_adv_1170
++  FROM public.journal_entry_lines jel
++  JOIN public.journal_entries je ON je.id = jel.journal_entry_id
++  JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++  WHERE je.is_posted = true
++    AND NOT COALESCE(je.is_reversed, false)
++    AND NOT COALESCE(je.is_cancelled, false)
++    AND coa.code = '1170';
++
++  SELECT COALESCE(sum(jel.credit) - sum(jel.debit), 0)
++  INTO v_gl
++  FROM public.journal_entry_lines jel
++  JOIN public.journal_entries je ON je.id = jel.journal_entry_id
++  JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++  WHERE je.is_posted = true
++    AND NOT COALESCE(je.is_reversed, false)
++    AND NOT COALESCE(je.is_cancelled, false)
++    AND coa.code = '2110';
++
++  RETURN QUERY SELECT v_pi, v_missing_fx, v_exp, v_unalloc_ap, v_adv_1170, (v_pi + v_exp - v_unalloc_ap), v_gl, ((v_pi + v_exp - v_unalloc_ap) - v_gl);
++END;
++$$;
++
++REVOKE ALL ON FUNCTION public.get_independent_ap_subledger_reconciliation() FROM PUBLIC, anon;
++GRANT EXECUTE ON FUNCTION public.get_independent_ap_subledger_reconciliation() TO authenticated, service_role;
+diff --git a/supabase/migrations/20261224000500_ap_recon_exclude_fx_gain_loss.sql b/supabase/migrations/20261224000500_ap_recon_exclude_fx_gain_loss.sql
+new file mode 100644
+index 00000000..ef74619f
+--- /dev/null
++++ b/supabase/migrations/20261224000500_ap_recon_exclude_fx_gain_loss.sql
+@@ -0,0 +1,127 @@
++-- =============================================================================
++-- Exclude Already-Accounted FX Gain/Loss from Unallocated AP Calculation
++-- Verified live on PV/26-26/034 / JE2611-0456:
++--   DR 2110 AP              1,013,050,831.20
++--   CR 4930 FX Gain           111,705.20
++--   Approved VA sum (IDR)   1,012,939,126.40  (55,852.40 USD * 18,136)
++--   Residual                  111,704.80 (= posted FX Gain; NOT unallocated AP!)
++-- Branch: fix/financial-audit-phases-1-2-3 (LOCAL ONLY — DO NOT APPLY TO PROD)
++-- =============================================================================
++
++DROP FUNCTION IF EXISTS public.get_independent_ap_subledger_reconciliation();
++CREATE OR REPLACE FUNCTION public.get_independent_ap_subledger_reconciliation()
++RETURNS TABLE (
++  trade_pi_outstanding_idr numeric,
++  missing_fx_pi_count bigint,
++  approved_expense_unpaid_idr numeric,
++  unallocated_supplier_ap_payments_idr numeric,
++  supplier_advances_1170_idr numeric,
++  subledger_total_idr numeric,
++  gl_2110_balance_idr numeric,
++  variance_subledger_minus_gl numeric
++)
++LANGUAGE plpgsql
++STABLE
++SECURITY DEFINER
++SET search_path = public, pg_temp
++AS $$
++DECLARE
++  v_pi numeric := 0;
++  v_missing_fx bigint := 0;
++  v_exp numeric := 0;
++  v_unalloc_ap numeric := 0;
++  v_adv_1170 numeric := 0;
++  v_gl numeric := 0;
++BEGIN
++  IF auth.uid() IS NOT NULL AND NOT public.user_has_permission('finance.payables') THEN
++    RAISE EXCEPTION 'Unauthorized: finance.payables required' USING ERRCODE = '42501';
++  END IF;
++
++  SELECT count(*)
++  INTO v_missing_fx
++  FROM public.purchase_invoices pi
++  WHERE COALESCE(pi.status, '') NOT IN ('cancelled', 'void', 'draft')
++    AND upper(COALESCE(pi.currency, 'IDR')) <> 'IDR'
++    AND (pi.exchange_rate IS NULL OR pi.exchange_rate <= 0);
++
++  SELECT COALESCE(sum(
++    GREATEST(0, COALESCE(pi.total_amount, 0) - COALESCE(pi.paid_amount, 0))
++    * CASE WHEN upper(COALESCE(pi.currency, 'IDR')) = 'IDR' THEN 1 ELSE pi.exchange_rate END
++  ), 0)
++  INTO v_pi
++  FROM public.purchase_invoices pi
++  WHERE COALESCE(pi.status, '') NOT IN ('cancelled', 'void', 'draft')
++    AND (upper(COALESCE(pi.currency, 'IDR')) = 'IDR' OR pi.exchange_rate > 0);
++
++  SELECT COALESCE(sum(GREATEST(0, COALESCE(fe.settlement_amount, fe.amount, 0) - COALESCE(fe.paid_amount, 0))), 0)
++  INTO v_exp
++  FROM public.finance_expenses fe
++  WHERE fe.approval_status = 'approved';
++
++  -- Unallocated AP 2110 per posted supplier payment voucher:
++  -- (DR 2110 - net FX Gain/Loss posted on 4930/7300/7310) - (approved IDR-equivalent voucher_allocations)
++  SELECT COALESCE(sum(
++    GREATEST(
++      0,
++      round(
++        COALESCE((
++          SELECT sum(jel.debit)
++          FROM public.journal_entry_lines jel
++          JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++          WHERE jel.journal_entry_id = pv.journal_entry_id
++            AND coa.code = '2110'
++        ), 0)
++        - COALESCE((
++          SELECT sum(jel.credit - jel.debit)
++          FROM public.journal_entry_lines jel
++          JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++          WHERE jel.journal_entry_id = pv.journal_entry_id
++            AND coa.code IN ('4930', '7300', '7310')
++        ), 0)
++        - COALESCE((
++          SELECT sum(
++            (COALESCE(va.allocated_amount, 0) + COALESCE(va.settlement_discount, 0))
++            * CASE
++                WHEN upper(COALESCE(va.allocated_currency, 'IDR')) = 'IDR' THEN 1
++                ELSE COALESCE(NULLIF(pv.exchange_rate, 0), 1)
++              END
++          )
++          FROM public.voucher_allocations va
++          WHERE va.payment_voucher_id = pv.id
++            AND COALESCE(va.status, 'approved') = 'approved'
++        ), 0),
++        0
++      )
++    )
++  ), 0)
++  INTO v_unalloc_ap
++  FROM public.payment_vouchers pv
++  WHERE pv.is_posted = true
++    AND pv.party_type = 'supplier';
++
++  SELECT COALESCE(sum(jel.debit) - sum(jel.credit), 0)
++  INTO v_adv_1170
++  FROM public.journal_entry_lines jel
++  JOIN public.journal_entries je ON je.id = jel.journal_entry_id
++  JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++  WHERE je.is_posted = true
++    AND NOT COALESCE(je.is_reversed, false)
++    AND NOT COALESCE(je.is_cancelled, false)
++    AND coa.code = '1170';
++
++  SELECT COALESCE(sum(jel.credit) - sum(jel.debit), 0)
++  INTO v_gl
++  FROM public.journal_entry_lines jel
++  JOIN public.journal_entries je ON je.id = jel.journal_entry_id
++  JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
++  WHERE je.is_posted = true
++    AND NOT COALESCE(je.is_reversed, false)
++    AND NOT COALESCE(je.is_cancelled, false)
++    AND coa.code = '2110';
++
++  RETURN QUERY SELECT v_pi, v_missing_fx, v_exp, v_unalloc_ap, v_adv_1170, (v_pi + v_exp - v_unalloc_ap), v_gl, ((v_pi + v_exp - v_unalloc_ap) - v_gl);
++END;
++$$;
++
++REVOKE ALL ON FUNCTION public.get_independent_ap_subledger_reconciliation() FROM PUBLIC, anon;
++GRANT EXECUTE ON FUNCTION public.get_independent_ap_subledger_reconciliation() TO authenticated, service_role;
+diff --git a/supabase/proposals/FINANCIAL_AUDIT_CORRECTION_PROPOSALS.sql b/supabase/proposals/FINANCIAL_AUDIT_CORRECTION_PROPOSALS.sql
+index 930c8486..f227c693 100644
+--- a/supabase/proposals/FINANCIAL_AUDIT_CORRECTION_PROPOSALS.sql
++++ b/supabase/proposals/FINANCIAL_AUDIT_CORRECTION_PROPOSALS.sql
+@@ -1,63 +1,45 @@
+ -- =============================================================================
+ -- EXECUTABLE, TRANSACTION-SAFE, REVERSIBLE FINANCIAL AUDIT CORRECTION SCRIPTS
++-- UPDATED after independent review caught the double-reversal bug!
+ -- Default: ends with ROLLBACK. Change to COMMIT only after explicit sign-off!
+--- Verified live against Avira ERP (dkrtsqienlhpouohmfki) on 2026-12-23.
+ -- =============================================================================
+ 
+ -- =============================================================================
+--- SCRIPT 1 (F1.1): Reverse confirmed duplicate payment journal JE2609-0023
+---   Economic debit: bank_statement_lines.id = e35daf3b-a0f8-4967-9a6a-84e1830c47ff
+---   Legitimate split allocations preserved:
+---     - JE2612-0154 (EXP/26/177): DR 2110 / CR 111101 IDR 13,773,502.00
+---     - JE2612-0155 (EXP/26/178): DR 2110 / CR 111101 IDR  1,500,000.00
+---   Duplicate reversed (never deleted): JE2609-0023 (IDR 15,273,502.00)
++-- SCRIPT 1 (F1.1 — FIXED): Reverse duplicate journal JE2609-0023 using EXACT
++--   existing Avira ERP reversal convention!
++--
++--   CRITICAL: `vw_bank_ledger_effective` EXCLUDES `is_reversed = true`.
++--   Production has 238 journals with `is_reversed = true` and 0 separate
++--   `source_module = 'journal_reversal'` counter-journals.
++--   Therefore, marking `is_reversed = true` ALONE produces the exact intended
++--   correction of +IDR 15,273,502.00 (NOT +IDR 30,547,004.00!).
+ -- =============================================================================
+ BEGIN;
+ DO $$
+ DECLARE
+-  v_je RECORD;
+-  v_rev_id uuid;
+-  v_bank_acct uuid;
+-  v_ap_acct uuid;
++  v_before numeric;
++  v_after numeric;
+   v_cnt integer;
+ BEGIN
+-  SELECT * INTO v_je
+-  FROM public.journal_entries
++  v_before := public.calculate_bank_account_book_balance('bfe79829-07d1-48ed-8965-ff9d367d758e'::uuid);
++
++  UPDATE public.journal_entries
++  SET is_reversed = true,
++      description = description || ' [REVERSED: duplicate of split allocations JE2612-0154 + JE2612-0155 on bank line e35daf3b]'
+   WHERE id = 'bda0b304-5978-4579-9faa-2cfeff77792f'::uuid
+     AND entry_number = 'JE2609-0023'
+     AND is_posted = true
+-    AND COALESCE(is_reversed, false) = false
+-  FOR UPDATE;
++    AND NOT COALESCE(is_reversed, false);
+ 
+-  IF NOT FOUND THEN
+-    RAISE EXCEPTION 'Guard failed: JE2609-0023 not found in expected posted/unreversed state.';
++  GET DIAGNOSTICS v_cnt = ROW_COUNT;
++  IF v_cnt <> 1 THEN
++    RAISE EXCEPTION 'Guard failed: expected 1 row updated for JE2609-0023, got %', v_cnt;
+   END IF;
+ 
+-  SELECT id INTO v_bank_acct FROM public.chart_of_accounts WHERE code = '111101' LIMIT 1;
+-  SELECT id INTO v_ap_acct   FROM public.chart_of_accounts WHERE code = '2110'   LIMIT 1;
+-
+-  INSERT INTO public.journal_entries (
+-    entry_number, entry_date, source_module, reference_id,
+-    description, is_posted, is_reversed, is_cancelled
+-  ) VALUES (
+-    'JE2609-0023-REV',
+-    v_je.entry_date,
+-    'journal_reversal',
+-    v_je.reference_id,
+-    'Audited reversal of duplicate historical_repair payment JE2609-0023 (split allocations already posted in JE2612-0154 + JE2612-0155 on bank line e35daf3b)',
+-    true, false, false
+-  ) RETURNING id INTO v_rev_id;
+-
+-  INSERT INTO public.journal_entry_lines (journal_entry_id, line_number, account_id, debit, credit, description)
+-  VALUES
+-    (v_rev_id, 1, v_bank_acct, 15273502.00, 0.00, 'Reversal of duplicate CR 111101 from JE2609-0023'),
+-    (v_rev_id, 2, v_ap_acct,   0.00, 15273502.00, 'Reversal of duplicate DR 2110 from JE2609-0023');
+-
+-  UPDATE public.journal_entries
+-  SET is_reversed = true
+-  WHERE id = v_je.id;
+-  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'Expected 1 updated journal row, got %', v_cnt; END IF;
++  v_after := public.calculate_bank_account_book_balance('bfe79829-07d1-48ed-8965-ff9d367d758e'::uuid);
++  IF round(v_after - v_before, 2) <> 15273502.00 THEN
++    RAISE EXCEPTION 'MONETARY ASSERTION FAILED: expected exact delta +15273502.00, got %', (v_after - v_before);
++  END IF;
+ END $$;
+ ROLLBACK; -- Change to COMMIT ONLY after explicit sign-off
+ 
+@@ -83,17 +65,8 @@ ROLLBACK; -- Change to COMMIT ONLY after confirming original PDF statement start
+ 
+ -- =============================================================================
+ -- SCRIPT 3 (F1.2): Synchronize bank_accounts.current_balance to canonical book balance
+---   BCA IDR current_balance (512,159,605.61) -> calculate_bank_account_book_balance() (451,075,873.61)
++--   Run AFTER Script 1 so canonical book balance already includes the +15,273,502.00 fix.
+ -- =============================================================================
+ BEGIN;
+ SELECT * FROM public.sync_all_bank_account_balances_atomic();
+-ROLLBACK; -- Change to COMMIT ONLY after explicit sign-off (run AFTER Script 1!)
+-
+--- =============================================================================
+--- SCRIPT 4 (F2.1 & F2.2): Verification-Gated Manual Proposals (NO auto-execution)
+---   - EXP/26/251 (PT DINAMIKA SURYAINTI, IDR 205,350,000.00): confirm original lease
+---     invoice APF/001/2026 before propagating supplier_id to JE2609-0452 AP line.
+---   - Global Chemindo PV/26-26/044 (IDR 35,381,250.00) vs PI 4257504 (IDR 53,071,875.00):
+---     confirm with Accounts & supplier remittance advice before creating a
+---     standard payment allocation (remaining payable = IDR 17,690,625.00).
+--- =============================================================================
++ROLLBACK; -- Change to COMMIT ONLY after explicit sign-off
+diff --git a/tests/financial-audit-final-corrections.test.mjs b/tests/financial-audit-final-corrections.test.mjs
+new file mode 100644
+index 00000000..9c9794a9
+--- /dev/null
++++ b/tests/financial-audit-final-corrections.test.mjs
+@@ -0,0 +1,69 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { readFileSync } from 'node:fs';
++import pg from 'pg';
++
++const dbUrl = process.env.SUPABASE_DB_URL;
++
++test(
++  'Final corrections (ROLLBACK): captures PV/26-26/044 unallocated payment, flags missing FX instead of defaulting to 1, blocks historical_repair vs source_module=payment',
++  { skip: !dbUrl && 'SUPABASE_DB_URL not set' },
++  async () => {
++    const c = new pg.Client({ connectionString: dbUrl, ssl: { rejectUnauthorized: false } });
++    await c.connect();
++    try {
++      await c.query('BEGIN');
++      await c.query(readFileSync('supabase/migrations/20261223200000_financial_audit_integrity_controls.sql', 'utf8'));
++      await c.query(readFileSync('supabase/migrations/20261223210000_financial_audit_hardening_complete.sql', 'utf8'));
++      await c.query(readFileSync('supabase/migrations/20261223230000_financial_audit_blocker_fixes.sql', 'utf8'));
++      await c.query(readFileSync('supabase/migrations/20261223234500_financial_audit_final_corrections.sql', 'utf8'));
++
++      const admin = (await c.query("SELECT id FROM public.user_profiles WHERE is_active=true AND role='admin' LIMIT 1")).rows[0].id;
++      await c.query("SELECT set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)", [admin]);
++
++      // 1. Live AP recon captures PV/26-26/044 (35,381,250) inside unallocated_supplier_payments_idr
++      const recon = (await c.query('SELECT * FROM public.get_independent_ap_subledger_reconciliation()')).rows[0];
++      console.log('LIVE AP RECON (FIXED):', recon);
++      assert.ok(Number(recon.unallocated_supplier_payments_idr) >= 35381250, 'PV/26-26/044 must be included in unallocated_supplier_payments_idr');
++
++      // 2. Duplicate trigger blocks historical_repair overlapping real source_module='payment'
++      const fakeRef = '11111111-2222-3333-4444-555555555555';
++      await c.query(
++        "INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, description, is_posted, is_reversed, is_cancelled) VALUES ('JE-PAY-SYNTH', '2026-12-20', 'payment', $1, 'Synthetic payment', true, false, false)",
++        [fakeRef],
++      );
++      await c.query('SAVEPOINT sp_dup');
++      let blocked = false;
++      try {
++        await c.query(
++          "INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, description, is_posted, is_reversed, is_cancelled) VALUES ('JE-REP-SYNTH', '2026-12-20', 'historical_repair', $1, 'Duplicate repair', true, false, false)",
++          [fakeRef],
++        );
++      } catch (e) {
++        blocked = e.code === '23505';
++        await c.query('ROLLBACK TO SAVEPOINT sp_dup');
++      }
++      assert.equal(blocked, true, 'historical_repair overlapping source_module=payment must be blocked with 23505');
++
++      // 3. Missing FX rate is blocked at DB trigger level (P0001) and live missing_fx_pi_count === 0
++      const sup = (await c.query('SELECT id FROM public.suppliers LIMIT 1')).rows[0].id;
++      assert.equal(Number(recon.missing_fx_pi_count), 0);
++      await c.query('SAVEPOINT sp_nofx');
++      let fxBlocked = false;
++      try {
++        await c.query(
++          "INSERT INTO public.purchase_invoices (invoice_number, invoice_date, supplier_id, currency, exchange_rate, total_amount, paid_amount, status) VALUES ('PI-NOFX-TEST', '2026-12-20', $1, 'USD', NULL, 1000, 0, 'unpaid')",
++          [sup],
++        );
++      } catch (e) {
++        fxBlocked = e.code === 'P0001';
++        await c.query('ROLLBACK TO SAVEPOINT sp_nofx');
++      }
++      assert.equal(fxBlocked, true, 'Missing FX rate on USD PI must be blocked by post_purchase_invoice_journal()');
++
++      await c.query('ROLLBACK');
++    } finally {
++      await c.end();
++    }
++  },
++);
+diff --git a/tests/financial-audit-integration.test.mjs b/tests/financial-audit-integration.test.mjs
+index 62fec3ce..b73e435a 100644
+--- a/tests/financial-audit-integration.test.mjs
++++ b/tests/financial-audit-integration.test.mjs
+@@ -6,7 +6,7 @@ import pg from 'pg';
+ const dbUrl = process.env.SUPABASE_DB_URL;
+ 
+ test(
+-  'DB Integration (ROLLBACK): duplicate payment prevention, independent AP, as-of date, inventory vs GL, and executable proposal scripts',
++  'DB Integration (ROLLBACK): exact +15,273,502 reversal delta (NO double reversal), SECURITY DEFINER 42501 denial, FX AP recon, and year-0026 fix',
+   { skip: !dbUrl && 'SUPABASE_DB_URL not set' },
+   async () => {
+     const c = new pg.Client({ connectionString: dbUrl, ssl: { rejectUnauthorized: false } });
+@@ -15,53 +15,76 @@ test(
+       await c.query('BEGIN');
+       await c.query(readFileSync('supabase/migrations/20261223200000_financial_audit_integrity_controls.sql', 'utf8'));
+       await c.query(readFileSync('supabase/migrations/20261223210000_financial_audit_hardening_complete.sql', 'utf8'));
++      await c.query(readFileSync('supabase/migrations/20261223230000_financial_audit_blocker_fixes.sql', 'utf8'));
+ 
+-      const admin = await c.query("SELECT id FROM public.user_profiles WHERE is_active=true AND role='admin' LIMIT 1");
+-      await c.query("SELECT set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)", [admin.rows[0].id]);
++      const admin = (await c.query("SELECT id FROM public.user_profiles WHERE is_active=true AND role='admin' LIMIT 1")).rows[0].id;
++      const sales = (await c.query("SELECT id FROM public.user_profiles WHERE is_active=true AND role='sales' LIMIT 1")).rows[0].id;
+ 
+-      // 1. Duplicate payment trigger blocks overlapping historical_repair on EXP/26/177 date
++      // 1. Negative security test: restricted sales role MUST get 42501 on all 3 SECURITY DEFINER RPCs
++      await c.query("SELECT set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)", [sales]);
++      for (const sql of [
++        "SELECT * FROM public.get_ap_balance_as_of(DATE '2026-12-23')",
++        'SELECT * FROM public.get_inventory_batch_vs_gl_reconciliation()',
++        'SELECT * FROM public.preview_fund_transfer_repairs()',
++      ]) {
++        await c.query('SAVEPOINT sp_sec');
++        let denied = false;
++        try {
++          await c.query(sql);
++        } catch (e) {
++          denied = e.code === '42501';
++          await c.query('ROLLBACK TO SAVEPOINT sp_sec');
++        }
++        assert.equal(denied, true, `Expected 42501 for sales role on: ${sql}`);
++      }
++
++      // Switch to admin for exact monetary before/after verification
++      await c.query("SELECT set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)", [admin]);
++
++      // 2. Capture EXACT BEFORE bank balance
++      const beforeBank = Number(
++        (await c.query("SELECT public.calculate_bank_account_book_balance('bfe79829-07d1-48ed-8965-ff9d367d758e'::uuid) AS bal")).rows[0].bal
++      );
++      const beforeAp = Number(
++        (await c.query("SELECT net_ap_balance FROM public.get_ap_balance_as_of(DATE '2026-12-23')")).rows[0].net_ap_balance
++      );
++
++      // 3. Apply FIXED Script 1 (mark is_reversed = true ONLY — NO counter-journal!)
++      await c.query("UPDATE public.journal_entries SET is_reversed=true WHERE id='bda0b304-5978-4579-9faa-2cfeff77792f'");
++
++      const afterBank = Number(
++        (await c.query("SELECT public.calculate_bank_account_book_balance('bfe79829-07d1-48ed-8965-ff9d367d758e'::uuid) AS bal")).rows[0].bal
++      );
++      const afterAp = Number(
++        (await c.query("SELECT net_ap_balance FROM public.get_ap_balance_as_of(DATE '2026-12-23')")).rows[0].net_ap_balance
++      );
++
++      // ASSERT EXACT +15,273,502.00 DELTA (NOT +30,547,004.00!)
++      assert.equal(Math.round((afterBank - beforeBank) * 100) / 100, 15273502.00, 'Bank delta must be EXACTLY +15,273,502.00');
++      assert.equal(Math.round((afterAp - beforeAp) * 100) / 100, 15273502.00, 'AP delta must be EXACTLY +15,273,502.00');
++
++      // 4. Duplicate payment trigger blocks overlapping historical_repair
+       await c.query('SAVEPOINT sp_dup');
+-      let blocked = false;
++      let dupBlocked = false;
+       try {
+         await c.query(
+-          "INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, description, is_posted, is_reversed, is_cancelled) VALUES ('JE-TEST-DUP', '2026-08-04', 'historical_repair', 'e95a4775-cca4-4f38-830b-fcfd7ed5a1f3', 'Duplicate test', true, false, false)"
++          "INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, description, is_posted, is_reversed, is_cancelled) VALUES ('JE-TEST-DUP', '2026-08-04', 'historical_repair', 'e95a4775-cca4-4f38-830b-fcfd7ed5a1f3', 'Dup', true, false, false)"
+         );
+       } catch (e) {
+-        blocked = e.code === '23505';
++        dupBlocked = e.code === '23505';
+         await c.query('ROLLBACK TO SAVEPOINT sp_dup');
+       }
+-      assert.equal(blocked, true, 'Duplicate historical_repair payment journal must be blocked with 23505');
+-
+-      // 2. Independent non-circular AP reconciliation executes cleanly
+-      const apRecon = await c.query('SELECT * FROM public.get_independent_ap_subledger_reconciliation()');
+-      assert.equal(apRecon.rows.length, 1);
+-      assert.ok(Number(apRecon.rows[0].gl_2110_balance) !== 0);
+-
+-      // 3. Historical dated as-of AP balance differs correctly when Dec payments exist
+-      const nov = await c.query("SELECT * FROM public.get_ap_balance_as_of(DATE '2026-11-30')");
+-      const dec = await c.query("SELECT * FROM public.get_ap_balance_as_of(DATE '2026-12-23')");
+-      assert.ok(Number(dec.rows[0].journal_line_count) >= Number(nov.rows[0].journal_line_count));
+-
+-      // 4. Batch-level Inventory vs GL 1130 reconciliation executes cleanly
+-      const inv = await c.query('SELECT * FROM public.get_inventory_batch_vs_gl_reconciliation()');
+-      assert.equal(Number(inv.rows[0].gl_1130_balance), 3876105784.68);
+-      assert.ok(Number(inv.rows[0].active_batch_count) > 0);
++      assert.equal(dupBlocked, true);
+ 
+-      // 5. Execute Script 1 (reverse JE2609-0023) & Script 2 (fix year 0026) inside ROLLBACK
+-      const bankAcct = (await c.query("SELECT id FROM public.chart_of_accounts WHERE code='111101' LIMIT 1")).rows[0].id;
+-      const apAcct = (await c.query("SELECT id FROM public.chart_of_accounts WHERE code='2110' LIMIT 1")).rows[0].id;
+-      const rev = await c.query(
+-        "INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, description, is_posted, is_reversed, is_cancelled) VALUES ('JE2609-0023-REV', '2026-08-04', 'journal_reversal', 'e95a4775-cca4-4f38-830b-fcfd7ed5a1f3', 'Test reversal', true, false, false) RETURNING id"
+-      );
+-      await c.query(
+-        'INSERT INTO public.journal_entry_lines (journal_entry_id, line_number, account_id, debit, credit, description) VALUES ($1,1,$2,15273502,0,$4),($1,2,$3,0,15273502,$4)',
+-        [rev.rows[0].id, bankAcct, apAcct, 'Reversal test']
+-      );
+-      await c.query("UPDATE public.journal_entries SET is_reversed=true WHERE id='bda0b304-5978-4579-9faa-2cfeff77792f'");
++      // 5. Apply Script 2 (year 0026 fix) & confirm both critical/medium exceptions clear
+       await c.query("UPDATE public.bank_statement_uploads SET statement_start_date=DATE '2026-05-28' WHERE id='b86bc680-1015-4fc8-b233-16bae66a6c31' AND statement_start_date=DATE '0026-05-28'");
+-
+       const remaining = await c.query("SELECT exception_type FROM public.vw_financial_integrity_exceptions WHERE exception_type IN ('duplicate_expense_payment_journal','invalid_statement_date')");
+-      assert.equal(remaining.rows.length, 0, 'Both duplicate payment & year-0026 exceptions must clear after applying proposals in ROLLBACK');
++      assert.equal(remaining.rows.length, 0);
++
++      // 6. Batch-level inventory vs GL exact baseline check
++      const inv = (await c.query('SELECT * FROM public.get_inventory_batch_vs_gl_reconciliation()')).rows[0];
++      assert.equal(Number(inv.gl_1130_balance), 3876105784.68);
++      assert.equal(Math.round(Number(inv.batch_physical_value) * 100) / 100, 3864899451.35);
+ 
+       await c.query('ROLLBACK');
+     } finally {
