@@ -21,6 +21,7 @@ import {
 import { supabase } from '../../lib/supabase';
 import { showToast } from '../ToastNotification';
 import { useNavigation } from '../../contexts/NavigationContext';
+import { getSignedUrlCached, openDocumentUrlSafely } from '../../utils/signedUrlCache';
 import type { RegulatoryProfileLike, RegulatoryRuleLike } from '../../utils/importRegulatoryRules';
 import {
   CORE_PRODUCT_MATRIX_KEYS,
@@ -152,6 +153,21 @@ interface CourierPackageRow {
   status: string | null;
 }
 
+interface MessageAttachmentRow {
+  id: string;
+  gmail_message_id: string;
+  gmail_thread_id: string;
+  filename: string;
+  mime_type: string | null;
+  size_bytes: number | null;
+  file_sha256: string | null;
+  universal_document_id: string | null;
+  universal_document_version_id: string | null;
+  extraction_id: string | null;
+  status: string;
+  last_error: string | null;
+}
+
 interface LinkedPiDetail {
   id: string;
   invoice_number: string;
@@ -215,6 +231,8 @@ export function ImportShipmentsPanel({
   const [externalUploads, setExternalUploads] = useState<ExternalUploadRow[]>([]);
   const [pendingActions, setPendingActions] = useState<PendingActionRow[]>([]);
   const [communications, setCommunications] = useState<CommunicationRow[]>([]);
+  const [msgAttachments, setMsgAttachments] = useState<MessageAttachmentRow[]>([]);
+  const [showFullMsgIds, setShowFullMsgIds] = useState<Record<string, boolean>>({});
   const [couriers, setCouriers] = useState<CourierPackageRow[]>([]);
   const [linkedPis, setLinkedPis] = useState<LinkedPiDetail[]>([]);
   const [piOptions, setPiOptions] = useState<Array<{ id: string; invoice_number: string }>>([]);
@@ -245,7 +263,7 @@ export function ImportShipmentsPanel({
   const loadExtractions = useCallback(async () => {
     const { data } = await supabase
       .from('import_attachment_extractions')
-      .select('id, universal_document_id, universal_document_version_id, original_filename, detected_document_type, extraction_status, confidence, extracted_fields')
+      .select('id, universal_document_id, universal_document_version_id, original_filename, detected_document_type, extraction_status, confidence, extracted_fields, reviewed_fields')
       .order('created_at', { ascending: false });
     setExtractions((data || []) as DrawerExtractionOption[]);
   }, []);
@@ -339,7 +357,7 @@ export function ImportShipmentsPanel({
     });
 
     try {
-      const [itRes, rqRes, extRes, actRes, commRes, piLinkRes, courierRes] = await Promise.all([
+      const [itRes, rqRes, extRes, actRes, commRes, piLinkRes, courierRes, attRes] = await Promise.all([
         supabase
           .from('import_shipment_items')
           .select('*, products(product_name, product_code), product_sources(supplier_name, grade)')
@@ -374,6 +392,11 @@ export function ImportShipmentsPanel({
           .select('id, courier_name, tracking_number, dispatch_date, received_date, status')
           .eq('shipment_id', shipment.id)
           .order('created_at', { ascending: false }),
+        supabase
+          .from('import_gmail_message_attachments')
+          .select('id, gmail_message_id, gmail_thread_id, filename, mime_type, size_bytes, file_sha256, universal_document_id, universal_document_version_id, extraction_id, status, last_error')
+          .eq('shipment_id', shipment.id)
+          .order('created_at', { ascending: true }),
       ]);
 
       const loadedReqs = (rqRes.data || []) as ShipmentRequirementRow[];
@@ -382,6 +405,7 @@ export function ImportShipmentsPanel({
       setPendingActions((actRes.data || []) as PendingActionRow[]);
       setCommunications((commRes.data || []) as CommunicationRow[]);
       setCouriers((courierRes.data || []) as CourierPackageRow[]);
+      setMsgAttachments((attRes.data || []) as MessageAttachmentRow[]);
 
       setExternalUploads(
         ((extRes.data || []) as Array<Record<string, unknown>>).map((u) => {
@@ -489,40 +513,50 @@ export function ImportShipmentsPanel({
     await Promise.all([loadShipments(), loadDetail(selected)]);
   }, [selected, loadShipments, loadDetail]);
 
+  // Secure preview via existing ERP signedUrlCache.ts (handles hash-based paths,
+  // PDF magic-byte sniffing, active markup blocking & Safari blob URL rules).
   const handleOpenPreview = async (bucket: string, path: string, title: string) => {
-    const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 180);
-    if (error || !data?.signedUrl) {
-      showToast({ type: 'error', title: 'Preview unavailable', message: error?.message || 'Could not sign URL.' });
+    const resolvedUrl = await getSignedUrlCached(bucket, path, 600, { originalFilename: title });
+    if (!resolvedUrl) {
+      showToast({ type: 'error', title: 'Preview unavailable', message: 'Could not securely load this stored file version.' });
       return;
     }
     const lower = title.toLowerCase();
-    const mime = lower.endsWith('.png') ? 'image/png' : (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) ? 'image/jpeg' : 'application/pdf';
-    setPreviewDoc({ title, url: data.signedUrl, mime });
+    const mime = lower.endsWith('.png')
+      ? 'image/png'
+      : (lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.webp'))
+        ? 'image/jpeg'
+        : lower.endsWith('.pdf')
+          ? 'application/pdf'
+          : 'application/octet-stream';
+    setPreviewDoc({ title, url: resolvedUrl, mime });
   };
 
-  const handlePreviewDocId = async (universalDocId: string, filename: string) => {
-    const { data: v } = await supabase
-      .from('universal_document_versions')
-      .select('storage_bucket, storage_path')
-      .eq('document_id', universalDocId)
-      .order('version_number', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+  const handlePreviewDocId = async (universalDocId: string, filename: string, versionId?: string | null) => {
+    const q = versionId
+      ? supabase.from('universal_document_versions').select('storage_bucket, storage_path').eq('id', versionId).maybeSingle()
+      : supabase.from('universal_document_versions').select('storage_bucket, storage_path').eq('document_id', universalDocId).order('version_number', { ascending: false }).limit(1).maybeSingle();
+    const { data: v } = await q;
     if (!v?.storage_path) {
-      showToast({ type: 'info', title: 'No file', message: 'No stored file found for this document.' });
+      showToast({ type: 'info', title: 'No file', message: 'No stored file found for this document version.' });
       return;
     }
     await handleOpenPreview(v.storage_bucket || 'documents', v.storage_path, filename);
   };
 
   const handleDownload = async (bucket: string, path: string, filename: string) => {
-    const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 120);
-    if (error || !data?.signedUrl) return;
+    const resolvedUrl = await getSignedUrlCached(bucket, path, 300, { download: filename, originalFilename: filename });
+    if (!resolvedUrl) {
+      showToast({ type: 'error', title: 'Download failed', message: 'Could not fetch this file from private storage.' });
+      return;
+    }
     const a = document.createElement('a');
-    a.href = data.signedUrl;
+    a.href = resolvedUrl;
     a.download = filename;
-    a.rel = 'noopener noreferrer';
+    if (!resolvedUrl.startsWith('blob:')) a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
     a.click();
+    a.remove();
   };
 
   const handleCopyIndiaLink = async (regenerate = false) => {
@@ -555,13 +589,32 @@ export function ImportShipmentsPanel({
     setBusyKey('sync-email');
     try {
       const { data, error } = await supabase.functions.invoke('import-gmail-sync-worker', {
-        body: { mailboxEmail: 'kunal@avira.co.id', mode: 'incremental' },
+        body: { mailboxEmail: 'kunal@avira.co.id', mode: 'incremental', dryRun: false, maxMessagesPerRun: 15 },
       });
       if (error) throw error;
+      if (data?.error) throw new Error(String(data.error));
+      if (data?.skipped) {
+        showToast({ type: 'info', title: 'Sync skipped', message: String(data.reason || 'disabled') });
+        return;
+      }
+      if (data?.dryRun) {
+        showToast({ type: 'error', title: 'Sync ran in dry-run', message: 'No records were persisted. Redeploy import-gmail-sync-worker.' });
+        return;
+      }
+      if (Array.isArray(data?.writeErrors) && data.writeErrors.length > 0) {
+        showToast({
+          type: 'error',
+          title: `Partial sync (${data.writeErrors.length} error(s))`,
+          message: String(data.writeErrors[0]),
+        });
+        await refreshSelected();
+        return;
+      }
+      const rem = Number(data?.remainingInThreads || 0);
       showToast({
         type: 'success',
         title: 'Gmail Sync Completed',
-        message: `Checked ${data?.checked ?? 0} · New ${data?.ingested ?? 0} · Attachments ${data?.attachments ?? 0}`,
+        message: `Processed ${data?.processedInRun ?? 0} message(s)${rem > 0 ? ` · ${rem} remaining (click Sync again)` : ''}`,
       });
       await refreshSelected();
     } catch (e) {
@@ -930,15 +983,46 @@ export function ImportShipmentsPanel({
               <div className="px-4 py-2.5 border-b border-gray-200 flex items-center justify-between text-xs">
                 <span className="font-semibold text-gray-900 truncate">{previewDoc.title}</span>
                 <div className="flex items-center gap-2">
-                  <a href={previewDoc.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline inline-flex items-center gap-1"><ExternalLink className="w-3.5 h-3.5" /> Open</a>
+                  <button
+                    type="button"
+                    onClick={() => openDocumentUrlSafely(previewDoc.url, previewDoc.title)}
+                    className="text-blue-600 hover:underline inline-flex items-center gap-1"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Open in tab
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const a = document.createElement('a');
+                      a.href = previewDoc.url;
+                      a.download = previewDoc.title;
+                      a.click();
+                    }}
+                    className="text-gray-600 hover:underline"
+                  >
+                    Download
+                  </button>
                   <button type="button" onClick={() => setPreviewDoc(null)}><X className="w-4 h-4 text-gray-500" /></button>
                 </div>
               </div>
               <div className="flex-1 bg-gray-100">
                 {previewDoc.mime.startsWith('image/') ? (
                   <img src={previewDoc.url} alt={previewDoc.title} className="w-full h-full object-contain" />
+                ) : previewDoc.mime === 'application/pdf' ? (
+                  <object data={previewDoc.url} type="application/pdf" className="w-full h-full">
+                    <iframe src={previewDoc.url} title={previewDoc.title} className="w-full h-full border-0" />
+                  </object>
                 ) : (
-                  <iframe src={previewDoc.url} title={previewDoc.title} className="w-full h-full border-0" />
+                  <div className="h-full flex flex-col items-center justify-center gap-3 text-xs text-gray-600">
+                    <p>Inline preview is not available for this file type.</p>
+                    <button
+                      type="button"
+                      onClick={() => openDocumentUrlSafely(previewDoc.url, previewDoc.title)}
+                      className="px-3 py-1.5 bg-blue-600 text-white rounded-lg font-medium"
+                    >
+                      Download {previewDoc.title}
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -1236,6 +1320,82 @@ export function ImportShipmentsPanel({
               </>
             )}
           </div>
+
+          {/* Collapsible Cross-Document Reconciliation (read-only; never overwrites PO/PI/batch) */}
+          <details className="border-t border-gray-100 pt-3">
+            <summary className="cursor-pointer text-xs font-semibold text-gray-800 hover:text-blue-700">
+              Document Reconciliation (Invoice · Packing List · BL · Form A1/E · COA · SKI)
+            </summary>
+            <div className="mt-2 overflow-x-auto border border-gray-200 rounded-lg">
+              {(() => {
+                const keyDocs = ['COMMERCIAL INVOICE', 'PACKING LIST', 'FINAL BL', 'FORM A1', 'COA', 'SKI APPROVAL'];
+                const byType = keyDocs.map((dt) => {
+                  const req = requirements.find((r) => r.document_type.toUpperCase() === dt || (dt === 'FINAL BL' && r.document_type.toUpperCase() === 'DRAFT BL'));
+                  const links = req ? reqDocLinks.filter((l) => l.requirement_id === req.id) : [];
+                  const ext = links.length > 0 ? extractions.find((e) => e.universal_document_id === links[0].universal_document_id) : null;
+                  const ef = (ext?.extracted_fields || {}) as Record<string, unknown>;
+                  const sf = (ef.structured_fields || {}) as Record<string, string | null>;
+                  const rf = ext?.reviewed_fields || {};
+                  const pick = (k: string) => (rf[k] || sf[k] || (ef[k] != null ? String(ef[k]) : '')).trim();
+                  return {
+                    label: formatShortDocLabel(dt),
+                    status: req ? req.fulfillment_status : 'missing',
+                    batch: pick('batch_number'),
+                    hs: pick('hs_code'),
+                    invoice: pick('invoice_number') || pick('invoice_reference'),
+                    bl: pick('bl_number') || pick('bl_reference'),
+                    qty: pick('quantity') || pick('net_weight') || pick('gross_weight'),
+                  };
+                });
+                const checkRow = (label: string, vals: string[]) => {
+                  const nonEmpty = vals.filter(Boolean).map((v) => v.toLowerCase().replace(/\s+/g, ''));
+                  const unique = new Set(nonEmpty);
+                  const state = nonEmpty.length === 0 ? 'Missing' : unique.size === 1 ? 'Match' : 'Mismatch';
+                  return { label, state, vals };
+                };
+                const rows = [
+                  checkRow('Batch No.', byType.map((x) => x.batch)),
+                  checkRow('HS Code', byType.map((x) => x.hs)),
+                  checkRow('Invoice Ref', byType.map((x) => x.invoice)),
+                  checkRow('BL Ref', byType.map((x) => x.bl)),
+                  checkRow('Qty / Weight', byType.map((x) => x.qty)),
+                ];
+                return (
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-gray-50 border-b text-gray-500">
+                      <tr>
+                        <th className="px-2.5 py-1.5 text-left font-medium">Field</th>
+                        {byType.map((d) => (
+                          <th key={d.label} className="px-2 py-1.5 text-left font-medium whitespace-nowrap">
+                            {d.label}
+                            <span className="block text-[9px] font-normal text-gray-400 capitalize">{d.status}</span>
+                          </th>
+                        ))}
+                        <th className="px-2 py-1.5 text-left font-medium">Check</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {rows.map((r) => (
+                        <tr key={r.label}>
+                          <td className="px-2.5 py-1.5 font-medium text-gray-700 whitespace-nowrap">{r.label}</td>
+                          {r.vals.map((v, i) => (
+                            <td key={i} className="px-2 py-1.5 text-gray-600 whitespace-nowrap">{v || <span className="text-gray-300">—</span>}</td>
+                          ))}
+                          <td className="px-2 py-1.5 whitespace-nowrap">
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                              r.state === 'Match' ? 'bg-emerald-50 text-emerald-700'
+                                : r.state === 'Mismatch' ? 'bg-red-50 text-red-700'
+                                  : 'bg-gray-100 text-gray-500'
+                            }`}>{r.state}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                );
+              })()}
+            </div>
+          </details>
         </div>
       )}
 
@@ -1304,17 +1464,59 @@ export function ImportShipmentsPanel({
                   </div>
                   {isOpen && (
                     <div className="px-6 pb-3 space-y-2 bg-gray-50/40">
-                      {thread.messages.map((m) => (
-                        <div key={m.id} className="p-2.5 bg-white border border-gray-200 rounded-lg space-y-1">
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="font-medium text-gray-900">{m.sender_name || m.sender_email || 'Unknown'}</span>
-                            <span className="text-gray-400 tabular-nums">{m.event_at ? m.event_at.slice(0, 16).replace('T', ' ') : ''}</span>
+                      {thread.messages.map((m) => {
+                        const rawBody = m.body_text || '';
+                        const isFull = Boolean(showFullMsgIds[m.id]);
+                        // Collapse quoted history & email signatures by default
+                        const compactBody = rawBody
+                          .split(/\n(?:On .+ wrote:|From:\s|Best regards|Regards,|Warm regards|Thanks & regards|--\s*$)/i)[0]
+                          .trim();
+                        const hasMoreBody = compactBody.length < rawBody.trim().length - 10;
+                        const atts = m.gmail_message_id
+                          ? msgAttachments.filter((a) => a.gmail_message_id === m.gmail_message_id)
+                          : [];
+
+                        return (
+                          <div key={m.id} className="p-2.5 bg-white border border-gray-200 rounded-lg space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="font-medium text-gray-900">{m.sender_name || m.sender_email || 'Unknown'}</span>
+                              <span className="text-gray-400 tabular-nums">{m.event_at ? m.event_at.slice(0, 16).replace('T', ' ') : ''}</span>
+                            </div>
+                            <div className="text-[11px] text-gray-700 whitespace-pre-wrap max-h-48 overflow-y-auto">
+                              {(isFull ? rawBody : compactBody) || '(Empty body)'}
+                            </div>
+                            {hasMoreBody && (
+                              <button
+                                type="button"
+                                onClick={() => setShowFullMsgIds((prev) => ({ ...prev, [m.id]: !isFull }))}
+                                className="text-[10px] text-blue-600 hover:underline"
+                              >
+                                {isFull ? 'Compact message' : 'Show full message'}
+                              </button>
+                            )}
+                            {atts.length > 0 && (
+                              <div className="pt-1.5 border-t border-gray-100 flex flex-wrap gap-1.5">
+                                {atts.map((att) => (
+                                  <div key={att.id} className="inline-flex items-center gap-1.5 px-2 py-1 rounded border border-gray-200 bg-gray-50 text-[10px]">
+                                    <span className="font-medium text-gray-800 max-w-[180px] truncate" title={att.filename}>{att.filename}</span>
+                                    {att.size_bytes != null && <span className="text-gray-400">{Math.round(att.size_bytes / 1024)}KB</span>}
+                                    <span className={att.status === 'failed' ? 'text-red-600' : 'text-emerald-700'}>{att.status}</span>
+                                    {att.universal_document_id && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void handlePreviewDocId(att.universal_document_id!, att.filename, att.universal_document_version_id)}
+                                        className="text-blue-600 hover:underline"
+                                      >
+                                        Preview
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                          <div className="text-[11px] text-gray-700 whitespace-pre-wrap max-h-48 overflow-y-auto">
-                            {m.body_text || '(Empty body)'}
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

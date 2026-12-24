@@ -79,7 +79,7 @@ export function ImportGmailDiscoveryPanel({ canManage }: { canManage: boolean })
     setLastSyncResult(null);
     try {
       const { data, error } = await supabase.functions.invoke('import-gmail-sync-worker', {
-        body: { mailboxEmail: 'kunal@avira.co.id', mode: 'incremental' },
+        body: { mailboxEmail: 'kunal@avira.co.id', mode: 'incremental', dryRun: false, maxMessagesPerRun: 15 },
       });
       if (error) {
         const msg = error.message || 'Sync request failed.';
@@ -95,8 +95,16 @@ export function ImportGmailDiscoveryPanel({ canManage }: { canManage: boolean })
         const msg = `Skipped: ${data.reason || 'disabled'}`;
         setLastSyncResult(msg);
         showToast({ type: 'info', title: 'Gmail Sync Skipped', message: msg });
+      } else if (data?.dryRun) {
+        const msg = 'Worker ran in dry-run mode — no records persisted.';
+        setLastSyncResult(msg);
+        showToast({ type: 'error', title: 'Dry-run only', message: msg });
+      } else if (Array.isArray(data?.writeErrors) && data.writeErrors.length > 0) {
+        const msg = `Partial sync (${data.writeErrors.length} error(s)): ${data.writeErrors[0]}`;
+        setLastSyncResult(msg);
+        showToast({ type: 'error', title: 'Gmail Sync Partial Failure', message: msg });
       } else {
-        const summary = `Checked ${data?.checked ?? data?.processed ?? 0} · New ${data?.ingested ?? 0} · Attachments ${data?.attachments ?? 0}`;
+        const summary = `Processed ${data?.processedInRun ?? 0} · Threads ${data?.threadCount ?? 0}${data?.remainingInThreads ? ` · ${data.remainingInThreads} remaining (run again)` : ''}`;
         setLastSyncResult(summary);
         showToast({ type: 'success', title: 'Gmail Sync Completed', message: summary });
       }

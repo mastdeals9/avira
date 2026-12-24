@@ -40,6 +40,7 @@ export interface DrawerExtractionOption {
   extraction_status: string;
   confidence: number | null;
   extracted_fields: Record<string, unknown> | null;
+  reviewed_fields?: Record<string, string> | null;
 }
 
 export interface DocumentCellContext {
@@ -88,6 +89,7 @@ export function DocumentCellDrawer({
   const [bankResults, setBankResults] = useState<Array<{ id: string; title: string; document_type: string; current_version_id: string | null }>>([]);
   const [origStatus, setOrigStatus] = useState<string>('not_required');
   const [origNotes, setOrigNotes] = useState('');
+  const [editedFields, setEditedFields] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setSelectedExtractionId('');
@@ -516,15 +518,134 @@ export function DocumentCellDrawer({
             )}
           </div>
 
-          {/* Extracted Info */}
-          {matchingExtraction?.extracted_fields && Object.keys(matchingExtraction.extracted_fields).length > 0 && (
-            <div className="space-y-1.5">
-              <span className="text-[11px] font-semibold text-gray-700 uppercase tracking-wide">Extracted Info</span>
-              <pre className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[10px] overflow-x-auto max-h-36">
-                {JSON.stringify(matchingExtraction.extracted_fields, null, 2)}
-              </pre>
-            </div>
-          )}
+          {/* Human-Readable Structured Extraction (replaces raw JSON) */}
+          {matchingExtraction && (() => {
+            const ef = (matchingExtraction.extracted_fields || {}) as Record<string, unknown>;
+            const sf = (ef.structured_fields || {}) as Record<string, string | null>;
+            const method = String(ef.extraction_method || 'unknown');
+            const ocrErr = ef.extraction_error ? String(ef.extraction_error) : null;
+            const excerpt = ef.raw_text_excerpt ? String(ef.raw_text_excerpt) : '';
+            const fieldDefs: Array<[string, string]> = Object.entries(sf).length > 0
+              ? Object.keys(sf).map((k) => [k, k.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())])
+              : [
+                  ['invoice_number', 'Invoice / PFI No.'],
+                  ['bl_number', 'BL Number'],
+                  ['batch_number', 'Batch Number'],
+                  ['hs_code', 'HS Code'],
+                  ['manufacturer_name', 'Manufacturer'],
+                  ['mfg_date', 'Mfg Date'],
+                  ['expiry_date', 'Expiry Date'],
+                ];
+            const currentVal = (k: string) =>
+              editedFields[k] !== undefined
+                ? editedFields[k]
+                : (matchingExtraction.reviewed_fields?.[k] ?? sf[k] ?? (ef[k] != null ? String(ef[k]) : ''));
+
+            const handleSaveReviewedFields = async () => {
+              setBusy('save-fields');
+              try {
+                const merged: Record<string, string> = {};
+                for (const [k] of fieldDefs) merged[k] = currentVal(k);
+                const { error } = await supabase
+                  .from('import_attachment_extractions')
+                  .update({ reviewed_fields: merged, reviewed_at: new Date().toISOString() })
+                  .eq('id', matchingExtraction.id);
+                if (error) throw error;
+                showToast({ type: 'success', title: 'Saved', message: 'Reviewed extracted fields updated.' });
+                await onRefresh();
+              } catch (e) {
+                showToast({ type: 'error', title: 'Save failed', message: e instanceof Error ? e.message : String(e) });
+              } finally {
+                setBusy(null);
+              }
+            };
+
+            const handleReextract = async () => {
+              setBusy('reextract');
+              try {
+                const { data, error } = await supabase.functions.invoke('import-gmail-sync-worker', {
+                  body: { mailboxEmail: 'kunal@avira.co.id', mode: 'reextract', extractionId: matchingExtraction.id, dryRun: false },
+                });
+                if (error || data?.ok === false) {
+                  throw new Error(data?.extraction_error || data?.error || error?.message || 'Re-extraction failed');
+                }
+                showToast({ type: 'success', title: 'Re-extracted', message: `${data?.document_type || 'Document'} via ${data?.ocr_model_used || data?.extraction_method || 'extractor'}.` });
+                await onRefresh();
+              } catch (e) {
+                showToast({ type: 'error', title: 'Re-extraction failed', message: e instanceof Error ? e.message : String(e) });
+              } finally {
+                setBusy(null);
+              }
+            };
+
+            return (
+              <div className="space-y-2 pt-2 border-t border-gray-100">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-gray-700 uppercase tracking-wide">
+                    Extracted Fields · {matchingExtraction.detected_document_type || 'OTHER'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${ocrErr ? 'bg-red-100 text-red-700' : 'bg-slate-100 text-slate-600'}`}>
+                      {ocrErr ? 'OCR Error' : method.replace(/_/g, ' ')}
+                    </span>
+                    {canManage && (
+                      <button
+                        type="button"
+                        disabled={busy === 'reextract'}
+                        onClick={() => void handleReextract()}
+                        className="px-2 py-0.5 rounded border border-gray-200 bg-white text-[10px] font-medium hover:bg-gray-50 disabled:opacity-50"
+                      >
+                        {busy === 'reextract' ? 'Extracting…' : 'Re-extract'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {ocrErr && (
+                  <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-800">
+                    <strong>Extraction error:</strong> {ocrErr} — retry eligible after deploying updated worker.
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {fieldDefs.map(([k, label]) => (
+                    <label key={k} className="space-y-0.5">
+                      <span className="text-[10px] text-gray-500">{label}</span>
+                      <input
+                        disabled={!canManage}
+                        value={currentVal(k)}
+                        placeholder="—"
+                        onChange={(e) => setEditedFields((prev) => ({ ...prev, [k]: e.target.value }))}
+                        className="w-full px-2 py-1 border border-gray-200 rounded bg-white text-[11px] disabled:bg-gray-50"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                {canManage && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={busy === 'save-fields'}
+                      onClick={() => void handleSaveReviewedFields()}
+                      className="px-2.5 py-1 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800 disabled:opacity-50"
+                    >
+                      Save Corrections
+                    </button>
+                  </div>
+                )}
+
+                {excerpt && (
+                  <details className="text-[10px] text-gray-500">
+                    <summary className="cursor-pointer hover:text-gray-800">Source text excerpt (p.1–{String(ef.page_count || 1)})</summary>
+                    <div className="mt-1 p-2 rounded bg-slate-50 border border-slate-200 whitespace-pre-wrap max-h-28 overflow-y-auto text-gray-700">
+                      {excerpt}
+                    </div>
+                  </details>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Select from Email Attachments */}
           {canManage && context.requirementId && (

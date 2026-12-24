@@ -122,6 +122,7 @@ export function classifyBlobForInlinePreview(
 export async function createSafeBlobUrl(
   downloaded: Blob,
   path: string,
+  originalFilename?: string,
 ): Promise<{ objectUrl: string; safeInline: boolean; filename: string; mimeType: string }> {
   let headBytes: Uint8Array | undefined;
   try {
@@ -130,10 +131,11 @@ export async function createSafeBlobUrl(
   } catch {
     headBytes = undefined;
   }
-  const { safeInline, mimeType } = classifyBlobForInlinePreview(downloaded.type, path, headBytes);
+  const nameForClassify = originalFilename && originalFilename.trim() ? originalFilename.trim() : path;
+  const { safeInline, mimeType } = classifyBlobForInlinePreview(downloaded.type, nameForClassify, headBytes);
   const safeBlob = downloaded.type === mimeType ? downloaded : new Blob([downloaded], { type: mimeType });
   const objectUrl = URL.createObjectURL(safeBlob);
-  const filename = getFileNameFromPath(path);
+  const filename = originalFilename?.trim() || getFileNameFromPath(path);
   blobMeta.set(objectUrl, { safeInline, filename, mimeType });
   return { objectUrl, safeInline, filename, mimeType };
 }
@@ -145,7 +147,7 @@ export async function getSignedUrlCached(
   bucket: string,
   path: string,
   ttlSeconds: number,
-  options?: { download?: string | true },
+  options?: { download?: string | true; originalFilename?: string },
 ): Promise<string | null> {
   const downloadKey =
     typeof options?.download === 'string' ? options.download : options?.download ? '1' : '';
@@ -168,7 +170,7 @@ export async function getSignedUrlCached(
   if (bucket === 'documents') {
     const downloaded = await supabase.storage.from(bucket).download(path);
     if (!downloaded.error && downloaded.data) {
-      const created = await createSafeBlobUrl(downloaded.data, path);
+      const created = await createSafeBlobUrl(downloaded.data, path, options?.originalFilename);
       cache.set(key, {
         url: created.objectUrl,
         expiresAt: now + ttlSeconds * 1000,
@@ -205,7 +207,7 @@ export async function getSignedUrlCached(
     // returning the raw public URL, which produces a misleading NoSuchKey.
     const downloaded = await supabase.storage.from(bucket).download(path);
     if (!downloaded.error && downloaded.data) {
-      const created = await createSafeBlobUrl(downloaded.data, path);
+      const created = await createSafeBlobUrl(downloaded.data, path, options?.originalFilename);
       cache.set(key, {
         url: created.objectUrl,
         expiresAt: now + ttlSeconds * 1000,

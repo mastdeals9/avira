@@ -5,7 +5,7 @@ import pg from 'pg';
 
 test('957b9104 fixes: worker never auto-marks verified, uses empty body for attachment check, pushes fetch failures to writeErrors', () => {
   const src = readFileSync('supabase/functions/import-gmail-sync-worker/index.ts', 'utf8');
-  assert.match(src, /extraction_status:\s*'pending_review'/);
+  assert.match(src, /extraction_status:\s*failedOcr \? 'failed' : 'pending_review'/);
   assert.doesNotMatch(src, /:\s*'verified'/);
   assert.match(src, /extractAndAnalyzeDocumentBytes\(/);
   assert.match(src, /writeErrors\.push\(`thread \$\{tid\}: Gmail HTTP \$\{tRes\.status\}`\)/);

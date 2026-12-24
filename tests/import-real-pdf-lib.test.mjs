@@ -91,7 +91,7 @@ test('Gemini OCR HTTP 429 failure sets retry_eligible=true and keeps pending_rev
     fetchFn: async () => new Response('Rate limit exceeded', { status: 429 }),
   });
   assert.equal(res.retry_eligible, true);
-  assert.equal(res.extraction_error, 'Gemini OCR HTTP 429');
+  assert.match(res.extraction_error || '', /Gemini OCR .*HTTP 429/);
   assert.equal(res.extraction_status, 'pending_review');
 });
 
