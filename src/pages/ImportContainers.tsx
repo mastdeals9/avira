@@ -20,6 +20,15 @@ import {
   isImportExpenseCategory,
   calculateExpenseLandedCostAmount,
 } from '../utils/landedCost.ts';
+import {
+  type EstimatedCostEntryType,
+  type EstimatedLandedCostEntry,
+  ESTIMATED_COST_TYPE_LABELS,
+  ELIGIBLE_RECLASSIFY_CATEGORIES,
+  getActualAccountingClassification,
+  computeEstimatedCostTotals,
+  settleMatchingEstimate,
+} from '../utils/estimatedLandedCost.ts';
 import { getEffectiveExpensePostingStates, isEffectiveExpensePosting } from '../services/expensePostingLifecycle';
 
 interface Supplier {
@@ -156,6 +165,15 @@ export default function ImportContainers() {
     include_in_landed_cost: false,
   });
   const [savingLinkedEdit, setSavingLinkedEdit] = useState(false);
+  const [reclassifyingItem, setReclassifyingItem] = useState<UnifiedLinkedItem | null>(null);
+  const [reclassifyCategory, setReclassifyCategory] = useState('loading_import');
+  const [reclassifyReason, setReclassifyReason] = useState('');
+  const [savingReclassify, setSavingReclassify] = useState(false);
+  const [costEstimates, setCostEstimates] = useState<EstimatedLandedCostEntry[]>([]);
+  const [newEstimateType, setNewEstimateType] = useState<EstimatedCostEntryType>('estimated_broker');
+  const [newEstimateLabel, setNewEstimateLabel] = useState('');
+  const [newEstimateAmount, setNewEstimateAmount] = useState(0);
+  const [savingEstimate, setSavingEstimate] = useState(false);
   const [formData, setFormData] = useState({
     container_ref: '',
     supplier_id: '',
@@ -748,8 +766,133 @@ export default function ImportContainers() {
     return labels[category] || category;
   };
 
+  const estimatedCostSummary = useMemo(
+    () => computeEstimatedCostTotals(costEstimates),
+    [costEstimates]
+  );
+
+  const loadCostEstimates = async (containerId: string) => {
+    try {
+      const { data, error } = await supabase
+        .from('import_container_cost_estimates')
+        .select('*')
+        .eq('container_id', containerId)
+        .order('created_at', { ascending: true });
+      if (error) {
+        setCostEstimates([]);
+        return;
+      }
+      setCostEstimates((data || []) as EstimatedLandedCostEntry[]);
+    } catch {
+      setCostEstimates([]);
+    }
+  };
+
+  const handleAddCostEstimate = async () => {
+    if (!editingContainer || !newEstimateLabel.trim() || newEstimateAmount <= 0) {
+      showToast({ type: 'error', title: 'Incomplete entry', message: 'Enter a description and positive amount.' });
+      return;
+    }
+    setSavingEstimate(true);
+    try {
+      const { data, error } = await supabase
+        .from('import_container_cost_estimates')
+        .insert({
+          container_id: editingContainer.id,
+          entry_type: newEstimateType,
+          label: newEstimateLabel.trim(),
+          amount: newEstimateAmount,
+          settled_amount: 0,
+        })
+        .select('*')
+        .single();
+      if (error) {
+        showToast({ type: 'error', title: 'Save failed', message: error.message });
+        return;
+      }
+      setCostEstimates((prev) => [...prev, data as EstimatedLandedCostEntry]);
+      setNewEstimateLabel('');
+      setNewEstimateAmount(0);
+      showToast({ type: 'success', title: 'Added', message: `${ESTIMATED_COST_TYPE_LABELS[newEstimateType]} recorded.` });
+    } finally {
+      setSavingEstimate(false);
+    }
+  };
+
+  const handleRemoveCostEstimate = async (entry: EstimatedLandedCostEntry) => {
+    if (!editingContainer) return;
+    if (entry.settled_amount > 0) {
+      showToast({ type: 'error', title: 'Cannot remove', message: 'This estimate already has settled amounts.' });
+      return;
+    }
+    const { error } = await supabase.from('import_container_cost_estimates').delete().eq('id', entry.id);
+    if (error) {
+      showToast({ type: 'error', title: 'Delete failed', message: error.message });
+      return;
+    }
+    setCostEstimates((prev) => prev.filter((e) => e.id !== entry.id));
+  };
+
+  const handleSettleMatchingEstimatesFromExpense = async (expense: {
+    id: string;
+    voucher_number?: string | null;
+    expense_category: string;
+    amount: number;
+    approval_status?: string | null;
+  }) => {
+    const result = settleMatchingEstimate(costEstimates, expense);
+    if (!result.matchedType || result.amountSettled <= 0) return;
+    setCostEstimates(result.updatedEntries);
+    for (const updated of result.updatedEntries) {
+      const orig = costEstimates.find((o) => o.id === updated.id);
+      if (orig && orig.settled_amount !== updated.settled_amount) {
+        await supabase
+          .from('import_container_cost_estimates')
+          .update({
+            settled_amount: updated.settled_amount,
+            settled_expense_id: updated.settled_expense_id || null,
+            settled_voucher_number: updated.settled_voucher_number || null,
+            settled_at: updated.settled_at || new Date().toISOString(),
+          })
+          .eq('id', updated.id);
+      }
+    }
+  };
+
+  const handleConfirmReclassify = async () => {
+    if (!editingContainer || !reclassifyingItem) return;
+    const reason = reclassifyReason.trim();
+    if (!reason) {
+      showToast({ type: 'error', title: 'Reason required', message: 'Provide an audit reason for reclassifying this cost.' });
+      return;
+    }
+    setSavingReclassify(true);
+    try {
+      const { error } = await supabase.rpc('reclassify_import_petty_cash_cost', {
+        p_petty_cash_id: reclassifyingItem.id,
+        p_new_category: reclassifyCategory,
+        p_reason: reason,
+        p_include_in_landed_cost: true,
+      });
+      if (error) throw error;
+      setReclassifyingItem(null);
+      setReclassifyReason('');
+      await Promise.all([loadLinkedExpenses(editingContainer.id), fetchContainers()]);
+      showToast({
+        type: 'success',
+        title: 'Cost Reclassified',
+        message: `${reclassifyingItem.referenceNumber} reclassified to ${getCategoryLabel(reclassifyCategory)} with audit trail.`,
+      });
+    } catch (err: any) {
+      showToast({ type: 'error', title: 'Reclassification failed', message: err?.message || 'Unable to reclassify petty cash cost.' });
+    } finally {
+      setSavingReclassify(false);
+    }
+  };
+
   const handleEdit = async (container: ImportContainer) => {
     setEditingContainer(container);
+    void loadCostEstimates(container.id);
     await fetchAvailablePIs();
 
     // Fetch linked PIs from receiving allocations or container array
@@ -1267,7 +1410,7 @@ export default function ImportContainers() {
                               disabled={savingInclusion || !item.isCapitalizable}
                               title={
                                 !item.isCapitalizable
-                                  ? 'Regulatory operational fee (Account 5410) — excluded from inventory landed cost'
+                                  ? getActualAccountingClassification(item.category, isChecked, getCategoryLabel).title
                                   : undefined
                               }
                               className="w-4 h-4 mt-0.5 sm:mt-0 rounded border-gray-300 text-blue-600 focus:ring-1 focus:ring-blue-500 cursor-pointer shrink-0 disabled:cursor-not-allowed disabled:opacity-40"
@@ -1298,29 +1441,30 @@ export default function ImportContainers() {
                               >
                                 {item.approval_status}
                               </span>
-                              {item.category === 'bpom_ski_fees' ? (
-                                isChecked ? (
+                              {!item.isCapitalizable || item.category === 'bpom_ski_fees' ? (() => {
+                                const cls = getActualAccountingClassification(item.category, isChecked, getCategoryLabel);
+                                return (
                                   <span
-                                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-green-100 text-green-800 border border-green-200"
-                                    title="Capitalized into container landed cost and absorbed into inventory asset (Account 1130)."
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${cls.toneClass}`}
+                                    title={cls.title}
                                   >
-                                    Capitalizable Import Cost
+                                    {cls.badge}
                                   </span>
-                                ) : (
-                                  <span
-                                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-100 text-purple-800 border border-purple-200"
-                                    title="Operational regulatory fee posted to P&L 5410. Excluded from inventory landed cost."
-                                  >
-                                    Operational (P&L 5410)
-                                  </span>
-                                )
-                              ) : !item.isCapitalizable && (
-                                <span
-                                  className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-100 text-purple-800 border border-purple-200"
-                                  title="Operational regulatory fee posted to P&L 5410. Excluded from inventory landed-cost capitalization to prevent duplicate COGS 5100 expense recognition."
+                                );
+                              })() : null}
+                              {!item.isCapitalizable && item.source === 'petty_cash' && canViewCosting && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReclassifyingItem(item);
+                                    setReclassifyCategory('loading_import');
+                                    setReclassifyReason('');
+                                  }}
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-semibold border border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 transition"
+                                  title="Reclassify this individual petty cash cost if directly attributable to import handling (requires Finance audit reason)."
                                 >
-                                  Operational (P&L 5410 Excluded)
-                                </span>
+                                  Review Cost Classification
+                                </button>
                               )}
                             </div>
 
@@ -1401,10 +1545,51 @@ export default function ImportContainers() {
                         </span>
                       </div>
                     )}
+                    {reclassifyingItem && (
+                      <div className="p-3 rounded-lg bg-blue-50 border border-blue-300 space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-blue-950">
+                            Review Cost Classification — {reclassifyingItem.referenceNumber} ({formatCurrency(reclassifyingItem.amount, 'IDR')})
+                          </span>
+                          <button type="button" onClick={() => setReclassifyingItem(null)} className="text-gray-500 hover:text-gray-800"><X className="w-3.5 h-3.5" /></button>
+                        </div>
+                        <div className="text-[11px] text-blue-900">
+                          Currently classified as <strong>{getCategoryLabel(reclassifyingItem.category)}</strong> ({reclassifyingItem.description || '—'}). Reclassifying affects ONLY this individual record with an audit trail; Staff Welfare remains globally non-capitalizable.
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <select
+                            value={reclassifyCategory}
+                            onChange={(e) => setReclassifyCategory(e.target.value)}
+                            className="px-2 py-1.5 border rounded bg-white text-xs"
+                          >
+                            {ELIGIBLE_RECLASSIFY_CATEGORIES.map((c) => (
+                              <option key={c.value} value={c.value}>{c.label}</option>
+                            ))}
+                          </select>
+                          <input
+                            value={reclassifyReason}
+                            onChange={(e) => setReclassifyReason(e.target.value)}
+                            placeholder="Audit reason (e.g. coolie unloading drink directly for container)"
+                            className="px-2 py-1.5 border rounded bg-white text-xs"
+                          />
+                        </div>
+                        <div className="flex justify-end gap-2">
+                          <button type="button" onClick={() => setReclassifyingItem(null)} className="px-2.5 py-1 border rounded bg-white text-gray-700 hover:bg-gray-50">Cancel</button>
+                          <button
+                            type="button"
+                            disabled={savingReclassify || !reclassifyReason.trim()}
+                            onClick={() => void handleConfirmReclassify()}
+                            className="px-3 py-1 rounded bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            {savingReclassify ? 'Saving…' : 'Confirm Reclassification'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {landedCostBreakdown.excludedOperationalExpensesTotal > 0 && (
-                      <div className="flex justify-between items-center text-purple-900 bg-purple-50/70 border border-purple-200 px-2.5 py-1 rounded-md">
-                        <span className="font-medium flex items-center gap-1">
-                          Operational Linked Costs (P&L 5410 Excluded):
+                      <div className="flex justify-between items-center text-slate-800 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-md">
+                        <span className="font-medium flex items-center gap-1" title="Includes non-capitalizable linked items shown with their actual accounting classification above. PIB customs duty (BM) is tracked separately below.">
+                          Excluded Non-Capitalizable Linked Costs (Actual Classification):
                         </span>
                         <span className="font-bold tabular-nums">
                           {formatCurrency(landedCostBreakdown.excludedOperationalExpensesTotal, 'IDR')}
@@ -1477,15 +1662,15 @@ export default function ImportContainers() {
                 </div>
               )}
 
-              {/* Other Import Costs */}
+              {/* Other Import Costs & Separate Estimated Landed-Cost Entries */}
               {canViewCosting && (
-                <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
+                <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 space-y-3">
                   <SapRow>
                     <FloatingField
                       label="Other Import Costs"
                       filled={!!formData.other_import_costs}
                       span={12}
-                      hint="Miscellaneous costs not covered by linked expenses. Does not create a finance expense or journal."
+                      hint="Retained manual/legacy pool field. Never cleared globally when an individual actual expense is approved. PIB customs duty is tracked separately above."
                     >
                       <MoneyInput
                         value={formData.other_import_costs}
@@ -1494,6 +1679,115 @@ export default function ImportContainers() {
                       />
                     </FloatingField>
                   </SapRow>
+
+                  {editingContainer && (
+                    <div className="border-t border-blue-200 pt-2.5 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-blue-950">Separate Estimated &amp; Other Import Cost Entries</span>
+                        <span className="text-[10px] text-blue-800">
+                          Outstanding estimates: <strong>{formatCurrency(estimatedCostSummary.outstandingEstimateTotal, 'IDR')}</strong> · Settled: <strong>{formatCurrency(estimatedCostSummary.settledEstimateTotal, 'IDR')}</strong>
+                        </span>
+                      </div>
+
+                      {costEstimates.length > 0 && (
+                        <div className="bg-white border border-blue-200 rounded-md overflow-x-auto">
+                          <table className="w-full text-[11px]">
+                            <thead className="bg-blue-50/70 border-b text-blue-900">
+                              <tr>
+                                <th className="px-2 py-1 text-left">Classification</th>
+                                <th className="px-2 py-1 text-left">Description</th>
+                                <th className="px-2 py-1 text-right">Amount</th>
+                                <th className="px-2 py-1 text-right">Settled</th>
+                                <th className="px-2 py-1 text-right">Outstanding</th>
+                                <th className="px-2 py-1 text-right">Action</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y">
+                              {costEstimates.map((entry) => {
+                                const outstanding = Math.max(0, entry.amount - entry.settled_amount);
+                                return (
+                                  <tr key={entry.id}>
+                                    <td className="px-2 py-1 font-medium text-gray-800">{ESTIMATED_COST_TYPE_LABELS[entry.entry_type]}</td>
+                                    <td className="px-2 py-1 text-gray-700">{entry.label}</td>
+                                    <td className="px-2 py-1 text-right tabular-nums">{formatCurrency(entry.amount, 'IDR')}</td>
+                                    <td className="px-2 py-1 text-right tabular-nums text-emerald-700">{formatCurrency(entry.settled_amount, 'IDR')}</td>
+                                    <td className="px-2 py-1 text-right tabular-nums font-semibold">{formatCurrency(outstanding, 'IDR')}</td>
+                                    <td className="px-2 py-1 text-right">
+                                      <button
+                                        type="button"
+                                        disabled={entry.settled_amount > 0}
+                                        onClick={() => void handleRemoveCostEstimate(entry)}
+                                        className="text-red-600 hover:text-red-800 disabled:opacity-40"
+                                        title={entry.settled_amount > 0 ? 'Cannot remove settled estimate' : 'Remove entry'}
+                                      >
+                                        <X className="w-3.5 h-3.5 inline" />
+                                      </button>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                        <select
+                          value={newEstimateType}
+                          onChange={(e) => setNewEstimateType(e.target.value as EstimatedCostEntryType)}
+                          className="sm:col-span-4 px-2 py-1.5 border rounded bg-white text-xs"
+                        >
+                          <option value="estimated_broker">Estimated broker / clearing / forwarding cost</option>
+                          <option value="estimated_other">Other estimated import costs</option>
+                          <option value="actual_other">Other actual import costs</option>
+                        </select>
+                        <input
+                          value={newEstimateLabel}
+                          onChange={(e) => setNewEstimateLabel(e.target.value)}
+                          placeholder="Cost description"
+                          className="sm:col-span-4 px-2 py-1.5 border rounded bg-white text-xs"
+                        />
+                        <div className="sm:col-span-2">
+                          <MoneyInput
+                            value={newEstimateAmount}
+                            onChange={(amount) => setNewEstimateAmount(amount)}
+                            className="w-full px-2 py-1.5 border rounded bg-white text-xs text-right tabular-nums"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={savingEstimate || !newEstimateLabel.trim() || newEstimateAmount <= 0}
+                          onClick={() => void handleAddCostEstimate()}
+                          className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 bg-blue-600 text-white rounded text-xs font-semibold hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Add
+                        </button>
+                      </div>
+                      {linkedExpenses.some((e) => e.approval_status === 'approved') && costEstimates.some((ce) => ce.amount > ce.settled_amount) && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {linkedExpenses
+                            .filter((e) => e.approval_status === 'approved' && e.expense_category !== 'pib_import')
+                            .slice(0, 3)
+                            .map((e) => (
+                              <button
+                                key={e.id}
+                                type="button"
+                                onClick={() => void handleSettleMatchingEstimatesFromExpense({
+                                  id: e.id,
+                                  voucher_number: e.voucher_number,
+                                  expense_category: e.expense_category,
+                                  amount: Number(e.amount || 0),
+                                  approval_status: e.approval_status,
+                                })}
+                                className="text-[10px] px-2 py-0.5 rounded border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                              >
+                                Settle matching estimate from {e.voucher_number || 'approved expense'}
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
