@@ -1695,6 +1695,7 @@ export default function ImportContainers() {
                             <thead className="bg-blue-50/70 border-b text-blue-900">
                               <tr>
                                 <th className="px-2 py-1 text-left">Classification</th>
+                                <th className="px-2 py-1 text-left">Accounting</th>
                                 <th className="px-2 py-1 text-left">Description</th>
                                 <th className="px-2 py-1 text-right">Amount</th>
                                 <th className="px-2 py-1 text-right">Settled</th>
@@ -1708,6 +1709,21 @@ export default function ImportContainers() {
                                 return (
                                   <tr key={entry.id}>
                                     <td className="px-2 py-1 font-medium text-gray-800">{ESTIMATED_COST_TYPE_LABELS[entry.entry_type]}</td>
+                                    <td className="px-2 py-1">
+                                      <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                                        (entry as unknown as { accounting_status?: string }).accounting_status === 'settled'
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : (entry as unknown as { accounting_status?: string }).accounting_status === 'accrued_approved'
+                                          ? 'bg-blue-100 text-blue-800'
+                                          : 'bg-gray-100 text-gray-600'
+                                      }`}>
+                                        {(entry as unknown as { accounting_status?: string }).accounting_status === 'settled'
+                                          ? 'Settled'
+                                          : (entry as unknown as { accounting_status?: string }).accounting_status === 'accrued_approved'
+                                          ? 'Accrued Approved'
+                                          : 'Forecast'}
+                                      </span>
+                                    </td>
                                     <td className="px-2 py-1 text-gray-700">{entry.label}</td>
                                     <td className="px-2 py-1 text-right tabular-nums">{formatCurrency(entry.amount, 'IDR')}</td>
                                     <td className="px-2 py-1 text-right tabular-nums text-emerald-700">{formatCurrency(entry.settled_amount, 'IDR')}</td>
