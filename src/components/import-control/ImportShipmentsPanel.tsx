@@ -228,6 +228,8 @@ export function ImportShipmentsPanel({
   const [requirements, setRequirements] = useState<ShipmentRequirementRow[]>([]);
   const [reqDocLinks, setReqDocLinks] = useState<ReqLinkRow[]>([]);
   const [docsById, setDocsById] = useState<Map<string, DrawerDocItem>>(new Map());
+  const [versionsById, setVersionsById] = useState<Map<string, { id: string; document_id: string; version_number: number | null; storage_bucket: string | null; storage_path: string | null; original_file_name: string | null; created_at: string | null }>>(new Map());
+  const [shipmentBankDocs, setShipmentBankDocs] = useState<DrawerDocItem[]>([]);
   const [externalUploads, setExternalUploads] = useState<ExternalUploadRow[]>([]);
   const [pendingActions, setPendingActions] = useState<PendingActionRow[]>([]);
   const [communications, setCommunications] = useState<CommunicationRow[]>([]);
@@ -454,30 +456,39 @@ export function ImportShipmentsPanel({
       ].filter(Boolean);
 
       const newDocsMap = new Map<string, DrawerDocItem>();
+      const newVersionsMap = new Map<string, { id: string; document_id: string; version_number: number | null; storage_bucket: string | null; storage_path: string | null; original_file_name: string | null; created_at: string | null }>();
+      const bankDocsList: DrawerDocItem[] = [];
       if (allDocIds.length > 0) {
         const [dRes, vRes] = await Promise.all([
-          supabase.from('universal_documents').select('id, title, document_type, current_version_id, created_at').in('id', allDocIds),
+          supabase.from('universal_documents').select('id, title, document_type, source_module, current_version_id, created_at').in('id', allDocIds),
           supabase.from('universal_document_versions').select('id, document_id, version_number, storage_bucket, storage_path, original_file_name, created_at').in('document_id', allDocIds),
         ]);
-        for (const d of (dRes.data || []) as Array<{ id: string; title: string; document_type: string; current_version_id: string | null; created_at: string | null }>) {
-          const versions = ((vRes.data || []) as Array<{ id: string; document_id: string; version_number: number | null; storage_bucket: string | null; storage_path: string | null; original_file_name: string | null; created_at: string | null }>)
+        const allVersions = (vRes.data || []) as Array<{ id: string; document_id: string; version_number: number | null; storage_bucket: string | null; storage_path: string | null; original_file_name: string | null; created_at: string | null }>;
+        for (const v of allVersions) newVersionsMap.set(v.id, v);
+        for (const d of (dRes.data || []) as Array<{ id: string; title: string; document_type: string; source_module: string | null; current_version_id: string | null; created_at: string | null }>) {
+          const versions = allVersions
             .filter((v) => v.document_id === d.id)
             .sort((a, b) => Number(b.version_number || 0) - Number(a.version_number || 0));
           const latest = versions.find((v) => v.id === d.current_version_id) || versions[0] || null;
-          newDocsMap.set(d.id, {
+          const entry: DrawerDocItem = {
             document_id: d.id,
             version_id: latest?.id || null,
             version_number: latest?.version_number || null,
             title: d.title,
             document_type: d.document_type,
+            source_module: d.source_module,
             storage_bucket: latest?.storage_bucket || 'documents',
             storage_path: latest?.storage_path || null,
             original_file_name: latest?.original_file_name || null,
             created_at: latest?.created_at || d.created_at || null,
-          });
+          };
+          newDocsMap.set(d.id, entry);
+          bankDocsList.push(entry);
         }
       }
       setDocsById(newDocsMap);
+      setVersionsById(newVersionsMap);
+      setShipmentBankDocs(bankDocsList);
 
       const piIds = [...new Set(((piLinkRes.data || []) as Array<{ purchase_invoice_id: string }>).map((p) => p.purchase_invoice_id))];
       if (piIds.length > 0) {
@@ -757,7 +768,18 @@ export function ImportShipmentsPanel({
       const linkedDocs: DrawerDocItem[] = links.flatMap((l) => {
         const d = docsById.get(l.universal_document_id);
         if (!d) return [];
-        return [{ ...d, version_id: l.universal_document_version_id || d.version_id, link_role: l.link_role }];
+        // Always resolve the EXACT pinned version referenced by import_requirement_document_links
+        const exactVer = l.universal_document_version_id ? versionsById.get(l.universal_document_version_id) : null;
+        return [{
+          ...d,
+          version_id: exactVer?.id || l.universal_document_version_id || d.version_id,
+          version_number: exactVer ? exactVer.version_number : d.version_number,
+          storage_bucket: exactVer?.storage_bucket || d.storage_bucket,
+          storage_path: exactVer?.storage_path || d.storage_path,
+          original_file_name: exactVer?.original_file_name || d.original_file_name,
+          created_at: exactVer?.created_at || d.created_at,
+          link_role: l.link_role,
+        }];
       });
       const extPending = req ? externalUploads.some((u) => u.requirement_id === req.id && u.review_status === 'pending_review') : false;
       const extRejected = req ? externalUploads.some((u) => u.requirement_id === req.id && u.review_status === 'rejected') : false;
@@ -788,7 +810,7 @@ export function ImportShipmentsPanel({
         linkedDocs,
       };
     },
-    [reqDocLinks, docsById, externalUploads]
+    [reqDocLinks, docsById, versionsById, externalUploads]
   );
 
   // Derived shipment-level cards (STRICTLY real DB requirements only!)
@@ -1320,6 +1342,31 @@ export function ImportShipmentsPanel({
               </>
             )}
           </div>
+
+          {/* Read-only view of shipment Document Bank files when no requirement rows exist yet (e.g. SHP-26-MIX before proposal migration approval) */}
+          {requirements.length === 0 && shipmentBankDocs.length > 0 && (
+            <details className="border-t border-gray-100 pt-3">
+              <summary className="cursor-pointer text-xs font-semibold text-gray-800 hover:text-blue-700">
+                Shipment Document Bank Files ({shipmentBankDocs.length}) — not yet mapped to requirements
+              </summary>
+              <div className="mt-2 divide-y divide-gray-100 border border-gray-200 rounded-lg max-h-72 overflow-y-auto text-xs">
+                {shipmentBankDocs.map((d) => (
+                  <div key={d.document_id} className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-gray-50">
+                    <div className="min-w-0">
+                      <div className="font-medium text-gray-900 truncate">{d.original_file_name || d.title}</div>
+                      <div className="text-[10px] text-gray-500">{d.document_type} · v{d.version_number || 1}{d.source_module ? ` · ${d.source_module}` : ''}</div>
+                    </div>
+                    {d.storage_path && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button type="button" onClick={() => void handleOpenPreview(d.storage_bucket || 'documents', d.storage_path!, d.original_file_name || d.title)} className="text-[11px] text-blue-600 hover:underline">View</button>
+                        <button type="button" onClick={() => void handleDownload(d.storage_bucket || 'documents', d.storage_path!, d.original_file_name || d.title)} className="text-[11px] text-gray-600 hover:underline">Download</button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
 
           {/* Collapsible Cross-Document Reconciliation (read-only; never overwrites PO/PI/batch) */}
           <details className="border-t border-gray-100 pt-3">

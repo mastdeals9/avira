@@ -24,6 +24,7 @@ export interface DrawerDocItem {
   version_number: number | null;
   title: string;
   document_type: string;
+  source_module?: string | null;
   storage_bucket: string | null;
   storage_path: string | null;
   original_file_name: string | null;
@@ -202,12 +203,21 @@ export function DocumentCellDrawer({
       }
 
       if (context.requirementId) {
-        await supabase.from('import_requirement_document_links').insert({
-          requirement_id: context.requirementId,
-          universal_document_id: docId,
-          universal_document_version_id: versionId,
-          link_role: 'primary',
-        });
+        const { data: existingLink } = await supabase
+          .from('import_requirement_document_links')
+          .select('id')
+          .eq('requirement_id', context.requirementId)
+          .eq('universal_document_id', docId)
+          .eq('universal_document_version_id', versionId)
+          .maybeSingle();
+        if (!existingLink) {
+          await supabase.from('import_requirement_document_links').insert({
+            requirement_id: context.requirementId,
+            universal_document_id: docId,
+            universal_document_version_id: versionId,
+            link_role: 'primary',
+          });
+        }
         await supabase
           .from('import_shipment_requirements')
           .update({ fulfillment_status: 'received', correction_note: null })
@@ -257,18 +267,28 @@ export function DocumentCellDrawer({
     if (!context.requirementId) return;
     setBusy('link-bank');
     try {
-      const { error } = await supabase.from('import_requirement_document_links').insert({
-        requirement_id: context.requirementId,
-        universal_document_id: doc.id,
-        universal_document_version_id: doc.current_version_id,
-        link_role: 'primary',
-      });
-      if (error) throw error;
+      const checkQ = supabase
+        .from('import_requirement_document_links')
+        .select('id')
+        .eq('requirement_id', context.requirementId)
+        .eq('universal_document_id', doc.id);
+      const { data: existingLink } = doc.current_version_id
+        ? await checkQ.eq('universal_document_version_id', doc.current_version_id).maybeSingle()
+        : await checkQ.is('universal_document_version_id', null).maybeSingle();
+      if (!existingLink) {
+        const { error } = await supabase.from('import_requirement_document_links').insert({
+          requirement_id: context.requirementId,
+          universal_document_id: doc.id,
+          universal_document_version_id: doc.current_version_id,
+          link_role: 'primary',
+        });
+        if (error) throw error;
+      }
       await supabase
         .from('import_shipment_requirements')
         .update({ fulfillment_status: 'received', correction_note: null })
         .eq('id', context.requirementId);
-      showToast({ type: 'success', title: 'Linked', message: 'Document Bank file attached.' });
+      showToast({ type: 'success', title: 'Linked', message: 'Document Bank file attached (awaiting review).' });
       await onRefresh();
     } catch (e) {
       showToast({ type: 'error', title: 'Link failed', message: e instanceof Error ? e.message : String(e) });
@@ -431,9 +451,11 @@ export function DocumentCellDrawer({
                           </div>
                           <div className="text-[10px] text-gray-500 mt-0.5 flex items-center gap-2 flex-wrap">
                             <span>v{d.version_number || 1}</span>
+                            {d.source_module && <span className="px-1 rounded bg-slate-100 text-slate-600">{d.source_module.replace(/_/g, ' ')}</span>}
                             {d.link_role && <span className="capitalize">{d.link_role}</span>}
-                            {isApprovedVer && <span className="text-emerald-700 font-semibold">Pinned Final</span>}
-                            {!isApprovedVer && isDraftApprovedVer && <span className="text-sky-700 font-semibold">Pinned Draft</span>}
+                            {isApprovedVer && <span className="text-emerald-700 font-semibold">Final Approved</span>}
+                            {!isApprovedVer && isDraftApprovedVer && <span className="text-sky-700 font-semibold">Draft Approved</span>}
+                            {!isApprovedVer && !isDraftApprovedVer && <span className="text-amber-700">Received (awaiting review)</span>}
                           </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
