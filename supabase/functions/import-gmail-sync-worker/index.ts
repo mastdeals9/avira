@@ -89,8 +89,9 @@ Deno.serve(async (req: Request) => {
   const authHeader = req.headers.get('Authorization') || '';
   const token = authHeader.replace(/^Bearer\s+/i, '');
   const workerSecretHeader = req.headers.get('x-worker-secret') || '';
+  // Canonical secret is BULK_EMAIL_WORKER_SECRET (shared with the bulk-email
+  // worker and the daily cron's vault secret bulk_email_worker_secret).
   const expectedWorkerSecrets = [
-    Deno.env.get('IMPORT_GMAIL_WORKER_SECRET') || '',
     Deno.env.get('BULK_EMAIL_WORKER_SECRET') || '',
   ].filter(Boolean);
   const isValidWorkerSecret = Boolean(
