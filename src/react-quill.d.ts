@@ -1,4 +1,4 @@
-declare module 'react-quill' {
+declare module 'react-quill-new' {
   import React from 'react';
 
   export interface ReactQuillProps {
@@ -28,4 +28,4 @@ declare module 'react-quill' {
   }
 }
 
-declare module 'react-quill/dist/quill.snow.css';
+declare module 'react-quill-new/dist/quill.snow.css';

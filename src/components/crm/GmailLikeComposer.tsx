@@ -1,11 +1,11 @@
 import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
-import type ReactQuillType from 'react-quill';
+import type ReactQuillType from 'react-quill-new';
 import { supabase } from '../../lib/supabase';
 import { isInternalGroupEmail } from '../../utils/duplicateQuoteDetection';
 import { Send, Paperclip, X, ChevronDown, ChevronRight, Loader, Minimize2, Maximize2, AlertCircle, FileText, Check, ExternalLink, Mail } from 'lucide-react';
 const ReactQuill = lazy(async () => {
-  await import('react-quill/dist/quill.snow.css');
-  return import('react-quill');
+  await import('react-quill-new/dist/quill.snow.css');
+  return import('react-quill-new');
 });
 import DOMPurify from 'dompurify';
 import {
