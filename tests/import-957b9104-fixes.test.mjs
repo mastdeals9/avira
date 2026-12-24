@@ -3,11 +3,14 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 
-test('957b9104 fixes: worker never auto-marks verified, uses empty body for attachment check, pushes fetch failures to writeErrors', () => {
+test('957b9104 fixes: worker never auto-marks verified, separates attachment save from OCR, pushes fetch failures to writeErrors', () => {
   const src = readFileSync('supabase/functions/import-gmail-sync-worker/index.ts', 'utf8');
   assert.match(src, /extraction_status:\s*failedOcr \? 'failed' : 'pending_review'/);
   assert.doesNotMatch(src, /:\s*'verified'/);
   assert.match(src, /extractAndAnalyzeDocumentBytes\(/);
+  assert.match(src, /discoverSupportedGeminiModels/);
+  assert.match(src, /mode === 'backfill_attachments'/);
+  assert.match(src, /queued_for_extraction/);
   assert.match(src, /writeErrors\.push\(`thread \$\{tid\}: Gmail HTTP \$\{tRes\.status\}`\)/);
   assert.match(src, /register_import_document_idempotent/);
   assert.match(src, /p_sender_email:\s*mailboxEmail/);

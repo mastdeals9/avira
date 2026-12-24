@@ -22,12 +22,11 @@ import {
   type GmailMessage,
 } from './workerCore.ts';
 import {
-  buildCanonicalDocBankPayload,
   deliverOutboxBatch,
   isMailboxAuthorized,
   type OutboxItem,
 } from './gapClosureCore.ts';
-import { extractAndAnalyzeDocumentBytes } from './documentContentExtractor.ts';
+import { extractAndAnalyzeDocumentBytes, discoverSupportedGeminiModels } from './documentContentExtractor.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -117,10 +116,10 @@ Deno.serve(async (req: Request) => {
   }
 
   const body = await req.json().catch(() => ({}));
-  const mode: 'incremental' | 'discover_pilot' | 'retry_failed' | 'deliver_outbox' | 'reextract' = body.mode || 'incremental';
+  const mode: 'incremental' | 'discover_pilot' | 'retry_failed' | 'deliver_outbox' | 'reextract' | 'backfill_attachments' | 'discover_models' = body.mode || 'incremental';
   const mailboxEmail = String(body.mailboxEmail || '').trim().toLowerCase();
   const dryRun = body.dryRun !== false;
-  const maxMessagesPerRun = Math.min(Math.max(Number(body.maxMessagesPerRun || 15), 1), 50);
+  const maxMessagesPerRun = Math.min(Math.max(Number(body.maxMessagesPerRun || 10), 1), 25);
   const workerId = `worker-${crypto.randomUUID().slice(0, 8)}`;
 
   if (mailboxEmail !== 'kunal@avira.co.id') return json({error:'Only kunal@avira.co.id is authorized for Import Container Tracker (sales@avira.co.id is CRM-only).'},403);
@@ -301,57 +300,136 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, mode, dryRun: false, delivered: results.length, results });
     }
 
-    // Mode: reextract — reprocess a single stored attachment extraction from private storage
+    // Mode: discover_models — returns supported generateContent Gemini models for the configured API key
+    if (mode === 'discover_models') {
+      const geminiKey = Deno.env.get('GEMINI_API_KEY') || '';
+      if (!geminiKey) return json({ ok: false, error: 'GEMINI_API_KEY is not configured' }, 400);
+      const preferred = Deno.env.get('GEMINI_MODEL') || undefined;
+      const models = await discoverSupportedGeminiModels(geminiKey, fetch, preferred);
+      return json({ ok: true, mode, preferredModel: preferred || null, selectedModel: models[0] || null, models });
+    }
+
+    // Mode: reextract — process individual stored attachment extraction(s) with durable checkpoints
     if (mode === 'reextract') {
       const extractionId = String(body.extractionId || '').trim();
-      if (!extractionId) return json({ ok: false, error: 'extractionId is required' }, 400);
-
-      const { data: extRow, error: extLoadErr } = await supabase
-        .from('import_attachment_extractions')
-        .select('id, universal_document_id, universal_document_version_id, original_filename, mime_type, file_sha256')
-        .eq('id', extractionId)
-        .maybeSingle();
-      if (extLoadErr || !extRow) return json({ ok: false, error: 'Extraction record not found' }, 404);
-
-      const storagePath = `import-control/sha256/${extRow.file_sha256}`;
-      const { data: fileBlob, error: dlErr } = await supabase.storage.from('documents').download(storagePath);
-      if (dlErr || !fileBlob) {
-        return json({ ok: false, error: `Stored file unavailable: ${dlErr?.message || storagePath}` }, 404);
-      }
-      const bytes = new Uint8Array(await fileBlob.arrayBuffer());
+      const batchLimit = Math.min(Math.max(Number(body.limit || 1), 1), 3);
       const geminiKey = Deno.env.get('GEMINI_API_KEY') || undefined;
-      const geminiModel = Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash';
-      const extracted = await extractAndAnalyzeDocumentBytes({
-        filename: extRow.original_filename,
-        mimeType: extRow.mime_type || 'application/pdf',
-        bytes,
-        geminiApiKey: geminiKey,
-        geminiModel,
-      });
+      const geminiModel = Deno.env.get('GEMINI_MODEL') || undefined;
 
-      const failedOcr = Boolean(extracted.extraction_error) && extracted.raw_text_excerpt.trim().length < 20;
-      const { error: updErr } = await supabase
-        .from('import_attachment_extractions')
-        .update({
-          detected_document_type: extracted.document_type,
-          extracted_fields: extracted,
-          confidence: extracted.confidence,
-          extraction_status: failedOcr ? 'failed' : 'pending_review',
-        })
-        .eq('id', extRow.id);
-      if (updErr) return json({ ok: false, error: updErr.message }, 500);
+      let targets: Array<{
+        id: string;
+        universal_document_id: string | null;
+        universal_document_version_id: string | null;
+        original_filename: string;
+        mime_type: string | null;
+        file_sha256: string;
+      }> = [];
+
+      if (extractionId) {
+        const { data: extRow, error: extLoadErr } = await supabase
+          .from('import_attachment_extractions')
+          .select('id, universal_document_id, universal_document_version_id, original_filename, mime_type, file_sha256')
+          .eq('id', extractionId)
+          .maybeSingle();
+        if (extLoadErr || !extRow) return json({ ok: false, error: 'Extraction record not found' }, 404);
+        targets = [extRow];
+      } else {
+        const { data: queueRows, error: qErr } = await supabase
+          .from('import_attachment_extractions')
+          .select('id, universal_document_id, universal_document_version_id, original_filename, mime_type, file_sha256')
+          .or('extraction_status.eq.failed,extracted_fields->>extraction_method.eq.queued_for_extraction,extracted_fields->>extraction_method.eq.pending_ocr_no_key,extracted_fields->>extraction_error.not.is.null')
+          .order('created_at', { ascending: true })
+          .limit(batchLimit);
+        if (qErr) return json({ ok: false, error: qErr.message }, 500);
+        targets = queueRows || [];
+      }
+
+      const results: Array<Record<string, unknown>> = [];
+      let failedCount = 0;
+
+      for (const extRow of targets) {
+        const storagePath = `import-control/sha256/${extRow.file_sha256}`;
+        const { data: fileBlob, error: dlErr } = await supabase.storage.from('documents').download(storagePath);
+        if (dlErr || !fileBlob) {
+          failedCount += 1;
+          results.push({ id: extRow.id, ok: false, filename: extRow.original_filename, error: `Stored file unavailable: ${dlErr?.message || storagePath}` });
+          await supabase.from('import_attachment_extractions').update({
+            extraction_status: 'failed',
+            extracted_fields: { extraction_method: 'pending_ocr_no_key', extraction_error: `Stored file unavailable: ${dlErr?.message || storagePath}`, retry_eligible: true },
+          }).eq('id', extRow.id);
+          continue;
+        }
+        const bytes = new Uint8Array(await fileBlob.arrayBuffer());
+        const extracted = await extractAndAnalyzeDocumentBytes({
+          filename: extRow.original_filename,
+          mimeType: extRow.mime_type || 'application/pdf',
+          bytes,
+          geminiApiKey: geminiKey,
+          geminiModel,
+        });
+
+        const failedOcr = Boolean(extracted.extraction_error) && extracted.raw_text_excerpt.trim().length < 20;
+        if (failedOcr) failedCount += 1;
+
+        const { error: updErr } = await supabase
+          .from('import_attachment_extractions')
+          .update({
+            detected_document_type: extracted.document_type,
+            extracted_fields: extracted,
+            confidence: extracted.confidence,
+            extraction_status: failedOcr ? 'failed' : 'pending_review',
+          })
+          .eq('id', extRow.id);
+        if (updErr) {
+          failedCount += 1;
+          results.push({ id: extRow.id, ok: false, filename: extRow.original_filename, error: updErr.message });
+          continue;
+        }
+
+        // Keep attachment link status in sync
+        await supabase.from('import_gmail_message_attachments')
+          .update({
+            status: failedOcr ? 'failed' : 'saved',
+            last_error: failedOcr ? extracted.extraction_error : null,
+          })
+          .eq('extraction_id', extRow.id);
+
+        results.push({
+          id: extRow.id,
+          ok: !failedOcr,
+          filename: extRow.original_filename,
+          document_type: extracted.document_type,
+          extraction_method: extracted.extraction_method,
+          ocr_model_used: extracted.ocr_model_used,
+          extraction_error: extracted.extraction_error,
+          retry_eligible: extracted.retry_eligible,
+        });
+      }
+
+      // Report remaining queue count for automatic continuation
+      let remainingCount = 0;
+      let nextExtractionId: string | null = null;
+      if (!extractionId) {
+        const { data: remRows } = await supabase
+          .from('import_attachment_extractions')
+          .select('id')
+          .or('extraction_status.eq.failed,extracted_fields->>extraction_method.eq.queued_for_extraction,extracted_fields->>extraction_method.eq.pending_ocr_no_key,extracted_fields->>extraction_error.not.is.null')
+          .order('created_at', { ascending: true })
+          .limit(50);
+        remainingCount = (remRows || []).length;
+        nextExtractionId = remRows?.[0]?.id || null;
+      }
 
       return json({
-        ok: !failedOcr,
+        ok: failedCount === 0,
         mode,
-        extractionId: extRow.id,
-        filename: extRow.original_filename,
-        document_type: extracted.document_type,
-        extraction_method: extracted.extraction_method,
-        ocr_model_used: extracted.ocr_model_used,
-        extraction_error: extracted.extraction_error,
-        retry_eligible: extracted.retry_eligible,
-      }, failedOcr ? 422 : 200);
+        processed: results.length,
+        failed: failedCount,
+        remainingCount,
+        hasMore: remainingCount > 0,
+        nextExtractionId,
+        results,
+      }, failedCount === 0 ? 200 : 207);
     }
 
     // Shared full message processing pipeline used by BOTH normal sync AND retry_failed
@@ -450,120 +528,133 @@ Deno.serve(async (req: Request) => {
         // Regex events are unverified clues. Do not create stale tasks from quoted/ambiguous evidence.
         // Reviewed actions belong in import_pending_actions; no automatic statutory approval.
 
-        const geminiKey = Deno.env.get('GEMINI_API_KEY') || undefined;
-        const geminiModel = Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash';
-        for (const att of atts) {
-          const aRes = await fetch(
-            `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(att.attachmentId)}`,
-            { headers: { Authorization: `Bearer ${accessToken}` } },
-          );
-          if (!aRes.ok) {
-            localErrors.push(`att ${att.filename}: HTTP ${aRes.status}`);
-            await supabase.from('import_gmail_message_attachments').upsert({
-              mailbox_email: mailboxEmail,
-              gmail_message_id: m.id,
-              gmail_thread_id: tid,
-              attachment_id: att.attachmentId,
-              shipment_id: matchedShipmentId,
-              filename: att.filename,
-              mime_type: att.mimeType,
-              status: 'failed',
-              last_error: `Gmail HTTP ${aRes.status}`,
-            }, { onConflict: 'mailbox_email,gmail_message_id,filename' });
-            continue;
-          }
-          const aJson = (await aRes.json()) as { data?: string };
-          if (!aJson.data) continue;
-          const bytes = decodeBase64UrlToBytes(aJson.data);
-          const digest = await sha256Hex(bytes);
+        // Save attachments ONLY (separated from OCR/pdfjs extraction to prevent HTTP 546 WORKER_RESOURCE_LIMIT).
+        // Actual extraction & OCR run individually via mode='reextract' with durable checkpoints.
+        const saveAttachmentsForMessage = async (
+          msgId: string,
+          threadId: string,
+          shipmentId: string,
+          attList: ReturnType<typeof collectAttachments>,
+          isFlagged: boolean,
+        ) => {
+          const attErrors: string[] = [];
+          let savedCount = 0;
+          for (const att of attList) {
+            const aRes = await fetch(
+              `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(msgId)}/attachments/${encodeURIComponent(att.attachmentId)}`,
+              { headers: { Authorization: `Bearer ${accessToken}` } },
+            );
+            if (!aRes.ok) {
+              attErrors.push(`att ${att.filename}: HTTP ${aRes.status}`);
+              await supabase.from('import_gmail_message_attachments').upsert({
+                mailbox_email: mailboxEmail,
+                gmail_message_id: msgId,
+                gmail_thread_id: threadId,
+                attachment_id: att.attachmentId,
+                shipment_id: shipmentId,
+                filename: att.filename,
+                mime_type: att.mimeType,
+                status: 'failed',
+                last_error: `Gmail HTTP ${aRes.status}`,
+              }, { onConflict: 'mailbox_email,gmail_message_id,filename' });
+              continue;
+            }
+            const aJson = (await aRes.json()) as { data?: string };
+            if (!aJson.data) continue;
+            const bytes = decodeBase64UrlToBytes(aJson.data);
+            const digest = await sha256Hex(bytes);
+            const storagePath = `import-control/sha256/${digest}`;
 
-          // Real PDF byte extraction + configured Gemini OCR/AI analysis (never filename-only!)
-          const extracted = await extractAndAnalyzeDocumentBytes({
-            filename: att.filename,
-            mimeType: att.mimeType,
-            bytes,
-            geminiApiKey: geminiKey,
-            geminiModel,
-          });
-          const failedOcr = Boolean(extracted.extraction_error) && extracted.raw_text_excerpt.trim().length < 20;
-          const storagePath = `import-control/sha256/${digest}`;
+            const { error: upErr } = await supabase.storage
+              .from('documents')
+              .upload(storagePath, bytes, { contentType: att.mimeType || 'application/pdf', upsert: true });
+            if (upErr) {
+              attErrors.push(`storage ${att.filename}: ${upErr.message}`);
+              continue;
+            }
 
-          const { error: upErr } = await supabase.storage
-            .from('documents')
-            .upload(storagePath, bytes, { contentType: att.mimeType || 'application/pdf', upsert: true });
-          if (upErr) {
-            localErrors.push(`storage ${att.filename}: ${upErr.message}`);
-            continue;
-          }
-
-          let universalDocId: string | null = null;
-          let universalVerId: string | null = null;
-          if (matchedShipmentId) {
-            const docPayload = buildCanonicalDocBankPayload({
-              extracted,
-              filename: att.filename,
-              storageBucket: 'documents',
-              storagePath,
-              sha256: digest,
-              fileSizeBytes: bytes.byteLength,
-              mimeType: att.mimeType,
-              shipmentId: matchedShipmentId,
-            });
+            // Register idempotently in Universal Document Bank (never duplicates existing sha256!)
             const { data: regRes, error: regErr } = await supabase.rpc('register_import_document_idempotent', {
-              p_document_type: docPayload.document.document_type,
-              p_title: docPayload.document.title,
+              p_document_type: 'OTHER',
+              p_title: att.filename,
               p_storage_bucket: 'documents',
               p_storage_path: storagePath,
               p_original_file_name: att.filename,
               p_mime_type: att.mimeType,
               p_file_size: bytes.byteLength,
               p_sha256: digest,
-              p_shipment_id: matchedShipmentId,
-              p_batch_number: docPayload.document.batch_number,
-              p_notes: docPayload.link.notes,
+              p_shipment_id: shipmentId,
+              p_batch_number: null,
+              p_notes: 'Saved from Gmail — queued for separate OCR/content extraction',
             });
+            let universalDocId: string | null = null;
+            let universalVerId: string | null = null;
             if (regErr) {
-              localErrors.push(`doc_bank ${att.filename}: ${regErr.message}`);
+              attErrors.push(`doc_bank ${att.filename}: ${regErr.message}`);
             } else {
               const regRow = Array.isArray(regRes) ? regRes[0] : regRes;
               universalDocId = regRow?.document_id || null;
               universalVerId = regRow?.version_id || null;
             }
+
+            // Ensure queued extraction record exists WITHOUT overwriting already-extracted content
+            const { data: existingExt } = await supabase
+              .from('import_attachment_extractions')
+              .select('id')
+              .eq('file_sha256', digest)
+              .eq('extraction_version', 'v2-content-pdf-ocr')
+              .maybeSingle();
+
+            let extractionId: string | null = existingExt?.id || null;
+            if (!extractionId) {
+              const { data: extIns, error: extErr } = await supabase.from('import_attachment_extractions').insert({
+                universal_document_id: universalDocId,
+                universal_document_version_id: universalVerId,
+                file_sha256: digest,
+                extraction_version: 'v2-content-pdf-ocr',
+                original_filename: att.filename,
+                mime_type: att.mimeType,
+                file_size_bytes: bytes.byteLength,
+                detected_document_type: 'OTHER',
+                extracted_fields: {
+                  extraction_method: 'queued_for_extraction',
+                  extraction_status: 'pending_review',
+                  retry_eligible: true,
+                  extraction_error: null,
+                  raw_text_excerpt: '',
+                },
+                confidence: 0,
+                extraction_status: 'pending_review',
+                prompt_injection_flagged: isFlagged,
+              }).select('id').maybeSingle();
+              if (extErr) attErrors.push(`extraction ${att.filename}: ${extErr.message}`);
+              else extractionId = extIns?.id || null;
+            }
+
+            const { error: linkErr } = await supabase.from('import_gmail_message_attachments').upsert({
+              mailbox_email: mailboxEmail,
+              gmail_message_id: msgId,
+              gmail_thread_id: threadId,
+              attachment_id: att.attachmentId,
+              shipment_id: shipmentId,
+              filename: att.filename,
+              mime_type: att.mimeType,
+              size_bytes: bytes.byteLength,
+              file_sha256: digest,
+              universal_document_id: universalDocId,
+              universal_document_version_id: universalVerId,
+              extraction_id: extractionId,
+              status: universalDocId ? 'saved' : 'recorded',
+              last_error: null,
+            }, { onConflict: 'mailbox_email,gmail_message_id,filename' });
+            if (linkErr) attErrors.push(`msg_att ${att.filename}: ${linkErr.message}`);
+            else savedCount += 1;
           }
+          return { savedCount, attErrors };
+        };
 
-          const { data: extUpsert, error: extErr } = await supabase.from('import_attachment_extractions').upsert({
-            universal_document_id: universalDocId,
-            universal_document_version_id: universalVerId,
-            file_sha256: digest,
-            extraction_version: 'v2-content-pdf-ocr',
-            original_filename: att.filename,
-            mime_type: att.mimeType,
-            file_size_bytes: bytes.byteLength,
-            detected_document_type: extracted.document_type,
-            extracted_fields: extracted,
-            confidence: extracted.confidence,
-            extraction_status: failedOcr ? 'failed' : 'pending_review',
-            prompt_injection_flagged: flagged,
-          }, { onConflict: 'file_sha256,extraction_version' }).select('id').maybeSingle();
-          if (extErr) localErrors.push(`extraction ${att.filename}: ${extErr.message}`);
-
-          await supabase.from('import_gmail_message_attachments').upsert({
-            mailbox_email: mailboxEmail,
-            gmail_message_id: m.id,
-            gmail_thread_id: tid,
-            attachment_id: att.attachmentId,
-            shipment_id: matchedShipmentId,
-            filename: att.filename,
-            mime_type: att.mimeType,
-            size_bytes: bytes.byteLength,
-            file_sha256: digest,
-            universal_document_id: universalDocId,
-            universal_document_version_id: universalVerId,
-            extraction_id: extUpsert?.id || null,
-            status: failedOcr ? 'failed' : (universalDocId ? 'saved' : 'recorded'),
-            last_error: failedOcr ? extracted.extraction_error : null,
-          }, { onConflict: 'mailbox_email,gmail_message_id,filename' });
-        }
+        const { attErrors } = await saveAttachmentsForMessage(m.id, tid, matchedShipmentId, atts, flagged);
+        if (attErrors.length) localErrors.push(...attErrors);
         const { error: finalErr } = await supabase.from('import_gmail_messages').update({
           processing_status: localErrors.length ? 'failed' : 'processed',
           last_error: localErrors.length ? localErrors.join('; ').slice(0,500) : null,
@@ -574,6 +665,114 @@ Deno.serve(async (req: Request) => {
 
       return { ok: localErrors.length === 0, errors: localErrors, attachmentsCount: atts.length, subject: msgSubject, participants, textForRefs: sanitized };
     };
+
+    // Mode: backfill_attachments — recovers previously processed emails missing import_gmail_message_attachments links
+    // without duplicating Document Bank records or running OCR inside the loop.
+    if (mode === 'backfill_attachments') {
+      const limit = Math.min(Math.max(Number(body.limit || 5), 1), 15);
+      const { data: msgRows, error: mErr } = await supabase
+        .from('import_gmail_messages')
+        .select('gmail_message_id, gmail_thread_id, matched_shipment_id')
+        .eq('mailbox_email', mailboxEmail)
+        .eq('has_attachments', true)
+        .not('matched_shipment_id', 'is', null)
+        .order('sent_at', { ascending: true });
+      if (mErr) throw new Error(mErr.message);
+
+      const { data: existingLinks } = await supabase
+        .from('import_gmail_message_attachments')
+        .select('gmail_message_id')
+        .eq('mailbox_email', mailboxEmail);
+      const linkedSet = new Set((existingLinks || []).map((r) => r.gmail_message_id));
+      const missing = (msgRows || []).filter((r) => !linkedSet.has(r.gmail_message_id));
+      const batch = missing.slice(0, limit);
+
+      let recoveredMessages = 0;
+      let recoveredAttachments = 0;
+      const errors: string[] = [];
+
+      for (const row of batch) {
+        const mRes = await fetch(
+          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(row.gmail_message_id)}?format=full`,
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        );
+        if (!mRes.ok) {
+          errors.push(`msg ${row.gmail_message_id}: HTTP ${mRes.status}`);
+          continue;
+        }
+        const mJson = (await mRes.json()) as GmailMessage;
+        const atts = collectAttachments(mJson.payload);
+        for (const att of atts) {
+          const aRes = await fetch(
+            `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(row.gmail_message_id)}/attachments/${encodeURIComponent(att.attachmentId)}`,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+          );
+          if (!aRes.ok) {
+            errors.push(`att ${att.filename}: HTTP ${aRes.status}`);
+            continue;
+          }
+          const aJson = (await aRes.json()) as { data?: string };
+          if (!aJson.data) continue;
+          const bytes = decodeBase64UrlToBytes(aJson.data);
+          const digest = await sha256Hex(bytes);
+          const storagePath = `import-control/sha256/${digest}`;
+
+          await supabase.storage.from('documents').upload(storagePath, bytes, { contentType: att.mimeType || 'application/pdf', upsert: true });
+
+          const { data: regRes } = await supabase.rpc('register_import_document_idempotent', {
+            p_document_type: 'OTHER',
+            p_title: att.filename,
+            p_storage_bucket: 'documents',
+            p_storage_path: storagePath,
+            p_original_file_name: att.filename,
+            p_mime_type: att.mimeType,
+            p_file_size: bytes.byteLength,
+            p_sha256: digest,
+            p_shipment_id: row.matched_shipment_id,
+            p_batch_number: null,
+            p_notes: 'Recovered attachment link (no OCR during backfill)',
+          });
+          const regRow = Array.isArray(regRes) ? regRes[0] : regRes;
+          const { data: extRow } = await supabase
+            .from('import_attachment_extractions')
+            .select('id')
+            .eq('file_sha256', digest)
+            .eq('extraction_version', 'v2-content-pdf-ocr')
+            .maybeSingle();
+
+          const { error: linkErr } = await supabase.from('import_gmail_message_attachments').upsert({
+            mailbox_email: mailboxEmail,
+            gmail_message_id: row.gmail_message_id,
+            gmail_thread_id: row.gmail_thread_id,
+            attachment_id: att.attachmentId,
+            shipment_id: row.matched_shipment_id,
+            filename: att.filename,
+            mime_type: att.mimeType,
+            size_bytes: bytes.byteLength,
+            file_sha256: digest,
+            universal_document_id: regRow?.document_id || null,
+            universal_document_version_id: regRow?.version_id || null,
+            extraction_id: extRow?.id || null,
+            status: regRow?.document_id ? 'saved' : 'recorded',
+            last_error: null,
+          }, { onConflict: 'mailbox_email,gmail_message_id,filename' });
+          if (linkErr) errors.push(`link ${att.filename}: ${linkErr.message}`);
+          else recoveredAttachments += 1;
+        }
+        recoveredMessages += 1;
+      }
+
+      const remainingMessages = Math.max(0, missing.length - batch.length);
+      return json({
+        ok: errors.length === 0,
+        mode,
+        recoveredMessages,
+        recoveredAttachments,
+        remainingMessages,
+        hasMore: remainingMessages > 0,
+        errors,
+      }, errors.length === 0 ? 200 : 207);
+    }
 
     // Mode: retry_failed — executes the EXACT SAME complete pipeline as normal sync!
     if (mode === 'retry_failed') {

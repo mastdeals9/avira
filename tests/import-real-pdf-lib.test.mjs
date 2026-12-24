@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import { extractAndAnalyzeDocumentBytes } from '../supabase/functions/import-gmail-sync-worker/documentContentExtractor.ts';
+import { extractAndAnalyzeDocumentBytes, discoverSupportedGeminiModels, resetGeminiModelDiscoveryCache } from '../supabase/functions/import-gmail-sync-worker/documentContentExtractor.ts';
 
 async function makeRealPdf(lines) {
   const doc = await PDFDocument.create();
@@ -81,18 +81,37 @@ test('pdfjs-dist extracts all 6 representative real pdf-lib import documents (co
   }
 });
 
-test('Gemini OCR HTTP 429 failure sets retry_eligible=true and keeps pending_review', async () => {
+test('Gemini OCR HTTP 429 failure sets retry_eligible=true and uses dynamic model discovery', async () => {
+  resetGeminiModelDiscoveryCache();
+  const mockFetch = async (url) => {
+    if (String(url).includes('/v1beta/models?key=')) {
+      return new Response(
+        JSON.stringify({
+          models: [
+            { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+            { name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response('Rate limit exceeded', { status: 429 });
+  };
   const emptyScan = await makeRealPdf([]);
   const res = await extractAndAnalyzeDocumentBytes({
     filename: 'scanned_gmp.pdf',
     mimeType: 'application/pdf',
     bytes: emptyScan,
     geminiApiKey: 'mock-key',
-    fetchFn: async () => new Response('Rate limit exceeded', { status: 429 }),
+    fetchFn: mockFetch,
   });
   assert.equal(res.retry_eligible, true);
   assert.match(res.extraction_error || '', /Gemini OCR .*HTTP 429/);
   assert.equal(res.extraction_status, 'pending_review');
+
+  const discovered = await discoverSupportedGeminiModels('mock-key', mockFetch);
+  assert.deepEqual(discovered, ['gemini-2.5-flash']);
 });
 
 test('30-page PDF processes completely past page 25 without silent truncation', async () => {

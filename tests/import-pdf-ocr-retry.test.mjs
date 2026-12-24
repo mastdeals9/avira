@@ -44,13 +44,20 @@ test('extractAndAnalyzeDocumentBytes invokes Gemini Vision OCR for scanned PDF w
     mimeType: 'application/pdf',
     bytes: emptyScanPdf,
     geminiApiKey: 'test-key',
-    fetchFn: async () =>
-      new Response(
+    fetchFn: async (url) => {
+      if (String(url).includes('/v1beta/models?key=')) {
+        return new Response(
+          JSON.stringify({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] }),
+          { status: 200 },
+        );
+      }
+      return new Response(
         JSON.stringify({
           candidates: [{ content: { parts: [{ text: 'GOOD MANUFACTURING PRACTICE CERTIFICATE Batch: GMP-777 Exp: 2027-12-31' }] } }],
         }),
         { status: 200 },
-      ),
+      );
+    },
   });
   assert.equal(res.extraction_method, 'gemini_ocr_ai');
   assert.equal(res.document_type, 'GMP');

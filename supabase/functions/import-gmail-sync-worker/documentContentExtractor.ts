@@ -17,10 +17,72 @@ export interface ContentExtractionResult extends ExtractedDocFields {
   pages_processed: number;
   truncated: boolean;
   raw_text_excerpt: string;
-  extraction_method: 'pdfjs_dist' | 'pdf_stream_fallback' | 'gemini_ocr_ai' | 'pending_ocr_no_key';
+  extraction_method: 'pdfjs_dist' | 'pdf_stream_fallback' | 'gemini_ocr_ai' | 'pending_ocr_no_key' | 'queued_for_extraction';
   extraction_status: 'pending_review';
   retry_eligible: boolean;
   extraction_error: string | null;
+}
+
+let cachedDiscoveredModels: { apiKeyHash: string; models: string[]; fetchedAt: number } | null = null;
+
+async function simpleKeyFingerprint(key: string): Promise<string> {
+  return `${key.length}:${key.slice(-6)}`;
+}
+
+/**
+ * Discovers Gemini models that actually support `generateContent` for the
+ * configured API key, instead of hardcoding/guessing model names.
+ */
+export async function discoverSupportedGeminiModels(
+  apiKey: string,
+  fetchFn: typeof fetch = fetch,
+  preferredModel?: string,
+): Promise<string[]> {
+  const fp = await simpleKeyFingerprint(apiKey);
+  if (
+    cachedDiscoveredModels &&
+    cachedDiscoveredModels.apiKeyHash === fp &&
+    Date.now() - cachedDiscoveredModels.fetchedAt < 10 * 60_000
+  ) {
+    return orderCandidateModels(cachedDiscoveredModels.models, preferredModel);
+  }
+  const res = await fetchFn(
+    `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+  );
+  if (!res.ok) {
+    throw new Error(`Gemini model discovery HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as {
+    models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+  };
+  const discovered = (json.models || [])
+    .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+    .map((m) => (m.name || '').replace(/^models\//, '').trim())
+    .filter((name) => name.toLowerCase().includes('gemini') && !/embedding|aqa|tts|imagen|veo/i.test(name));
+
+  if (discovered.length === 0) {
+    throw new Error('Gemini model discovery returned no generateContent-capable Gemini models');
+  }
+  cachedDiscoveredModels = { apiKeyHash: fp, models: discovered, fetchedAt: Date.now() };
+  return orderCandidateModels(discovered, preferredModel);
+}
+
+function orderCandidateModels(models: string[], preferredModel?: string): string[] {
+  const cleanPref = (preferredModel || '').replace(/^models\//, '').trim();
+  const score = (m: string) => {
+    if (cleanPref && m === cleanPref) return 0;
+    if (/gemini-2\.5-flash$/i.test(m)) return 1;
+    if (/gemini-2\.5-flash/i.test(m) && !/lite|preview/i.test(m)) return 2;
+    if (/gemini-2\.0-flash/i.test(m) && !/lite/i.test(m)) return 3;
+    if (/flash/i.test(m) && !/lite|thinking/i.test(m)) return 4;
+    if (/pro/i.test(m)) return 5;
+    return 6;
+  };
+  return [...new Set(models)].sort((a, b) => score(a) - score(b));
+}
+
+export function resetGeminiModelDiscoveryCache(): void {
+  cachedDiscoveredModels = null;
 }
 
 function unescapePdfString(s: string): string {
@@ -256,58 +318,61 @@ export async function extractAndAnalyzeDocumentBytes(params: {
   }
 
   // Fallback to Gemini Vision OCR for scanned PDFs / images when key is configured.
-  // Uses configurable GEMINI_MODEL (default gemini-2.5-flash) and only falls back on HTTP 404.
+  // Dynamically discovers supported generateContent models from the API key rather than guessing.
   if (finalText.trim().length < 20 && params.geminiApiKey) {
-    const configured = (params.geminiModel || '').trim();
-    const candidateModels = [...new Set([
-      ...(configured ? [configured] : []),
-      'gemini-2.5-flash',
-      'gemini-1.5-flash',
-    ])];
+    let candidateModels: string[] = [];
+    try {
+      candidateModels = await discoverSupportedGeminiModels(params.geminiApiKey, fetchFn, params.geminiModel);
+    } catch (discErr: unknown) {
+      extractionError = discErr instanceof Error ? discErr.message : 'Gemini model discovery failed';
+      retryEligible = true;
+    }
 
-    let bin = '';
-    for (let i = 0; i < params.bytes.byteLength; i += 1) bin += String.fromCharCode(params.bytes[i]);
-    const b64 = btoa(bin);
+    if (candidateModels.length > 0) {
+      let bin = '';
+      for (let i = 0; i < params.bytes.byteLength; i += 1) bin += String.fromCharCode(params.bytes[i]);
+      const b64 = btoa(bin);
 
-    for (const model of candidateModels) {
-      try {
-        const res = await fetchFn(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(params.geminiApiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{
-                parts: [
-                  { text: 'Extract all visible text accurately from this pharmaceutical import document. Preserve labels, numbers, dates, HS codes, batch numbers, weights, container numbers, and line items. Return plain text only.' },
-                  { inline_data: { mime_type: params.mimeType || 'application/pdf', data: b64 } },
-                ],
-              }],
-            }),
-          },
-        );
-        if (res.ok) {
-          const json = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-          const ocrText = json.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n').trim() || '';
-          if (ocrText) {
-            finalText = ocrText;
-            method = 'gemini_ocr_ai';
-            ocrModelUsed = model;
-            extractionError = null;
-            retryEligible = false;
+      for (const model of candidateModels.slice(0, 3)) {
+        try {
+          const res = await fetchFn(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(params.geminiApiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{
+                  parts: [
+                    { text: 'Extract all visible text accurately from this pharmaceutical import document. Preserve labels, numbers, dates, HS codes, batch numbers, weights, container numbers, and line items. Return plain text only.' },
+                    { inline_data: { mime_type: params.mimeType || 'application/pdf', data: b64 } },
+                  ],
+                }],
+              }),
+            },
+          );
+          if (res.ok) {
+            const json = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+            const ocrText = json.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n').trim() || '';
+            if (ocrText) {
+              finalText = ocrText;
+              method = 'gemini_ocr_ai';
+              ocrModelUsed = model;
+              extractionError = null;
+              retryEligible = false;
+              break;
+            }
+            extractionError = `Gemini OCR (${model}) returned empty text`;
+            retryEligible = true;
             break;
           }
-          extractionError = `Gemini OCR (${model}) returned empty text`;
+          extractionError = `Gemini OCR (${model}) HTTP ${res.status}`;
+          retryEligible = res.status === 429 || res.status >= 500 || res.status === 404;
+          if (res.status !== 404) break;
+        } catch (err: unknown) {
+          extractionError = err instanceof Error ? err.message : 'Gemini OCR request failed';
           retryEligible = true;
           break;
         }
-        extractionError = `Gemini OCR (${model}) HTTP ${res.status}`;
-        retryEligible = res.status === 429 || res.status >= 500 || res.status === 404;
-        if (res.status !== 404) break;
-      } catch (err: unknown) {
-        extractionError = err instanceof Error ? err.message : 'Gemini OCR request failed';
-        retryEligible = true;
-        break;
       }
     }
   }
