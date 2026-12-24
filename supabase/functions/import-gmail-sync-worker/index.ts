@@ -195,8 +195,26 @@ Deno.serve(async (req: Request) => {
       accessToken = refreshed.accessToken;
     }
 
-    // Mode: deliver_outbox (uses atomic claim RPC + deliverOutboxBatch)
+    // Mode: deliver_outbox (respects dryRun, atomic claim RPC, Gmail threading & uncertain-delivery protection)
     if (mode === 'deliver_outbox') {
+      if (dryRun) {
+        const { data: previewRows, error: prevErr } = await supabase
+          .from('import_email_outbox')
+          .select('id, shipment_id, to_emails, cc_emails, subject, in_reply_to, gmail_thread_id, status, retry_count')
+          .eq('sender_email', mailboxEmail)
+          .eq('status', 'queued')
+          .order('created_at', { ascending: true })
+          .limit(20);
+        if (prevErr) throw new Error(`Outbox preview failed: ${prevErr.message}`);
+        return json({
+          ok: true,
+          mode,
+          dryRun: true,
+          allowOutboxSend,
+          wouldDeliver: (previewRows || []).length,
+          items: previewRows || [],
+        });
+      }
       if (!allowOutboxSend) {
         return json({ ok: true, skipped: true, reason: 'IMPORT_OUTBOX_ALLOW_SEND is not enabled.' });
       }
@@ -206,7 +224,8 @@ Deno.serve(async (req: Request) => {
       });
       if (claimErr) throw new Error(`Outbox claim failed: ${claimErr.message}`);
 
-      const results = await deliverOutboxBatch((claimed || []) as OutboxItem[], async (item, headers, to, cc) => {
+      const claimedItems = (claimed || []) as OutboxItem[];
+      const results = await deliverOutboxBatch(claimedItems, async (item, headers, to, cc) => {
         const mimeLines = [
           `From: ${mailboxEmail}`,
           `To: ${to.join(', ')}`,
@@ -219,30 +238,66 @@ Deno.serve(async (req: Request) => {
           item.body_html,
         ].join('\r\n');
         const raw = btoa(unescape(encodeURIComponent(mimeLines))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-        const sRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ raw }),
-        });
-        if (!sRes.ok) return { ok: false, error: `Gmail send HTTP ${sRes.status}` };
-        const sJson = (await sRes.json()) as { id?: string };
-        return { ok: true, gmailMessageId: sJson.id };
+        const payload: Record<string, unknown> = { raw };
+        if (item.gmail_thread_id) payload.threadId = item.gmail_thread_id;
+
+        try {
+          const sRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (!sRes.ok) {
+            const uncertain = sRes.status >= 500 || sRes.status === 408 || sRes.status === 429;
+            return { ok: false, uncertain, error: `Gmail send HTTP ${sRes.status}` };
+          }
+          const sJson = (await sRes.json()) as { id?: string; threadId?: string };
+          return { ok: true, gmailMessageId: sJson.id, gmailThreadId: sJson.threadId };
+        } catch (err: unknown) {
+          return { ok: false, uncertain: true, error: `Uncertain Gmail delivery: ${err instanceof Error ? err.message : String(err)}` };
+        }
       });
 
       for (const r of results) {
+        const dbStatus = r.status === 'dead_letter' ? 'failed' : r.status;
+        const matchedItem = claimedItems.find((x) => x.id === r.id);
         const { error: updErr } = await supabase
           .from('import_email_outbox')
           .update({
-            status: r.status,
+            status: dbStatus,
             retry_count: r.nextRetryCount,
             last_error: r.error || null,
+            delivery_uncertain: Boolean(r.uncertain),
             gmail_message_id: r.gmailMessageId || null,
+            gmail_thread_id: r.gmailThreadId || matchedItem?.gmail_thread_id || null,
             sent_at: r.status === 'sent' ? new Date().toISOString() : null,
           })
           .eq('id', r.id);
         if (updErr) throw new Error(`Outbox status update failed for ${r.id}: ${updErr.message}`);
+
+        // Persist confirmed outgoing communication in shipment timeline (idempotent)
+        if (r.status === 'sent' && matchedItem?.shipment_id && r.gmailMessageId) {
+          await supabase.from('import_shipment_communications').upsert({
+            shipment_id: matchedItem.shipment_id,
+            channel: 'gmail',
+            is_internal_private: true,
+            direction: 'outgoing',
+            sender_email: mailboxEmail,
+            sender_name: mailboxEmail,
+            recipient_emails: matchedItem.to_emails,
+            cc_emails: matchedItem.cc_emails || [],
+            subject: matchedItem.subject,
+            body_text: matchedItem.body_html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+            gmail_message_id: r.gmailMessageId,
+            gmail_thread_id: r.gmailThreadId || matchedItem.gmail_thread_id || null,
+            rfc_message_id: null,
+            event_at: new Date().toISOString(),
+            delivery_status: 'sent',
+            idempotency_key: `gmail:${mailboxEmail}:${r.gmailMessageId}`,
+          }, { onConflict: 'idempotency_key' });
+        }
       }
-      return json({ ok: true, mode, delivered: results.length, results });
+      return json({ ok: true, mode, dryRun: false, delivered: results.length, results });
     }
 
     // Shared full message processing pipeline used by BOTH normal sync AND retry_failed

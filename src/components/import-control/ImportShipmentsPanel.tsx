@@ -45,6 +45,7 @@ import {
   type DrawerExtractionOption,
 } from './DocumentCellDrawer';
 import { ExtractionQueueDrawer } from './ExtractionQueueDrawer';
+import { EmailComposerModal, type EmailComposerSeed } from './EmailComposerModal';
 
 interface ShipmentRow {
   id: string;
@@ -131,11 +132,14 @@ interface CommunicationRow {
   id: string;
   sender_name: string | null;
   sender_email: string | null;
+  recipient_emails?: string[] | null;
+  cc_emails?: string[] | null;
   subject: string | null;
   body_text: string | null;
   event_at: string | null;
   gmail_message_id: string | null;
   gmail_thread_id: string | null;
+  rfc_message_id?: string | null;
   direction: string | null;
 }
 
@@ -217,6 +221,7 @@ export function ImportShipmentsPanel({
   const [linkPiSelection, setLinkPiSelection] = useState('');
 
   const [drawerContext, setDrawerContext] = useState<DocumentCellContext | null>(null);
+  const [composerSeed, setComposerSeed] = useState<EmailComposerSeed | null>(null);
   const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string; mime: string } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -356,7 +361,7 @@ export function ImportShipmentsPanel({
           .order('due_date', { ascending: true }),
         supabase
           .from('import_shipment_communications')
-          .select('id, sender_name, sender_email, subject, body_text, event_at, gmail_message_id, gmail_thread_id, direction')
+          .select('id, sender_name, sender_email, recipient_emails, cc_emails, subject, body_text, event_at, gmail_message_id, gmail_thread_id, rfc_message_id, direction')
           .eq('shipment_id', shipment.id)
           .order('event_at', { ascending: false })
           .limit(100),
@@ -566,21 +571,55 @@ export function ImportShipmentsPanel({
     }
   };
 
-  const handleCopyPendingDocsDraft = async () => {
+  const handleOpenRequestDocsComposer = () => {
     if (!selected) return;
     const missing = requirements.filter((r) => r.fulfillment_status === 'pending' || r.fulfillment_status === 'requested' || r.fulfillment_status === 'rejected');
-    const draft = [
-      `Subject: Pending Documents — ${selected.shipment_number}`,
-      '',
+    const latestComm = communications[0];
+    const seedRecipients = latestComm?.sender_email && latestComm.sender_email.toLowerCase() !== 'kunal@avira.co.id'
+      ? [latestComm.sender_email]
+      : (latestComm?.recipient_emails || []).filter((e) => e.toLowerCase() !== 'kunal@avira.co.id');
+    const bodyText = [
       'Dear Team,',
       '',
       `Please share the following pending documents for ${selected.shipment_number}:`,
       ...(missing.length > 0 ? missing.map((m) => `- ${m.document_type} (${m.fulfillment_status})`) : ['- All currently listed requirements have files.']),
       '',
-      'Please reply to this thread via kunal@avira.co.id.',
+      'Best regards,',
+      'PT Shubham Anzen Pharma Jaya',
     ].join('\n');
-    await navigator.clipboard.writeText(draft).catch(() => {});
-    showToast({ type: 'success', title: 'Draft copied', message: 'Pending-documents email draft copied (outbound send disabled).' });
+    setComposerSeed({
+      shipmentId: selected.id,
+      shipmentNumber: selected.shipment_number,
+      mode: 'request_docs',
+      to: seedRecipients,
+      cc: (latestComm?.cc_emails || []).filter((e) => e.toLowerCase() !== 'kunal@avira.co.id'),
+      subject: `Pending Documents — ${selected.shipment_number}`,
+      bodyText,
+      gmailThreadId: latestComm?.gmail_thread_id || null,
+      inReplyTo: latestComm?.rfc_message_id || null,
+      referencesHeader: latestComm?.rfc_message_id || null,
+    });
+  };
+
+  const handleOpenReplyComposer = (thread: { threadId: string; subject: string; messages: CommunicationRow[] }) => {
+    if (!selected) return;
+    const latest = thread.messages[0];
+    const replyTo = latest?.sender_email && latest.sender_email.toLowerCase() !== 'kunal@avira.co.id'
+      ? [latest.sender_email]
+      : (latest?.recipient_emails || []).filter((e) => e.toLowerCase() !== 'kunal@avira.co.id');
+    const subj = /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject}`;
+    setComposerSeed({
+      shipmentId: selected.id,
+      shipmentNumber: selected.shipment_number,
+      mode: 'reply',
+      to: replyTo,
+      cc: (latest?.cc_emails || []).filter((e) => e.toLowerCase() !== 'kunal@avira.co.id'),
+      subject: subj,
+      bodyText: '',
+      gmailThreadId: latest?.gmail_thread_id || null,
+      inReplyTo: latest?.rfc_message_id || null,
+      referencesHeader: thread.messages.map((m) => m.rfc_message_id).filter(Boolean).join(' ') || null,
+    });
   };
 
   const handleSaveShipping = async () => {
@@ -942,7 +981,7 @@ export function ImportShipmentsPanel({
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => void handleCopyPendingDocsDraft()}
+              onClick={handleOpenRequestDocsComposer}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 bg-white text-xs text-gray-700 hover:bg-gray-50"
             >
               <Mail className="w-3.5 h-3.5" /> Request Docs
@@ -1238,20 +1277,31 @@ export function ImportShipmentsPanel({
               const isOpen = Boolean(expandedThreads[thread.threadId]);
               return (
                 <div key={thread.threadId}>
-                  <button
-                    type="button"
-                    onClick={() => setExpandedThreads((prev) => ({ ...prev, [thread.threadId]: !isOpen }))}
-                    className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-gray-50"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
+                  <div className="px-4 py-3 flex items-center justify-between gap-2 hover:bg-gray-50">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedThreads((prev) => ({ ...prev, [thread.threadId]: !isOpen }))}
+                      className="flex-1 flex items-center gap-2 min-w-0 text-left"
+                    >
                       {isOpen ? <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" /> : <ChevronRight className="w-4 h-4 text-gray-400 shrink-0" />}
                       <span className="font-semibold text-gray-900 truncate">{thread.subject}</span>
                       <span className="px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-600 text-[10px] shrink-0">
                         {thread.messages.length} msgs
                       </span>
+                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[11px] text-gray-400 tabular-nums">{thread.latestAt ? thread.latestAt.slice(0, 10) : ''}</span>
+                      {canManageShipments && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenReplyComposer(thread)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-gray-200 bg-white text-[11px] font-medium text-gray-700 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700"
+                        >
+                          <Mail className="w-3 h-3" /> Reply
+                        </button>
+                      )}
                     </div>
-                    <span className="text-[11px] text-gray-400 tabular-nums shrink-0">{thread.latestAt ? thread.latestAt.slice(0, 10) : ''}</span>
-                  </button>
+                  </div>
                   {isOpen && (
                     <div className="px-6 pb-3 space-y-2 bg-gray-50/40">
                       {thread.messages.map((m) => (
@@ -1450,6 +1500,12 @@ export function ImportShipmentsPanel({
         canManage={canManageShipments}
         onPreviewDocId={(docId, name) => void handlePreviewDocId(docId, name)}
         onRefresh={refreshSelected}
+      />
+
+      <EmailComposerModal
+        seed={composerSeed}
+        onClose={() => setComposerSeed(null)}
+        onQueuedOrSent={refreshSelected}
       />
 
       {/* In-App Preview Modal */}

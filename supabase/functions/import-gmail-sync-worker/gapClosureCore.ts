@@ -59,7 +59,7 @@ export function classifyAndExtractDocument(
     document_type,
     ocr_required,
     batch_number: combined.match(/\bbatch\s*(?:no\.?|#|:)?\s*([A-Z0-9/-]{4,20})/i)?.[1] || null,
-    invoice_number: combined.match(/\b(PFI[-/]?\d{2,6}|INV[-/]?\d{2,10})\b/i)?.[1] || null,
+    invoice_number: combined.match(/\b((?:PFI|INV)[-/]?\d{2,10}(?:[-/]\d{1,6})?)\b/i)?.[1] || null,
     bl_number: combined.match(/\b([A-Z]{4}\d{7,10})\b/)?.[1] || null,
     hs_code: combined.match(/\b(\d{4}\.\d{2}(?:\.\d{2})?)\b/)?.[1] || null,
     confidence,
@@ -205,19 +205,21 @@ export function buildRfcThreadedHeaders(params: {
 
 export interface OutboxItem {
   id: string;
+  shipment_id?: string | null;
   to_emails: string[];
   cc_emails?: string[];
   subject: string;
   body_html: string;
   in_reply_to?: string | null;
   references_header?: string | null;
+  gmail_thread_id?: string | null;
   retry_count: number;
 }
 
 export async function deliverOutboxBatch(
   items: OutboxItem[],
-  sendFn: (item: OutboxItem, headers: Record<string, string>, to: string[], cc: string[]) => Promise<{ ok: boolean; gmailMessageId?: string; error?: string }>,
-): Promise<Array<{ id: string; status: 'sent' | 'failed' | 'dead_letter'; gmailMessageId?: string; error?: string; nextRetryCount: number }>> {
+  sendFn: (item: OutboxItem, headers: Record<string, string>, to: string[], cc: string[]) => Promise<{ ok: boolean; gmailMessageId?: string; gmailThreadId?: string; error?: string; uncertain?: boolean }>,
+): Promise<Array<{ id: string; status: 'sent' | 'failed' | 'dead_letter'; gmailMessageId?: string; gmailThreadId?: string; error?: string; uncertain?: boolean; nextRetryCount: number }>> {
   const results = [];
   for (const item of items) {
     const toRes = validateEmailRecipients(item.to_emails);
@@ -227,9 +229,23 @@ export async function deliverOutboxBatch(
       continue;
     }
     const headers = buildRfcThreadedHeaders({ inReplyTo: item.in_reply_to, referencesHeader: item.references_header });
-    const sent = await sendFn(item, headers, toRes.valid, ccRes.valid);
+    let sent: { ok: boolean; gmailMessageId?: string; gmailThreadId?: string; error?: string; uncertain?: boolean };
+    try {
+      sent = await sendFn(item, headers, toRes.valid, ccRes.valid);
+    } catch (err: unknown) {
+      sent = { ok: false, uncertain: true, error: `Uncertain Gmail delivery: ${err instanceof Error ? err.message : String(err)}` };
+    }
     if (sent.ok) {
-      results.push({ id: item.id, status: 'sent' as const, gmailMessageId: sent.gmailMessageId, nextRetryCount: item.retry_count });
+      results.push({ id: item.id, status: 'sent' as const, gmailMessageId: sent.gmailMessageId, gmailThreadId: sent.gmailThreadId, nextRetryCount: item.retry_count });
+    } else if (sent.uncertain) {
+      // Never auto-retry uncertain delivery — mark dead_letter/uncertain so user checks Gmail before resending.
+      results.push({
+        id: item.id,
+        status: 'dead_letter' as const,
+        uncertain: true,
+        error: sent.error || 'Uncertain Gmail delivery — verify in Sent mail before resending',
+        nextRetryCount: item.retry_count,
+      });
     } else {
       const nextRetry = item.retry_count + 1;
       results.push({
