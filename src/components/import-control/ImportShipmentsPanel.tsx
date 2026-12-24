@@ -218,6 +218,38 @@ export function ImportShipmentsPanel({
   const [communications, setCommunications] = useState<CommunicationRow[]>([]);
   const [parties, setParties] = useState<PartyRow[]>([]);
   const [documents, setDocuments] = useState<ShipmentDocumentRow[]>([]);
+  const [externalUploads, setExternalUploads] = useState<Array<{
+    id: string;
+    invitation_id: string;
+    shipment_id: string;
+    requirement_id: string | null;
+    storage_path: string;
+    safe_filename: string;
+    original_filename: string;
+    content_type: string;
+    file_size_bytes: number;
+    file_sha256: string | null;
+    quarantine_status: string;
+    review_status: string;
+    rejection_reason?: string | null;
+    partner_comment: string | null;
+    reviewed_by: string | null;
+    reviewed_at: string | null;
+    created_at: string;
+    inviter_name?: string | null;
+    inviter_email?: string | null;
+    req_doc_type?: string | null;
+    req_shipment_item_id?: string | null;
+  }>>([]);
+  const [portalAuditLog, setPortalAuditLog] = useState<Array<{
+    id: string;
+    action: string;
+    actor_email: string | null;
+    metadata: Record<string, unknown> | null;
+    created_at: string;
+  }>>([]);
+  const [rejectingUploadId, setRejectingUploadId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
   const [detailError, setDetailError] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
@@ -381,9 +413,10 @@ export function ImportShipmentsPanel({
     setDetailError(null);
     setLoadingDetail(true);
     setRequirements([]); setPendingActions([]); setCommunications([]); setDocuments([]); setParties([]);
+    setExternalUploads([]); setPortalAuditLog([]); setRejectingUploadId(null); setRejectReason('');
     setItems([]); setPlannedBatches([]); setPhysicalContainers([]); setLinkedContainers([]); setLinkedInvoices([]); setActivityLog([]);
     try {
-    const [itRes, pcRes, lcRes, liRes, rqRes, alRes, actionRes, commRes, partyRes, linkRes] = await Promise.all([
+    const [itRes, pcRes, lcRes, liRes, rqRes, alRes, actionRes, commRes, partyRes, linkRes, extUpRes, extAudRes] = await Promise.all([
       supabase
         .from('import_shipment_items')
         .select('*, products(product_name, product_code), product_sources(supplier_name,grade), purchase_orders(po_number)')
@@ -397,10 +430,40 @@ export function ImportShipmentsPanel({
       supabase.from('import_shipment_communications').select('id,sender_name,sender_email,subject,body_text,event_at,gmail_message_id').eq('shipment_id', shipment.id).order('event_at', { ascending: false }).limit(100),
       supabase.from('import_shipment_parties').select('id,display_name,email').eq('shipment_id', shipment.id),
       supabase.from('universal_document_links').select('document_id,document_version_id').eq('entity_type','import_shipment').eq('entity_id',shipment.id),
+      supabase.from('import_external_uploads').select('*, import_external_invitations(participant_name, participant_email), import_shipment_requirements(document_type, shipment_item_id)').eq('shipment_id', shipment.id).order('created_at', { ascending: false }),
+      supabase.from('import_portal_audit_log').select('id, action, actor_email, metadata, created_at').eq('shipment_id', shipment.id).order('created_at', { ascending: false }).limit(50),
     ]);
 
     const failed = [itRes, pcRes, lcRes, liRes, rqRes, alRes, actionRes, commRes, partyRes, linkRes].find(r => r.error);
     if (failed?.error) throw failed.error;
+    setExternalUploads(((extUpRes.data || []) as Array<Record<string, unknown>>).map((u) => {
+      const inv = (Array.isArray(u.import_external_invitations) ? u.import_external_invitations[0] : u.import_external_invitations) as { participant_name?: string; participant_email?: string } | null;
+      const rq = (Array.isArray(u.import_shipment_requirements) ? u.import_shipment_requirements[0] : u.import_shipment_requirements) as { document_type?: string; shipment_item_id?: string | null } | null;
+      return {
+        id: String(u.id),
+        invitation_id: String(u.invitation_id),
+        shipment_id: String(u.shipment_id),
+        requirement_id: u.requirement_id ? String(u.requirement_id) : null,
+        storage_path: String(u.storage_path || ''),
+        safe_filename: String(u.safe_filename || ''),
+        original_filename: String(u.original_filename || ''),
+        content_type: String(u.content_type || ''),
+        file_size_bytes: Number(u.file_size_bytes || 0),
+        file_sha256: u.file_sha256 ? String(u.file_sha256) : null,
+        quarantine_status: String(u.quarantine_status || 'pending_scan'),
+        review_status: String(u.review_status || 'pending_review'),
+        rejection_reason: u.rejection_reason ? String(u.rejection_reason) : null,
+        partner_comment: u.partner_comment ? String(u.partner_comment) : null,
+        reviewed_by: u.reviewed_by ? String(u.reviewed_by) : null,
+        reviewed_at: u.reviewed_at ? String(u.reviewed_at) : null,
+        created_at: String(u.created_at || ''),
+        inviter_name: inv?.participant_name || null,
+        inviter_email: inv?.participant_email || null,
+        req_doc_type: rq?.document_type || null,
+        req_shipment_item_id: rq?.shipment_item_id || null,
+      };
+    }));
+    setPortalAuditLog((extAudRes.data || []) as Array<{ id: string; action: string; actor_email: string | null; metadata: Record<string, unknown> | null; created_at: string }>);
     setPendingActions((actionRes.data || []) as PendingActionRow[]);
     setCommunications((commRes.data || []) as CommunicationRow[]);
     setParties((partyRes.data || []) as PartyRow[]);
@@ -774,6 +837,73 @@ export function ImportShipmentsPanel({
     const name = (d.original_file_name || d.title || '').toLowerCase();
     const mime = name.endsWith('.png') ? 'image/png' : (name.endsWith('.jpg') || name.endsWith('.jpeg')) ? 'image/jpeg' : 'application/pdf';
     setPreviewDoc({ title: d.original_file_name || d.title, url: data.signedUrl, mime, doc: d });
+  };
+
+  const openExternalUploadPreview = async (u: typeof externalUploads[number]) => {
+    if (!u.storage_path) return;
+    const { data, error } = await supabase.storage.from('documents').createSignedUrl(u.storage_path, 60);
+    if (error || !data?.signedUrl) {
+      showToast({ type: 'error', title: 'Preview unavailable', message: error?.message || 'Could not generate safe preview link.' });
+      return;
+    }
+    const lower = (u.safe_filename || u.original_filename || '').toLowerCase();
+    const mime = lower.endsWith('.png') ? 'image/png' : (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) ? 'image/jpeg' : 'application/pdf';
+    setPreviewDoc({
+      title: `${u.original_filename} (Quarantine)`,
+      url: data.signedUrl,
+      mime,
+      doc: {
+        id: u.id,
+        title: u.original_filename,
+        document_type: u.req_doc_type || 'EXTERNAL UPLOAD',
+        version_id: null,
+        storage_bucket: 'documents',
+        storage_path: u.storage_path,
+        original_file_name: u.original_filename,
+      },
+    });
+  };
+
+  const handleAcceptExternalUpload = async (u: typeof externalUploads[number]) => {
+    if (!selected || !canManageShipments) return;
+    setBusyAction(`accept-ext-${u.id}`);
+    try {
+      const { data, error } = await supabase.rpc('accept_external_shipment_upload', { p_upload_id: u.id });
+      if (error) throw error;
+      const res = (data || {}) as { duplicate?: boolean; message?: string; version_number?: number };
+      showToast({
+        type: res.duplicate ? 'info' : 'success',
+        title: res.duplicate ? 'Already Accepted' : 'Accepted to Document Bank',
+        message: res.message || `${u.original_filename} registered as v${res.version_number || 1} (received — awaiting approval).`,
+      });
+      await Promise.all([loadShipments(), loadShipmentDetail(selected)]);
+    } catch (err) {
+      showToast({ type: 'error', title: 'Acceptance blocked', message: err instanceof Error ? err.message : String((err as { message?: string })?.message || err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRejectExternalUpload = async (u: typeof externalUploads[number]) => {
+    if (!selected || !canManageShipments) return;
+    const reason = rejectReason.trim();
+    if (!reason) {
+      showToast({ type: 'error', title: 'Reason required', message: 'Enter a rejection reason before rejecting.' });
+      return;
+    }
+    setBusyAction(`reject-ext-${u.id}`);
+    try {
+      const { error } = await supabase.rpc('reject_external_shipment_upload', { p_upload_id: u.id, p_reason: reason });
+      if (error) throw error;
+      setRejectingUploadId(null);
+      setRejectReason('');
+      showToast({ type: 'success', title: 'Upload Rejected', message: 'Original upload preserved; partner may upload a replacement.' });
+      await Promise.all([loadShipments(), loadShipmentDetail(selected)]);
+    } catch (err) {
+      showToast({ type: 'error', title: 'Reject failed', message: err instanceof Error ? err.message : String((err as { message?: string })?.message || err) });
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleCopyPortalLink = async () => {
@@ -1322,6 +1452,104 @@ export function ImportShipmentsPanel({
                       </div>
                     </div>
                   ))}
+                </div>
+
+                {/* External Uploads Awaiting Review (Quarantine -> Document Bank) */}
+                <div className="text-xs border rounded p-3 space-y-2 bg-white">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-semibold text-gray-900">
+                      External Uploads Awaiting Review ({externalUploads.filter(u => u.review_status === 'pending_review').length} pending / {externalUploads.length} total)
+                    </h4>
+                    <span className="text-[11px] text-gray-500">Never auto-approved</span>
+                  </div>
+                  {externalUploads.length === 0 ? (
+                    <p className="text-gray-500">No external partner portal uploads for this shipment yet.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-[11px]">
+                        <thead className="bg-slate-50 border-b text-gray-600">
+                          <tr>
+                            <th className="px-2 py-1.5 text-left">Shipment / Product</th>
+                            <th className="px-2 py-1.5 text-left">Doc Type</th>
+                            <th className="px-2 py-1.5 text-left">Original Filename</th>
+                            <th className="px-2 py-1.5 text-left">Uploaded By</th>
+                            <th className="px-2 py-1.5 text-left">Date</th>
+                            <th className="px-2 py-1.5 text-left">Quarantine</th>
+                            <th className="px-2 py-1.5 text-left">Review</th>
+                            <th className="px-2 py-1.5 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {externalUploads.map((u) => {
+                            const matchedItem = u.req_shipment_item_id ? items.find(it => it.id === u.req_shipment_item_id) : null;
+                            const isPending = u.review_status === 'pending_review';
+                            return (
+                              <tr key={u.id}>
+                                <td className="px-2 py-1.5">
+                                  <div className="font-mono font-semibold">{selected.shipment_number}</div>
+                                  {matchedItem?.products?.product_name && <div className="text-gray-500">{matchedItem.products.product_name}</div>}
+                                </td>
+                                <td className="px-2 py-1.5">{u.req_doc_type || 'General'}</td>
+                                <td className="px-2 py-1.5 font-medium">{u.original_filename}</td>
+                                <td className="px-2 py-1.5">
+                                  <div>{u.inviter_name || 'External Partner'}</div>
+                                  {u.inviter_email && <div className="text-gray-500">{u.inviter_email}</div>}
+                                </td>
+                                <td className="px-2 py-1.5 whitespace-nowrap">{u.created_at ? u.created_at.slice(0, 10) : '—'}</td>
+                                <td className="px-2 py-1.5">
+                                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium ${u.quarantine_status === 'clean' ? 'bg-emerald-100 text-emerald-800' : u.quarantine_status === 'rejected' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}>
+                                    {u.quarantine_status.replace(/_/g, ' ')}
+                                  </span>
+                                </td>
+                                <td className="px-2 py-1.5">
+                                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium ${u.review_status === 'accepted' ? 'bg-emerald-100 text-emerald-800' : u.review_status === 'rejected' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-800'}`}>
+                                    {u.review_status.replace(/_/g, ' ')}
+                                  </span>
+                                  {u.rejection_reason && <div className="text-[10px] text-red-700 mt-0.5">Reason: {u.rejection_reason}</div>}
+                                  {u.reviewed_at && <div className="text-[10px] text-gray-500">Reviewed {u.reviewed_at.slice(0, 10)}</div>}
+                                </td>
+                                <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1">
+                                    <button type="button" onClick={() => void openExternalUploadPreview(u)} className="inline-flex items-center gap-0.5 border rounded px-1.5 py-0.5 hover:bg-gray-50">
+                                      <Eye className="w-3 h-3" /> Preview
+                                    </button>
+                                    {canManageShipments && isPending && (
+                                      <>
+                                        <button type="button" disabled={busyAction === `accept-ext-${u.id}`} onClick={() => void handleAcceptExternalUpload(u)} className="inline-flex items-center gap-0.5 bg-emerald-600 text-white rounded px-1.5 py-0.5 hover:bg-emerald-700 disabled:opacity-50">
+                                          <CheckCircle2 className="w-3 h-3" /> Accept
+                                        </button>
+                                        <button type="button" onClick={() => { setRejectingUploadId(u.id); setRejectReason(''); }} className="inline-flex items-center gap-0.5 bg-red-600 text-white rounded px-1.5 py-0.5 hover:bg-red-700">
+                                          <XCircle className="w-3 h-3" /> Reject
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                  {rejectingUploadId === u.id && (
+                                    <div className="mt-1.5 flex items-center justify-end gap-1">
+                                      <input value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="Rejection reason..." className="px-1.5 py-0.5 border rounded text-[11px] w-40" />
+                                      <button type="button" disabled={busyAction === `reject-ext-${u.id}`} onClick={() => void handleRejectExternalUpload(u)} className="bg-red-700 text-white rounded px-2 py-0.5 text-[10px]">Confirm</button>
+                                      <button type="button" onClick={() => setRejectingUploadId(null)} className="border rounded px-1.5 py-0.5 text-[10px]">Cancel</button>
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {portalAuditLog.length > 0 && (
+                    <div className="border-t pt-2 space-y-1">
+                      <div className="text-[10px] font-semibold text-gray-600 uppercase">Recent Portal Upload & Review History</div>
+                      {portalAuditLog.slice(0, 5).map((ev) => (
+                        <div key={ev.id} className="text-[10px] text-gray-600 flex flex-wrap justify-between gap-2">
+                          <span><strong>{ev.action.replace(/_/g, ' ')}</strong>{ev.actor_email ? ` · ${ev.actor_email}` : ''}{ev.metadata?.reason ? ` — ${String(ev.metadata.reason)}` : ''}</span>
+                          <span className="text-gray-400">{ev.created_at.slice(0, 16).replace('T', ' ')}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             );

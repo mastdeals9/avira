@@ -41,6 +41,7 @@ const PricingWorksheet = lazy(() => import('./pages/PricingWorksheet').then(m =>
 const SourcingOutbox = lazy(() => import('./pages/SourcingOutbox').then(m => ({ default: m.SourcingOutbox })));
 const DocumentBankPage = lazy(() => import('./pages/DocumentBankPage').then(m => ({ default: m.DocumentBankPage })));
 const ImportControlTower = lazy(() => import('./pages/ImportControlTower'));
+const ImportPartnerPortal = lazy(() => import('./pages/ImportPartnerPortal'));
 const SupplierRfqSheet = lazy(() => import('./pages/SupplierRfqSheet').then(m => ({ default: m.SupplierRfqSheet })));
 
 function LoadingFallback() {
@@ -79,6 +80,14 @@ function AppContent() {
     return (
       <Suspense fallback={<LoadingFallback />}>
         <SupplierRfqSheet />
+      </Suspense>
+    );
+  }
+
+  if (location.pathname === '/import-partner-portal') {
+    return (
+      <Suspense fallback={<LoadingFallback />}>
+        <ImportPartnerPortal />
       </Suspense>
     );
   }

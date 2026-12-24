@@ -148,10 +148,6 @@
     "username-login": {
       "hasChanged": false,
       "hash": "0c3792983d44aa2aac4ddd5c3582442427082c2a8ea759a47ce924cc99091282"
-    },
-    "import-one-time-trigger": {
-      "hasChanged": false,
-      "hash": "ef9e57a54eef7603c468bab63c9082b06077d4bd2aade7dae8f5040b4006f1a3"
     }
   }
 }

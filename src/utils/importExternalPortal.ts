@@ -88,3 +88,48 @@ export function isInvitationUsable(inv: {
   if (new Date(inv.expires_at).getTime() <= nowMs) return { usable: false, reason: 'Invitation has expired.' };
   return { usable: true };
 }
+
+export interface ExternalUploadReviewCandidate {
+  id: string;
+  shipment_id: string;
+  safe_filename: string;
+  content_type: string;
+  file_size_bytes: number;
+  file_sha256?: string | null;
+  quarantine_status: string;
+  review_status: string;
+}
+
+export function canReviewExternalUpload(permissions: string[]): boolean {
+  return (
+    permissions.includes('import_control.verify_documents') ||
+    permissions.includes('import_control.manage_shipments')
+  );
+}
+
+export function validateExternalUploadForAcceptance(
+  upload: ExternalUploadReviewCandidate,
+  existingSha256s: string[] = []
+): { ok: boolean; duplicate?: boolean; error?: string } {
+  if (upload.review_status === 'accepted') {
+    return { ok: false, duplicate: true, error: 'Upload has already been accepted.' };
+  }
+  if (upload.review_status === 'rejected' || upload.quarantine_status === 'rejected') {
+    return { ok: false, error: 'Rejected uploads cannot be accepted. Request a replacement.' };
+  }
+  if (upload.quarantine_status === 'quarantined') {
+    return { ok: false, error: 'Quarantined file failed safety check and cannot be accepted.' };
+  }
+  const fileCheck = validateExternalUpload({
+    name: upload.safe_filename,
+    type: upload.content_type === 'application/octet-stream' ? '' : upload.content_type,
+    size: upload.file_size_bytes,
+  });
+  if (!fileCheck.ok) {
+    return { ok: false, error: fileCheck.error };
+  }
+  if (upload.file_sha256 && existingSha256s.includes(upload.file_sha256)) {
+    return { ok: false, duplicate: true, error: 'Duplicate file (SHA-256 already registered on this shipment).' };
+  }
+  return { ok: true };
+}
