@@ -60,7 +60,58 @@ test('extractAndAnalyzeDocumentBytes invokes Gemini Vision OCR for scanned PDF w
     },
   });
   assert.equal(res.extraction_method, 'gemini_ocr_ai');
+  assert.equal(res.ocr_provider, 'gemini');
   assert.equal(res.document_type, 'GMP');
   assert.equal(res.expiry_date, '2027-12-31');
   assert.equal(res.extraction_status, 'pending_review');
+});
+
+test('automatic OpenAI OCR fallback triggers when Gemini fails and records ocr_provider', async () => {
+  const emptyScanPdf = new TextEncoder().encode('%PDF-1.4\n%%EOF');
+  const res = await extractAndAnalyzeDocumentBytes({
+    filename: 'scanned-invoice.pdf',
+    mimeType: 'application/pdf',
+    bytes: emptyScanPdf,
+    geminiApiKey: 'gemini-test-key',
+    openaiApiKey: 'openai-test-key',
+    fetchFn: async (url) => {
+      const u = String(url);
+      if (u.includes('/v1beta/models?key=')) {
+        return new Response(
+          JSON.stringify({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('generativelanguage.googleapis.com')) {
+        return new Response('Quota exceeded', { status: 429 });
+      }
+      if (u.includes('api.openai.com/v1/responses')) {
+        return new Response(
+          JSON.stringify({ output_text: 'COMMERCIAL INVOICE INV-9001 Batch: EX/2026/01 HS 20058000' }),
+          { status: 200 },
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    },
+  });
+  assert.equal(res.extraction_method, 'openai_ocr_ai');
+  assert.equal(res.ocr_provider, 'openai');
+  assert.equal(res.document_type, 'COMMERCIAL INVOICE');
+  assert.equal(res.invoice_number, 'INV-9001');
+  assert.equal(res.extraction_status, 'pending_review');
+  assert.equal(res.retry_eligible, false);
+});
+
+test('OpenAI HTTP 401 stops retries immediately (retry_eligible=false)', async () => {
+  const emptyScanPdf = new TextEncoder().encode('%PDF-1.4\n%%EOF');
+  const res = await extractAndAnalyzeDocumentBytes({
+    filename: 'scan-auth-fail.pdf',
+    mimeType: 'application/pdf',
+    bytes: emptyScanPdf,
+    openaiApiKey: 'bad-key',
+    fetchFn: async () => new Response('Unauthorized', { status: 401 }),
+  });
+  assert.equal(res.ocr_provider, 'none');
+  assert.equal(res.retry_eligible, false);
+  assert.match(res.extraction_error || '', /HTTP 401/);
 });

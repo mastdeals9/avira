@@ -304,9 +304,8 @@ Deno.serve(async (req: Request) => {
     if (mode === 'discover_models') {
       const geminiKey = Deno.env.get('GEMINI_API_KEY') || '';
       if (!geminiKey) return json({ ok: false, error: 'GEMINI_API_KEY is not configured' }, 400);
-      const preferred = Deno.env.get('GEMINI_MODEL') || undefined;
-      const models = await discoverSupportedGeminiModels(geminiKey, fetch, preferred);
-      return json({ ok: true, mode, preferredModel: preferred || null, selectedModel: models[0] || null, models });
+      const models = await discoverSupportedGeminiModels(geminiKey, fetch);
+      return json({ ok: true, mode, selectedModel: models[0] || null, models, openaiFallbackConfigured: Boolean(Deno.env.get('OPENAI_API_KEY')) });
     }
 
     // Mode: reextract — process individual stored attachment extraction(s) with durable checkpoints
@@ -314,7 +313,7 @@ Deno.serve(async (req: Request) => {
       const extractionId = String(body.extractionId || '').trim();
       const batchLimit = Math.min(Math.max(Number(body.limit || 1), 1), 3);
       const geminiKey = Deno.env.get('GEMINI_API_KEY') || undefined;
-      const geminiModel = Deno.env.get('GEMINI_MODEL') || undefined;
+      const openaiKey = Deno.env.get('OPENAI_API_KEY') || undefined;
 
       let targets: Array<{
         id: string;
@@ -365,7 +364,7 @@ Deno.serve(async (req: Request) => {
           mimeType: extRow.mime_type || 'application/pdf',
           bytes,
           geminiApiKey: geminiKey,
-          geminiModel,
+          openaiApiKey: openaiKey,
         });
 
         const failedOcr = Boolean(extracted.extraction_error) && extracted.raw_text_excerpt.trim().length < 20;
@@ -400,7 +399,9 @@ Deno.serve(async (req: Request) => {
           filename: extRow.original_filename,
           document_type: extracted.document_type,
           extraction_method: extracted.extraction_method,
+          ocr_provider: extracted.ocr_provider,
           ocr_model_used: extracted.ocr_model_used,
+          confidence: extracted.confidence,
           extraction_error: extracted.extraction_error,
           retry_eligible: extracted.retry_eligible,
         });

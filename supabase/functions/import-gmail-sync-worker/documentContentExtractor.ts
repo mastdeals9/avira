@@ -12,12 +12,13 @@ export interface ContentExtractionResult extends ExtractedDocFields {
   mfg_date: string | null;
   expiry_date: string | null;
   structured_fields: Record<string, string | null>;
+  ocr_provider: 'native_pdf' | 'gemini' | 'openai' | 'none';
   ocr_model_used: string | null;
   page_count: number;
   pages_processed: number;
   truncated: boolean;
   raw_text_excerpt: string;
-  extraction_method: 'pdfjs_dist' | 'pdf_stream_fallback' | 'gemini_ocr_ai' | 'pending_ocr_no_key' | 'queued_for_extraction';
+  extraction_method: 'pdfjs_dist' | 'pdf_stream_fallback' | 'gemini_ocr_ai' | 'openai_ocr_ai' | 'pending_ocr_no_key' | 'queued_for_extraction';
   extraction_status: 'pending_review';
   retry_eligible: boolean;
   extraction_error: string | null;
@@ -283,12 +284,91 @@ function extractStructuredFieldsByType(docType: string, text: string): Record<st
   return base;
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.byteLength; i += 1) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+async function runOpenAiOcrFallback(params: {
+  filename: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  openaiApiKey: string;
+  fetchFn: typeof fetch;
+}): Promise<{ text: string; model: string | null; error: string | null; retryEligible: boolean }> {
+  const b64 = bytesToBase64(params.bytes);
+  const mime = params.mimeType || (params.filename.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
+  const isImage = mime.startsWith('image/');
+  const promptText =
+    'Extract all visible text accurately from this pharmaceutical import document. Preserve labels, numbers, dates, HS codes, batch numbers, weights, container numbers, and line items. Return plain text only.';
+  const models = ['gpt-4.1-mini', 'gpt-4o-mini'];
+
+  let lastError = 'OpenAI OCR failed';
+  let retryEligible = true;
+
+  for (const model of models) {
+    try {
+      const contentPart = isImage
+        ? { type: 'input_image', image_url: `data:${mime};base64,${b64}` }
+        : { type: 'input_file', filename: params.filename || 'document.pdf', file_data: `data:${mime};base64,${b64}` };
+
+      const res = await params.fetchFn('https://api.openai.com/v1/responses', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${params.openaiApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          input: [{
+            role: 'user',
+            content: [
+              { type: 'input_text', text: promptText },
+              contentPart,
+            ],
+          }],
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          output_text?: string;
+          output?: Array<{ content?: Array<{ text?: string }> }>;
+        };
+        const text =
+          (json.output_text || '').trim() ||
+          (json.output || [])
+            .flatMap((o) => o.content || [])
+            .map((c) => c.text || '')
+            .join('\n')
+            .trim();
+        if (text) return { text, model, error: null, retryEligible: false };
+        lastError = `OpenAI OCR (${model}) returned empty text`;
+        retryEligible = true;
+        break;
+      }
+      lastError = `OpenAI OCR (${model}) HTTP ${res.status}`;
+      // Stop immediately on auth/key errors to avoid wasted retries
+      if (res.status === 401 || res.status === 403) {
+        return { text: '', model: null, error: lastError, retryEligible: false };
+      }
+      retryEligible = res.status === 429 || res.status >= 500 || res.status === 404;
+      if (res.status !== 404 && res.status !== 400) break;
+    } catch (err: unknown) {
+      lastError = err instanceof Error ? err.message : 'OpenAI OCR request failed';
+      retryEligible = true;
+      break;
+    }
+  }
+  return { text: '', model: null, error: lastError, retryEligible };
+}
+
 export async function extractAndAnalyzeDocumentBytes(params: {
   filename: string;
   mimeType: string;
   bytes: Uint8Array;
   geminiApiKey?: string;
-  geminiModel?: string;
+  openaiApiKey?: string;
   fetchFn?: typeof fetch;
 }): Promise<ContentExtractionResult> {
   const fetchFn = params.fetchFn || fetch;
@@ -297,6 +377,7 @@ export async function extractAndAnalyzeDocumentBytes(params: {
   let pagesProcessed = 1;
   let truncated = false;
   let method: ContentExtractionResult['extraction_method'] = 'pdfjs_dist';
+  let ocrProvider: ContentExtractionResult['ocr_provider'] = 'native_pdf';
   let retryEligible = false;
   let extractionError: string | null = null;
   let ocrModelUsed: string | null = null;
@@ -317,23 +398,21 @@ export async function extractAndAnalyzeDocumentBytes(params: {
     finalText = new TextDecoder('utf-8', { fatal: false }).decode(params.bytes).slice(0, 12_000);
   }
 
-  // Fallback to Gemini Vision OCR for scanned PDFs / images when key is configured.
-  // Dynamically discovers supported generateContent models from the API key rather than guessing.
+  // Fallback 1: Gemini Vision OCR using automatic model discovery.
+  const errors: string[] = [];
   if (finalText.trim().length < 20 && params.geminiApiKey) {
     let candidateModels: string[] = [];
     try {
-      candidateModels = await discoverSupportedGeminiModels(params.geminiApiKey, fetchFn, params.geminiModel);
+      candidateModels = await discoverSupportedGeminiModels(params.geminiApiKey, fetchFn);
     } catch (discErr: unknown) {
-      extractionError = discErr instanceof Error ? discErr.message : 'Gemini model discovery failed';
+      const msg = discErr instanceof Error ? discErr.message : 'Gemini model discovery failed';
+      errors.push(msg);
       retryEligible = true;
     }
 
     if (candidateModels.length > 0) {
-      let bin = '';
-      for (let i = 0; i < params.bytes.byteLength; i += 1) bin += String.fromCharCode(params.bytes[i]);
-      const b64 = btoa(bin);
-
-      for (const model of candidateModels.slice(0, 3)) {
+      const b64 = bytesToBase64(params.bytes);
+      for (const model of candidateModels.slice(0, 2)) {
         try {
           const res = await fetchFn(
             `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(params.geminiApiKey)}`,
@@ -356,20 +435,21 @@ export async function extractAndAnalyzeDocumentBytes(params: {
             if (ocrText) {
               finalText = ocrText;
               method = 'gemini_ocr_ai';
+              ocrProvider = 'gemini';
               ocrModelUsed = model;
               extractionError = null;
               retryEligible = false;
               break;
             }
-            extractionError = `Gemini OCR (${model}) returned empty text`;
+            errors.push(`Gemini OCR (${model}) returned empty text`);
             retryEligible = true;
             break;
           }
-          extractionError = `Gemini OCR (${model}) HTTP ${res.status}`;
+          errors.push(`Gemini OCR (${model}) HTTP ${res.status}`);
           retryEligible = res.status === 429 || res.status >= 500 || res.status === 404;
           if (res.status !== 404) break;
         } catch (err: unknown) {
-          extractionError = err instanceof Error ? err.message : 'Gemini OCR request failed';
+          errors.push(err instanceof Error ? err.message : 'Gemini OCR request failed');
           retryEligible = true;
           break;
         }
@@ -377,8 +457,32 @@ export async function extractAndAnalyzeDocumentBytes(params: {
     }
   }
 
+  // Fallback 2: Automatic OpenAI OCR when Gemini fails or is unavailable
+  if (finalText.trim().length < 20 && params.openaiApiKey) {
+    const oai = await runOpenAiOcrFallback({
+      filename: params.filename,
+      mimeType: params.mimeType,
+      bytes: params.bytes,
+      openaiApiKey: params.openaiApiKey,
+      fetchFn,
+    });
+    if (oai.text) {
+      finalText = oai.text;
+      method = 'openai_ocr_ai';
+      ocrProvider = 'openai';
+      ocrModelUsed = oai.model;
+      extractionError = null;
+      retryEligible = false;
+    } else if (oai.error) {
+      errors.push(oai.error);
+      retryEligible = retryEligible || oai.retryEligible;
+    }
+  }
+
   if (finalText.trim().length < 20) {
     method = 'pending_ocr_no_key';
+    ocrProvider = 'none';
+    if (errors.length > 0) extractionError = errors.join(' | ');
   }
 
   // Classify strictly from ACTUAL extracted contents (never filename-only verification)
@@ -392,6 +496,7 @@ export async function extractAndAnalyzeDocumentBytes(params: {
     mfg_date: extra.mfg_date,
     expiry_date: extra.expiry_date,
     structured_fields: structured,
+    ocr_provider: ocrProvider,
     ocr_model_used: ocrModelUsed,
     page_count: pageCount,
     pages_processed: pagesProcessed,
