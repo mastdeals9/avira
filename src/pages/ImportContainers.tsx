@@ -169,7 +169,10 @@ export default function ImportContainers() {
   const [reclassifyReason, setReclassifyReason] = useState('');
   const [savingReclassify, setSavingReclassify] = useState(false);
   const [costEstimates, setCostEstimates] = useState<EstimatedLandedCostEntry[]>([]);
+  const [authoritativePool, setAuthoritativePool] = useState<number | null>(null);
   const [newEstimateType, setNewEstimateType] = useState<EstimatedCostEntryType>('estimated_broker');
+  const [newEstimateSupplierId, setNewEstimateSupplierId] = useState<string>('');
+  const [newEstimateCategory, setNewEstimateCategory] = useState<string>('import_broker');
   const [newEstimateLabel, setNewEstimateLabel] = useState('');
   const [newEstimateAmount, setNewEstimateAmount] = useState(0);
   const [savingEstimate, setSavingEstimate] = useState(false);
@@ -772,18 +775,19 @@ export default function ImportContainers() {
 
   const loadCostEstimates = async (containerId: string) => {
     try {
-      const { data, error } = await supabase
-        .from('import_container_cost_estimates')
-        .select('*')
-        .eq('container_id', containerId)
-        .order('created_at', { ascending: true });
-      if (error) {
-        setCostEstimates([]);
-        return;
-      }
-      setCostEstimates((data || []) as EstimatedLandedCostEntry[]);
+      const [estRes, poolRes] = await Promise.all([
+        supabase
+          .from('import_container_cost_estimates')
+          .select('*')
+          .eq('container_id', containerId)
+          .order('created_at', { ascending: true }),
+        supabase.rpc('calculate_container_landed_cost_pool', { p_container_id: containerId }),
+      ]);
+      setCostEstimates(estRes.error ? [] : ((estRes.data || []) as EstimatedLandedCostEntry[]));
+      setAuthoritativePool(poolRes.error || poolRes.data == null ? null : Number(poolRes.data));
     } catch {
       setCostEstimates([]);
+      setAuthoritativePool(null);
     }
   };
 
@@ -799,6 +803,8 @@ export default function ImportContainers() {
         p_entry_type: newEstimateType,
         p_label: newEstimateLabel.trim(),
         p_amount: newEstimateAmount,
+        p_supplier_id: newEstimateSupplierId || null,
+        p_cost_category: newEstimateCategory || null,
       });
       if (error) {
         showToast({ type: 'error', title: 'Save failed', message: error.message });
@@ -811,6 +817,20 @@ export default function ImportContainers() {
     } finally {
       setSavingEstimate(false);
     }
+  };
+
+  const handleCloseFinalEstimate = async (entry: EstimatedLandedCostEntry) => {
+    if (!editingContainer) return;
+    const { error } = await supabase.rpc('close_final_import_cost_estimate', {
+      p_estimate_id: entry.id,
+      p_reason: 'Final invoice below estimate',
+    });
+    if (error) {
+      showToast({ type: 'error', title: 'Close final failed', message: error.message });
+      return;
+    }
+    showToast({ type: 'success', title: 'Estimate Closed', message: 'Unused accrual released (DR 2120 / CR 1130) and batches recalculated.' });
+    await Promise.all([loadCostEstimates(editingContainer.id), fetchContainers()]);
   };
 
   const handleApproveEstimateAccrual = async (entry: EstimatedLandedCostEntry) => {
@@ -1594,7 +1614,7 @@ export default function ImportContainers() {
                     <div className="flex justify-between items-center pt-2 border-t border-green-300">
                       <span className="font-extrabold text-green-950 text-sm">Container Landed-Cost Pool:</span>
                       <span className="text-base font-black text-green-950 tabular-nums">
-                        {formatCurrency(landedCostBreakdown.containerLandedCostPool, 'IDR')}
+                        {formatCurrency(authoritativePool ?? landedCostBreakdown.containerLandedCostPool, 'IDR')}
                       </span>
                     </div>
                   </div>
@@ -1723,6 +1743,16 @@ export default function ImportContainers() {
                                             Approve Accrual
                                           </button>
                                         )}
+                                        {(entry as unknown as { accounting_status?: string }).accounting_status === 'accrued_approved' && entry.settled_amount > 0 && entry.settled_amount < entry.amount && (
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleCloseFinalEstimate(entry)}
+                                            className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] hover:bg-emerald-700"
+                                            title="Close final invoice below estimate and release unused accrual (DR 2120 / CR 1130)"
+                                          >
+                                            Close Final
+                                          </button>
+                                        )}
                                         <button
                                           type="button"
                                           disabled={entry.settled_amount > 0 || (entry as unknown as { accounting_status?: string }).accounting_status === 'cancelled'}
@@ -1742,6 +1772,29 @@ export default function ImportContainers() {
                         </div>
                       )}
 
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                        <select
+                          value={newEstimateSupplierId}
+                          onChange={(e) => setNewEstimateSupplierId(e.target.value)}
+                          className="sm:col-span-6 px-2 py-1.5 border rounded bg-white text-xs"
+                        >
+                          <option value="">Any Supplier (or select for exact match)</option>
+                          {suppliers.map((s) => (
+                            <option key={s.id} value={s.id}>{s.company_name}</option>
+                          ))}
+                        </select>
+                        <select
+                          value={newEstimateCategory}
+                          onChange={(e) => setNewEstimateCategory(e.target.value)}
+                          className="sm:col-span-6 px-2 py-1.5 border rounded bg-white text-xs"
+                        >
+                          {ELIGIBLE_RECLASSIFY_CATEGORIES.map((c) => (
+                            <option key={c.value} value={c.value}>{c.label}</option>
+                          ))}
+                          <option value="import_broker">Import Broker</option>
+                          <option value="freight_import">Freight (Import)</option>
+                        </select>
+                      </div>
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
                         <select
                           value={newEstimateType}
