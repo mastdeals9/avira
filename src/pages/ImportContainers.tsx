@@ -27,7 +27,6 @@ import {
   ELIGIBLE_RECLASSIFY_CATEGORIES,
   getActualAccountingClassification,
   computeEstimatedCostTotals,
-  settleMatchingEstimate,
 } from '../utils/estimatedLandedCost.ts';
 import { getEffectiveExpensePostingStates, isEffectiveExpensePosting } from '../services/expensePostingLifecycle';
 
@@ -795,17 +794,12 @@ export default function ImportContainers() {
     }
     setSavingEstimate(true);
     try {
-      const { data, error } = await supabase
-        .from('import_container_cost_estimates')
-        .insert({
-          container_id: editingContainer.id,
-          entry_type: newEstimateType,
-          label: newEstimateLabel.trim(),
-          amount: newEstimateAmount,
-          settled_amount: 0,
-        })
-        .select('*')
-        .single();
+      const { data, error } = await supabase.rpc('create_import_cost_estimate', {
+        p_container_id: editingContainer.id,
+        p_entry_type: newEstimateType,
+        p_label: newEstimateLabel.trim(),
+        p_amount: newEstimateAmount,
+      });
       if (error) {
         showToast({ type: 'error', title: 'Save failed', message: error.message });
         return;
@@ -813,50 +807,39 @@ export default function ImportContainers() {
       setCostEstimates((prev) => [...prev, data as EstimatedLandedCostEntry]);
       setNewEstimateLabel('');
       setNewEstimateAmount(0);
-      showToast({ type: 'success', title: 'Added', message: `${ESTIMATED_COST_TYPE_LABELS[newEstimateType]} recorded.` });
+      showToast({ type: 'success', title: 'Forecast Added', message: 'Available for sales pricing; approve accrual to post GL 1130 / 2120.' });
     } finally {
       setSavingEstimate(false);
     }
   };
 
-  const handleRemoveCostEstimate = async (entry: EstimatedLandedCostEntry) => {
+  const handleApproveEstimateAccrual = async (entry: EstimatedLandedCostEntry) => {
     if (!editingContainer) return;
-    if (entry.settled_amount > 0) {
-      showToast({ type: 'error', title: 'Cannot remove', message: 'This estimate already has settled amounts.' });
-      return;
-    }
-    const { error } = await supabase.from('import_container_cost_estimates').delete().eq('id', entry.id);
+    const { error } = await supabase.rpc('approve_import_cost_estimate_accrual', { p_estimate_id: entry.id });
     if (error) {
-      showToast({ type: 'error', title: 'Delete failed', message: error.message });
+      showToast({ type: 'error', title: 'Accrual approval failed', message: error.message });
       return;
     }
-    setCostEstimates((prev) => prev.filter((e) => e.id !== entry.id));
+    showToast({ type: 'success', title: 'Accrual Approved', message: 'Posted DR 1130 Inventory / CR 2120 Accrued Expenses.' });
+    await Promise.all([loadCostEstimates(editingContainer.id), fetchContainers()]);
   };
 
-  const handleSettleMatchingEstimatesFromExpense = async (expense: {
-    id: string;
-    voucher_number?: string | null;
-    expense_category: string;
-    amount: number;
-    approval_status?: string | null;
-  }) => {
-    const result = settleMatchingEstimate(costEstimates, expense);
-    if (!result.matchedType || result.amountSettled <= 0) return;
-    setCostEstimates(result.updatedEntries);
-    for (const updated of result.updatedEntries) {
-      const orig = costEstimates.find((o) => o.id === updated.id);
-      if (orig && orig.settled_amount !== updated.settled_amount) {
-        await supabase
-          .from('import_container_cost_estimates')
-          .update({
-            settled_amount: updated.settled_amount,
-            settled_expense_id: updated.settled_expense_id || null,
-            settled_voucher_number: updated.settled_voucher_number || null,
-            settled_at: updated.settled_at || new Date().toISOString(),
-          })
-          .eq('id', updated.id);
-      }
+  const handleCancelEstimateAccrual = async (entry: EstimatedLandedCostEntry) => {
+    if (!editingContainer) return;
+    if (entry.settled_amount > 0) {
+      showToast({ type: 'error', title: 'Cannot cancel', message: 'Restore settled invoices before cancelling this estimate.' });
+      return;
     }
+    const { error } = await supabase.rpc('cancel_import_cost_estimate_accrual', {
+      p_estimate_id: entry.id,
+      p_reason: 'Cancelled from Import Container modal',
+    });
+    if (error) {
+      showToast({ type: 'error', title: 'Cancel failed', message: error.message });
+      return;
+    }
+    showToast({ type: 'success', title: 'Estimate Cancelled', message: 'Any open accrual journal has been reversed.' });
+    await Promise.all([loadCostEstimates(editingContainer.id), fetchContainers()]);
   };
 
   const handleConfirmReclassify = async () => {
@@ -1728,16 +1711,28 @@ export default function ImportContainers() {
                                     <td className="px-2 py-1 text-right tabular-nums">{formatCurrency(entry.amount, 'IDR')}</td>
                                     <td className="px-2 py-1 text-right tabular-nums text-emerald-700">{formatCurrency(entry.settled_amount, 'IDR')}</td>
                                     <td className="px-2 py-1 text-right tabular-nums font-semibold">{formatCurrency(outstanding, 'IDR')}</td>
-                                    <td className="px-2 py-1 text-right">
-                                      <button
-                                        type="button"
-                                        disabled={entry.settled_amount > 0}
-                                        onClick={() => void handleRemoveCostEstimate(entry)}
-                                        className="text-red-600 hover:text-red-800 disabled:opacity-40"
-                                        title={entry.settled_amount > 0 ? 'Cannot remove settled estimate' : 'Remove entry'}
-                                      >
-                                        <X className="w-3.5 h-3.5 inline" />
-                                      </button>
+                                    <td className="px-2 py-1 text-right whitespace-nowrap">
+                                      <div className="inline-flex items-center gap-1">
+                                        {((entry as unknown as { accounting_status?: string }).accounting_status || 'forecast') === 'forecast' && (
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleApproveEstimateAccrual(entry)}
+                                            className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] hover:bg-blue-700"
+                                            title="Post DR 1130 Inventory / CR 2120 Accrued Expenses"
+                                          >
+                                            Approve Accrual
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          disabled={entry.settled_amount > 0 || (entry as unknown as { accounting_status?: string }).accounting_status === 'cancelled'}
+                                          onClick={() => void handleCancelEstimateAccrual(entry)}
+                                          className="text-red-600 hover:text-red-800 disabled:opacity-40"
+                                          title={entry.settled_amount > 0 ? 'Restore settled invoices before cancelling' : 'Cancel estimate (reverses open accrual JE)'}
+                                        >
+                                          <X className="w-3.5 h-3.5 inline" />
+                                        </button>
+                                      </div>
                                     </td>
                                   </tr>
                                 );
@@ -1779,29 +1774,9 @@ export default function ImportContainers() {
                           <Plus className="w-3.5 h-3.5" /> Add
                         </button>
                       </div>
-                      {linkedExpenses.some((e) => e.approval_status === 'approved') && costEstimates.some((ce) => ce.amount > ce.settled_amount) && (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {linkedExpenses
-                            .filter((e) => e.approval_status === 'approved' && e.expense_category !== 'pib_import')
-                            .slice(0, 3)
-                            .map((e) => (
-                              <button
-                                key={e.id}
-                                type="button"
-                                onClick={() => void handleSettleMatchingEstimatesFromExpense({
-                                  id: e.id,
-                                  voucher_number: e.voucher_number,
-                                  expense_category: e.expense_category,
-                                  amount: Number(e.amount || 0),
-                                  approval_status: e.approval_status,
-                                })}
-                                className="text-[10px] px-2 py-0.5 rounded border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                              >
-                                Settle matching estimate from {e.voucher_number || 'approved expense'}
-                              </button>
-                            ))}
-                        </div>
-                      )}
+                      <div className="text-[10px] text-blue-800">
+                        Actual approved invoices settle matching accruals automatically on the server (container + supplier + category). Forecasts remain available for sales pricing with zero GL impact until approved.
+                      </div>
                     </div>
                   )}
                 </div>
