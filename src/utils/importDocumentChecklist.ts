@@ -41,7 +41,7 @@ export const PRODUCT_LEVEL_CHECKLIST: ChecklistDefinition[] = [
   { key: 'COA', label: 'COA', shortLabel: 'COA', docType: 'COA', matchAliases: ['COA', 'COA / PSCOA', 'PSCOA', 'CERTIFICATE OF ANALYSIS'], scope: 'product', requiredByDefault: true, defaultWorkflow: 'standard' },
   { key: 'MSDS', label: 'MSDS', shortLabel: 'MSDS', docType: 'MSDS', matchAliases: ['MSDS', 'SDS', 'SAFETY DATA SHEET'], scope: 'product', requiredByDefault: true, defaultWorkflow: 'standard' },
   { key: 'GMP', label: 'GMP & Product List', shortLabel: 'GMP', docType: 'GMP', matchAliases: ['GMP', 'GMP ANNEX', 'GMP & PRODUCT LIST', 'WHO GMP'], scope: 'product', requiredByDefault: true, defaultWorkflow: 'standard' },
-  { key: 'HEALTH_CERT', label: 'Health Certificate', shortLabel: 'Health', docType: 'HEALTH CERTIFICATE', matchAliases: ['HEALTH CERTIFICATE', 'HEALTH CERT'], scope: 'product', requiredByDefault: true, defaultWorkflow: 'draft_controlled' },
+  { key: 'HEALTH_CERT', label: 'Health Certificate', shortLabel: 'Health', docType: 'HEALTH CERTIFICATE', matchAliases: ['HEALTH CERTIFICATE', 'HEALTH CERT'], scope: 'product', requiredByDefault: true, defaultWorkflow: 'standard' },
   { key: 'SKI', label: 'SKI Approval', shortLabel: 'SKI', docType: 'SKI APPROVAL', matchAliases: ['SKI', 'SKI APPROVAL', 'SKI APPLICATION'], scope: 'product', requiredByDefault: true, defaultWorkflow: 'standard' },
   { key: 'HALAL', label: 'Halal Certificate', shortLabel: 'Halal', docType: 'HALAL', matchAliases: ['HALAL', 'HALAL CERTIFICATE'], scope: 'product', requiredByDefault: false, defaultWorkflow: 'standard' },
   { key: 'ISO', label: 'ISO Certificate', shortLabel: 'ISO', docType: 'ISO', matchAliases: ['ISO', 'ISO CERTIFICATE'], scope: 'product', requiredByDefault: false, defaultWorkflow: 'standard' },
@@ -52,8 +52,8 @@ export const PRODUCT_LEVEL_CHECKLIST: ChecklistDefinition[] = [
 
 /** Shipment-level document types (shown ONCE per shipment) */
 export const SHIPMENT_LEVEL_CHECKLIST: ChecklistDefinition[] = [
-  { key: 'CI', label: 'Invoice', shortLabel: 'Invoice', docType: 'COMMERCIAL INVOICE', matchAliases: ['COMMERCIAL INVOICE', 'CI', 'INVOICE', 'PROFORMA INVOICE'], scope: 'shipment', requiredByDefault: true, defaultWorkflow: 'draft_controlled' },
-  { key: 'PL', label: 'Packing List', shortLabel: 'Packing List', docType: 'PACKING LIST', matchAliases: ['PACKING LIST', 'PL'], scope: 'shipment', requiredByDefault: true, defaultWorkflow: 'draft_controlled' },
+  { key: 'CI', label: 'Invoice', shortLabel: 'Invoice', docType: 'COMMERCIAL INVOICE', matchAliases: ['COMMERCIAL INVOICE', 'CI', 'INVOICE', 'PROFORMA INVOICE'], scope: 'shipment', requiredByDefault: true, defaultWorkflow: 'standard' },
+  { key: 'PL', label: 'Packing List', shortLabel: 'Packing List', docType: 'PACKING LIST', matchAliases: ['PACKING LIST', 'PL'], scope: 'shipment', requiredByDefault: true, defaultWorkflow: 'standard' },
   { key: 'BL', label: 'BL', shortLabel: 'BL', docType: 'FINAL BL', matchAliases: ['BILL OF LADING', 'FINAL BL', 'DRAFT BL', 'BL', 'BL INSTRUCTIONS', 'SEA WAYBILL', 'SWB', 'AWB'], scope: 'shipment', requiredByDefault: true, defaultWorkflow: 'draft_controlled' },
   { key: 'FORM_A1', label: 'Form A1', shortLabel: 'Form A1', docType: 'FORM A1', matchAliases: ['FORM A1', 'ORIGINAL FORM A1', 'FORM AI', 'COO', 'FORM E', 'CERTIFICATE OF ORIGIN'], scope: 'shipment', requiredByDefault: true, defaultWorkflow: 'draft_controlled' },
 ];

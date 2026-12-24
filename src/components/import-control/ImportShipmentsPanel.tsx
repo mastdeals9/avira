@@ -1497,17 +1497,64 @@ export function ImportShipmentsPanel({
                             {atts.length > 0 && (
                               <div className="pt-1.5 border-t border-gray-100 flex flex-wrap gap-1.5">
                                 {atts.map((att) => (
-                                  <div key={att.id} className="inline-flex items-center gap-1.5 px-2 py-1 rounded border border-gray-200 bg-gray-50 text-[10px]">
+                                  <div key={att.id} className="inline-flex flex-wrap items-center gap-1.5 px-2 py-1 rounded border border-gray-200 bg-gray-50 text-[10px]">
                                     <span className="font-medium text-gray-800 max-w-[180px] truncate" title={att.filename}>{att.filename}</span>
                                     {att.size_bytes != null && <span className="text-gray-400">{Math.round(att.size_bytes / 1024)}KB</span>}
                                     <span className={att.status === 'failed' ? 'text-red-600' : 'text-emerald-700'}>{att.status}</span>
                                     {att.universal_document_id && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => void handlePreviewDocId(att.universal_document_id!, att.filename, att.universal_document_version_id)}
+                                          className="text-blue-600 hover:underline"
+                                        >
+                                          View
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            const { data: v } = att.universal_document_version_id
+                                              ? await supabase.from('universal_document_versions').select('storage_bucket, storage_path').eq('id', att.universal_document_version_id).maybeSingle()
+                                              : await supabase.from('universal_document_versions').select('storage_bucket, storage_path').eq('document_id', att.universal_document_id!).order('version_number', { ascending: false }).limit(1).maybeSingle();
+                                            if (v?.storage_path) void handleDownload(v.storage_bucket || 'documents', v.storage_path, att.filename);
+                                          }}
+                                          className="text-gray-600 hover:underline"
+                                        >
+                                          Download
+                                        </button>
+                                      </>
+                                    )}
+                                    {canManageShipments && att.extraction_id && (
                                       <button
                                         type="button"
-                                        onClick={() => void handlePreviewDocId(att.universal_document_id!, att.filename, att.universal_document_version_id)}
-                                        className="text-blue-600 hover:underline"
+                                        disabled={busyKey === `reext-${att.extraction_id}`}
+                                        onClick={async () => {
+                                          setBusyKey(`reext-${att.extraction_id}`);
+                                          try {
+                                            const { data, error } = await supabase.functions.invoke('import-gmail-sync-worker', {
+                                              body: { mailboxEmail: 'kunal@avira.co.id', mode: 'reextract', extractionId: att.extraction_id, dryRun: false },
+                                            });
+                                            if (error || data?.ok === false) throw new Error(data?.extraction_error || data?.error || error?.message || 'Re-extract failed');
+                                            showToast({ type: 'success', title: 'Re-extracted', message: `${att.filename}: ${data?.document_type || 'ok'}` });
+                                            await refreshSelected();
+                                          } catch (e) {
+                                            showToast({ type: 'error', title: 'Re-extract failed', message: e instanceof Error ? e.message : String(e) });
+                                          } finally {
+                                            setBusyKey(null);
+                                          }
+                                        }}
+                                        className="text-amber-700 hover:underline disabled:opacity-40"
                                       >
-                                        Preview
+                                        {busyKey === `reext-${att.extraction_id}` ? 'Extracting…' : 'Re-extract'}
+                                      </button>
+                                    )}
+                                    {canManageShipments && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowExtractionQueue(true)}
+                                        className="text-gray-700 hover:underline"
+                                      >
+                                        Assign
                                       </button>
                                     )}
                                   </div>
@@ -1657,23 +1704,52 @@ export function ImportShipmentsPanel({
           </div>
 
           {canManageShipments && (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <select
-                value={linkPiSelection}
-                onChange={(e) => setLinkPiSelection(e.target.value)}
-                className="px-2.5 py-1.5 border border-gray-200 rounded-lg text-xs"
-              >
-                <option value="">Link existing Purchase Invoice…</option>
-                {piOptions.map((p) => <option key={p.id} value={p.id}>{p.invoice_number}</option>)}
-              </select>
-              <button
-                type="button"
-                disabled={!linkPiSelection || busyKey === 'link-pi'}
-                onClick={() => void handleLinkPi()}
-                className="px-3 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-40"
-              >
-                Link PI
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={linkPiSelection}
+                  onChange={(e) => setLinkPiSelection(e.target.value)}
+                  className="px-2.5 py-1.5 border border-gray-200 rounded-lg text-xs"
+                >
+                  <option value="">Link existing Purchase Invoice…</option>
+                  {piOptions.map((p) => <option key={p.id} value={p.id}>{p.invoice_number}</option>)}
+                </select>
+                <button
+                  type="button"
+                  disabled={!linkPiSelection || busyKey === 'link-pi'}
+                  onClick={() => void handleLinkPi()}
+                  className="px-3 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-40"
+                >
+                  Link PI
+                </button>
+              </div>
+              {!isClosedShipmentStatus(selected.status) && (
+                <button
+                  type="button"
+                  disabled={busyKey === 'close-ship'}
+                  onClick={async () => {
+                    setBusyKey('close-ship');
+                    try {
+                      const { data, error } = await supabase
+                        .from('import_shipments')
+                        .update({ status: 'closed' })
+                        .eq('id', selected.id)
+                        .select('*')
+                        .single();
+                      if (error) throw error;
+                      showToast({ type: 'success', title: 'Shipment closed', message: `${selected.shipment_number} moved to Closed (no accounting entries created).` });
+                      await Promise.all([loadShipments(), loadDetail(data as ShipmentRow)]);
+                    } catch (e) {
+                      showToast({ type: 'error', title: 'Close failed', message: e instanceof Error ? e.message : String(e) });
+                    } finally {
+                      setBusyKey(null);
+                    }
+                  }}
+                  className="px-3 py-1.5 border border-emerald-200 bg-emerald-50 text-emerald-800 rounded-lg font-medium hover:bg-emerald-100 disabled:opacity-50"
+                >
+                  {busyKey === 'close-ship' ? 'Closing…' : 'Complete & Close Shipment'}
+                </button>
+              )}
             </div>
           )}
         </div>
