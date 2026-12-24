@@ -1,36 +1,50 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
   Copy,
-  Download,
   ExternalLink,
-  Eye,
+  HelpCircle,
   Mail,
+  PackageCheck,
   Plus,
   RefreshCw,
   RotateCw,
   Save,
   Ship,
-  Upload,
   X,
-  XCircle,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { showToast } from '../ToastNotification';
 import { useNavigation } from '../../contexts/NavigationContext';
 import type { RegulatoryProfileLike, RegulatoryRuleLike } from '../../utils/importRegulatoryRules';
 import {
+  CORE_PRODUCT_MATRIX_KEYS,
   PRODUCT_LEVEL_CHECKLIST,
-  SHIPMENT_LEVEL_CHECKLIST,
-  SIMPLE_DOC_STATUS_META,
   SHIPPING_TIMELINE_STAGES,
+  SIMPLE_DOC_STATUS_META,
   formatOverallShipmentStatus,
+  formatShortDocLabel,
   getTimelineStageIndex,
+  isClosedShipmentStatus,
+  isShipmentLevelDocType,
   mapToSimpleDocStatus,
   matchesChecklistDefinition,
+  type ChecklistDefinition,
   type SimpleDocStatus,
 } from '../../utils/importDocumentChecklist';
+import { NewPlannedContainerModal } from './NewPlannedContainerModal';
+import {
+  DocumentCellDrawer,
+  type DocumentCellContext,
+  type DrawerDocItem,
+  type DrawerExtractionOption,
+} from './DocumentCellDrawer';
+import { ExtractionQueueDrawer } from './ExtractionQueueDrawer';
 
 interface ShipmentRow {
   id: string;
@@ -50,6 +64,7 @@ interface ShipmentRow {
   actual_departure?: string | null;
   eta: string | null;
   actual_arrival?: string | null;
+  ski_status?: string | null;
   notes?: string | null;
 }
 
@@ -69,22 +84,23 @@ interface ShipmentRequirementRow {
   shipment_id: string;
   shipment_item_id: string | null;
   document_type: string;
+  document_scope: string;
   effective_status: string;
   fulfillment_status: string;
+  original_required?: boolean;
+  approval_workflow?: 'standard' | 'draft_controlled';
+  draft_approved_version_id?: string | null;
+  approved_version_id?: string | null;
+  correction_note?: string | null;
   verified_at?: string | null;
 }
 
-interface ShipmentDocumentRow {
-  id: string;
-  title: string;
-  document_type: string;
-  version_id: string | null;
-  version_number: number | null;
-  storage_bucket: string | null;
-  storage_path: string | null;
-  original_file_name: string | null;
-  created_at?: string | null;
-  product_id?: string | null;
+interface ReqLinkRow {
+  requirement_id: string;
+  universal_document_id: string;
+  universal_document_version_id: string | null;
+  link_role: string | null;
+  linked_at: string | null;
 }
 
 interface ExternalUploadRow {
@@ -100,7 +116,6 @@ interface ExternalUploadRow {
   inviter_name: string | null;
   inviter_email: string | null;
   created_at: string;
-  reviewed_at: string | null;
 }
 
 interface PendingActionRow {
@@ -120,6 +135,17 @@ interface CommunicationRow {
   body_text: string | null;
   event_at: string | null;
   gmail_message_id: string | null;
+  gmail_thread_id: string | null;
+  direction: string | null;
+}
+
+interface CourierPackageRow {
+  id: string;
+  courier_name: string | null;
+  tracking_number: string | null;
+  dispatch_date: string | null;
+  received_date: string | null;
+  status: string | null;
 }
 
 interface LinkedPiDetail {
@@ -129,6 +155,27 @@ interface LinkedPiDetail {
   total_ordered: number;
   total_received: number;
   batch_numbers: string[];
+}
+
+type DetailTab = 'documents' | 'emails' | 'shipping' | 'receiving';
+
+function StatusIcon({ status }: { status: SimpleDocStatus }) {
+  if (status === 'approved') {
+    return <CheckCircle2 className="w-4 h-4 text-emerald-500" aria-label="Verified" />;
+  }
+  if (status === 'draft_approved') {
+    return <CheckCircle2 className="w-4 h-4 text-sky-500" aria-label="Draft approved" />;
+  }
+  if (status === 'awaiting_review' || status === 'draft') {
+    return <Clock className="w-4 h-4 text-amber-500" aria-label="Awaiting review" />;
+  }
+  if (status === 'rejected') {
+    return <AlertCircle className="w-4 h-4 text-red-500" aria-label="Correction requested" />;
+  }
+  if (status === 'to_confirm') {
+    return <HelpCircle className="w-4 h-4 text-gray-400" aria-label="Requirement to confirm" />;
+  }
+  return <span className="inline-block w-3 h-3 rounded-full bg-gray-300" aria-label="Missing" />;
 }
 
 export function ImportShipmentsPanel({
@@ -142,33 +189,37 @@ export function ImportShipmentsPanel({
 
   const [shipments, setShipments] = useState<ShipmentRow[]>([]);
   const [listItems, setListItems] = useState<Record<string, string[]>>({});
-  const [listSuppliers, setListSuppliers] = useState<Record<string, string[]>>({});
-  const [listDocStats, setListDocStats] = useState<Record<string, { approved: number; total: number; pending: number; awaiting: number }>>({});
+  const [listDocStats, setListDocStats] = useState<Record<string, { approved: number; total: number; awaiting: number }>>({});
   const [listActionCounts, setListActionCounts] = useState<Record<string, number>>({});
+  const [listResponsible, setListResponsible] = useState<Record<string, string>>({});
+  const [listFilter, setListFilter] = useState<'active' | 'closed'>('active');
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
 
+  const [extractions, setExtractions] = useState<DrawerExtractionOption[]>([]);
+  const [showExtractionQueue, setShowExtractionQueue] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+
   const [selected, setSelected] = useState<ShipmentRow | null>(null);
+  const [detailTab, setDetailTab] = useState<DetailTab>('documents');
   const [loadingDetail, setLoadingDetail] = useState(false);
 
   const [items, setItems] = useState<ShipmentItemRow[]>([]);
   const [requirements, setRequirements] = useState<ShipmentRequirementRow[]>([]);
-  const [documents, setDocuments] = useState<ShipmentDocumentRow[]>([]);
+  const [reqDocLinks, setReqDocLinks] = useState<ReqLinkRow[]>([]);
+  const [docsById, setDocsById] = useState<Map<string, DrawerDocItem>>(new Map());
   const [externalUploads, setExternalUploads] = useState<ExternalUploadRow[]>([]);
   const [pendingActions, setPendingActions] = useState<PendingActionRow[]>([]);
   const [communications, setCommunications] = useState<CommunicationRow[]>([]);
-  const [skiStatus, setSkiStatus] = useState<string | null>(null);
+  const [couriers, setCouriers] = useState<CourierPackageRow[]>([]);
   const [linkedPis, setLinkedPis] = useState<LinkedPiDetail[]>([]);
   const [piOptions, setPiOptions] = useState<Array<{ id: string; invoice_number: string }>>([]);
   const [linkPiSelection, setLinkPiSelection] = useState('');
 
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [rejectTarget, setRejectTarget] = useState<{ key: string; reqId: string | null; uploadId: string | null; name: string } | null>(null);
-  const [rejectReason, setRejectReason] = useState('');
+  const [drawerContext, setDrawerContext] = useState<DocumentCellContext | null>(null);
+  const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string; mime: string } | null>(null);
-  const [expandedEmailId, setExpandedEmailId] = useState<string | null>(null);
-  const [showCreate, setShowCreate] = useState(false);
-  const [newShip, setNewShip] = useState({ shipment_number: '', origin_country: 'India', port_of_discharge: 'Tanjung Priok' });
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const [shipForm, setShipForm] = useState({
     shipping_line: '',
@@ -186,18 +237,23 @@ export function ImportShipmentsPanel({
     status: 'pending_docs',
   });
 
+  const loadExtractions = useCallback(async () => {
+    const { data } = await supabase
+      .from('import_attachment_extractions')
+      .select('id, universal_document_id, universal_document_version_id, original_filename, detected_document_type, extraction_status, confidence, extracted_fields')
+      .order('created_at', { ascending: false });
+    setExtractions((data || []) as DrawerExtractionOption[]);
+  }, []);
+
   const loadShipments = useCallback(async () => {
     setLoading(true);
     setListError(null);
     try {
       const [shRes, itRes, rqRes, acRes, piRes] = await Promise.all([
-        supabase
-          .from('import_shipments')
-          .select('*')
-          .order('created_at', { ascending: false }),
-        supabase.from('import_shipment_items').select('shipment_id, products(product_name), product_sources(supplier_name)'),
+        supabase.from('import_shipments').select('*').order('created_at', { ascending: false }),
+        supabase.from('import_shipment_items').select('shipment_id, products(product_name), product_sources(supplier_name, grade)'),
         supabase.from('import_shipment_requirements').select('shipment_id, fulfillment_status, effective_status'),
-        supabase.from('import_pending_actions').select('shipment_id, status'),
+        supabase.from('import_pending_actions').select('shipment_id, status, title'),
         supabase.from('purchase_invoices').select('id, invoice_number').order('invoice_date', { ascending: false }).limit(50),
       ]);
       if (shRes.error) throw shRes.error;
@@ -205,52 +261,54 @@ export function ImportShipmentsPanel({
       setPiOptions((piRes.data || []) as Array<{ id: string; invoice_number: string }>);
 
       const itemMap: Record<string, string[]> = {};
-      const supMap: Record<string, string[]> = {};
       for (const r of (itRes.data || []) as Array<{
         shipment_id: string;
         products?: { product_name?: string } | Array<{ product_name?: string }> | null;
-        product_sources?: { supplier_name?: string | null } | Array<{ supplier_name?: string | null }> | null;
+        product_sources?: { supplier_name?: string | null; grade?: string | null } | Array<{ supplier_name?: string | null; grade?: string | null }> | null;
       }>) {
-        const name = Array.isArray(r.products) ? r.products[0]?.product_name : r.products?.product_name;
-        if (name) {
+        const prod = Array.isArray(r.products) ? r.products[0] : r.products;
+        const src = Array.isArray(r.product_sources) ? r.product_sources[0] : r.product_sources;
+        if (prod?.product_name) {
+          const shortMfg = src?.supplier_name ? src.supplier_name.split(' ')[0] : '';
+          const label = shortMfg ? `${prod.product_name} · ${shortMfg}` : prod.product_name;
           itemMap[r.shipment_id] = itemMap[r.shipment_id] || [];
-          if (!itemMap[r.shipment_id].includes(name)) itemMap[r.shipment_id].push(name);
-        }
-        const sup = Array.isArray(r.product_sources) ? r.product_sources[0]?.supplier_name : r.product_sources?.supplier_name;
-        if (sup) {
-          supMap[r.shipment_id] = supMap[r.shipment_id] || [];
-          if (!supMap[r.shipment_id].includes(sup)) supMap[r.shipment_id].push(sup);
+          if (!itemMap[r.shipment_id].includes(label)) itemMap[r.shipment_id].push(label);
         }
       }
       setListItems(itemMap);
-      setListSuppliers(supMap);
 
-      const stats: Record<string, { approved: number; total: number; pending: number; awaiting: number }> = {};
+      const stats: Record<string, { approved: number; total: number; awaiting: number }> = {};
       for (const r of (rqRes.data || []) as Array<{ shipment_id: string; fulfillment_status: string; effective_status: string }>) {
         if (r.effective_status === 'not_applicable') continue;
-        const s = stats[r.shipment_id] || { approved: 0, total: 0, pending: 0, awaiting: 0 };
+        const s = stats[r.shipment_id] || { approved: 0, total: 0, awaiting: 0 };
         s.total += 1;
         if (r.fulfillment_status === 'verified') s.approved += 1;
         else if (r.fulfillment_status === 'received') s.awaiting += 1;
-        else s.pending += 1;
         stats[r.shipment_id] = s;
       }
       setListDocStats(stats);
 
       const actMap: Record<string, number> = {};
-      for (const a of (acRes.data || []) as Array<{ shipment_id: string; status: string }>) {
-        if (['open', 'pending', 'overdue'].includes((a.status || '').toLowerCase())) {
+      const respMap: Record<string, string> = {};
+      for (const a of (acRes.data || []) as Array<{ shipment_id: string; status: string; title: string }>) {
+        if (['open', 'pending', 'overdue', 'awaiting_partner'].includes((a.status || '').toLowerCase())) {
           actMap[a.shipment_id] = (actMap[a.shipment_id] || 0) + 1;
+          if (!respMap[a.shipment_id]) {
+            const ownerMatch = a.title.match(/\(Owner:\s*([^—)]+)/i);
+            if (ownerMatch) respMap[a.shipment_id] = ownerMatch[1].trim();
+          }
         }
       }
       setListActionCounts(actMap);
+      setListResponsible(respMap);
+      await loadExtractions();
     } catch (e) {
       const msg = e && typeof e === 'object' && 'message' in e ? String((e as { message: unknown }).message) : String(e);
       setListError(msg || 'Unable to load shipments.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadExtractions]);
 
   useEffect(() => {
     void loadShipments();
@@ -276,7 +334,7 @@ export function ImportShipmentsPanel({
     });
 
     try {
-      const [itRes, rqRes, linkRes, extRes, actRes, commRes, skiRes, piLinkRes] = await Promise.all([
+      const [itRes, rqRes, extRes, actRes, commRes, piLinkRes, courierRes] = await Promise.all([
         supabase
           .from('import_shipment_items')
           .select('*, products(product_name, product_code), product_sources(supplier_name, grade)')
@@ -284,12 +342,8 @@ export function ImportShipmentsPanel({
         supabase
           .from('import_shipment_requirements')
           .select('*')
-          .eq('shipment_id', shipment.id),
-        supabase
-          .from('universal_document_links')
-          .select('document_id, document_version_id, product_id')
-          .eq('entity_type', 'import_shipment')
-          .eq('entity_id', shipment.id),
+          .eq('shipment_id', shipment.id)
+          .order('document_type'),
         supabase
           .from('import_external_uploads')
           .select('*, import_external_invitations(participant_name, participant_email)')
@@ -302,27 +356,27 @@ export function ImportShipmentsPanel({
           .order('due_date', { ascending: true }),
         supabase
           .from('import_shipment_communications')
-          .select('id, sender_name, sender_email, subject, body_text, event_at, gmail_message_id')
+          .select('id, sender_name, sender_email, subject, body_text, event_at, gmail_message_id, gmail_thread_id, direction')
           .eq('shipment_id', shipment.id)
           .order('event_at', { ascending: false })
-          .limit(50),
-        supabase
-          .from('import_ski_applications')
-          .select('status')
-          .eq('shipment_id', shipment.id)
-          .order('created_at', { ascending: false })
-          .limit(1),
+          .limit(100),
         supabase
           .from('import_shipment_invoices')
           .select('purchase_invoice_id')
           .eq('shipment_id', shipment.id),
+        supabase
+          .from('import_courier_packages')
+          .select('id, courier_name, tracking_number, dispatch_date, received_date, status')
+          .eq('shipment_id', shipment.id)
+          .order('created_at', { ascending: false }),
       ]);
 
+      const loadedReqs = (rqRes.data || []) as ShipmentRequirementRow[];
       setItems((itRes.data || []) as ShipmentItemRow[]);
-      setRequirements((rqRes.data || []) as ShipmentRequirementRow[]);
+      setRequirements(loadedReqs);
       setPendingActions((actRes.data || []) as PendingActionRow[]);
       setCommunications((commRes.data || []) as CommunicationRow[]);
-      setSkiStatus((skiRes.data?.[0] as { status?: string } | undefined)?.status || null);
+      setCouriers((courierRes.data || []) as CourierPackageRow[]);
 
       setExternalUploads(
         ((extRes.data || []) as Array<Record<string, unknown>>).map((u) => {
@@ -340,40 +394,61 @@ export function ImportShipmentsPanel({
             inviter_name: inv?.participant_name || 'India Partner',
             inviter_email: inv?.participant_email || null,
             created_at: String(u.created_at || ''),
-            reviewed_at: u.reviewed_at ? String(u.reviewed_at) : null,
           };
         })
       );
 
-      const links = (linkRes.data || []) as Array<{ document_id: string; document_version_id: string | null; product_id: string | null }>;
-      if (links.length > 0) {
-        const docIds = [...new Set(links.map((l) => l.document_id))];
+      // Load real document links from BOTH import_requirement_document_links AND universal_document_links
+      const reqIds = loadedReqs.map((r) => r.id);
+      const [reqLinkRes, uniLinkRes] = await Promise.all([
+        reqIds.length > 0
+          ? supabase
+              .from('import_requirement_document_links')
+              .select('requirement_id, universal_document_id, universal_document_version_id, link_role, linked_at')
+              .in('requirement_id', reqIds)
+          : Promise.resolve({ data: [] as ReqLinkRow[] }),
+        supabase
+          .from('universal_document_links')
+          .select('document_id, document_version_id')
+          .eq('entity_type', 'import_shipment')
+          .eq('entity_id', shipment.id),
+      ]);
+
+      const rLinks = (reqLinkRes.data || []) as ReqLinkRow[];
+      setReqDocLinks(rLinks);
+
+      const allDocIds = [
+        ...new Set([
+          ...rLinks.map((l) => l.universal_document_id),
+          ...((uniLinkRes.data || []) as Array<{ document_id: string }>).map((l) => l.document_id),
+        ]),
+      ].filter(Boolean);
+
+      const newDocsMap = new Map<string, DrawerDocItem>();
+      if (allDocIds.length > 0) {
         const [dRes, vRes] = await Promise.all([
-          supabase.from('universal_documents').select('id, title, document_type, current_version_id, primary_product_id, created_at').in('id', docIds),
-          supabase.from('universal_document_versions').select('id, document_id, version_number, storage_bucket, storage_path, original_file_name, created_at').in('document_id', docIds),
+          supabase.from('universal_documents').select('id, title, document_type, current_version_id, created_at').in('id', allDocIds),
+          supabase.from('universal_document_versions').select('id, document_id, version_number, storage_bucket, storage_path, original_file_name, created_at').in('document_id', allDocIds),
         ]);
-        setDocuments(
-          links.flatMap((l) => {
-            const d = (dRes.data || []).find((x) => x.id === l.document_id);
-            if (!d) return [];
-            const v = (vRes.data || []).find((x) => x.id === (l.document_version_id || d.current_version_id));
-            return [{
-              id: d.id,
-              title: d.title,
-              document_type: d.document_type,
-              version_id: v?.id || null,
-              version_number: v?.version_number || null,
-              storage_bucket: v?.storage_bucket || null,
-              storage_path: v?.storage_path || null,
-              original_file_name: v?.original_file_name || null,
-              created_at: v?.created_at || d.created_at || null,
-              product_id: l.product_id || d.primary_product_id || null,
-            }];
-          })
-        );
-      } else {
-        setDocuments([]);
+        for (const d of (dRes.data || []) as Array<{ id: string; title: string; document_type: string; current_version_id: string | null; created_at: string | null }>) {
+          const versions = ((vRes.data || []) as Array<{ id: string; document_id: string; version_number: number | null; storage_bucket: string | null; storage_path: string | null; original_file_name: string | null; created_at: string | null }>)
+            .filter((v) => v.document_id === d.id)
+            .sort((a, b) => Number(b.version_number || 0) - Number(a.version_number || 0));
+          const latest = versions.find((v) => v.id === d.current_version_id) || versions[0] || null;
+          newDocsMap.set(d.id, {
+            document_id: d.id,
+            version_id: latest?.id || null,
+            version_number: latest?.version_number || null,
+            title: d.title,
+            document_type: d.document_type,
+            storage_bucket: latest?.storage_bucket || 'documents',
+            storage_path: latest?.storage_path || null,
+            original_file_name: latest?.original_file_name || null,
+            created_at: latest?.created_at || d.created_at || null,
+          });
+        }
       }
+      setDocsById(newDocsMap);
 
       const piIds = [...new Set(((piLinkRes.data || []) as Array<{ purchase_invoice_id: string }>).map((p) => p.purchase_invoice_id))];
       if (piIds.length > 0) {
@@ -398,10 +473,52 @@ export function ImportShipmentsPanel({
       } else {
         setLinkedPis([]);
       }
+      await loadExtractions();
     } finally {
       setLoadingDetail(false);
     }
-  }, []);
+  }, [loadExtractions]);
+
+  const refreshSelected = useCallback(async () => {
+    if (!selected) return;
+    await Promise.all([loadShipments(), loadDetail(selected)]);
+  }, [selected, loadShipments, loadDetail]);
+
+  const handleOpenPreview = async (bucket: string, path: string, title: string) => {
+    const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 180);
+    if (error || !data?.signedUrl) {
+      showToast({ type: 'error', title: 'Preview unavailable', message: error?.message || 'Could not sign URL.' });
+      return;
+    }
+    const lower = title.toLowerCase();
+    const mime = lower.endsWith('.png') ? 'image/png' : (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) ? 'image/jpeg' : 'application/pdf';
+    setPreviewDoc({ title, url: data.signedUrl, mime });
+  };
+
+  const handlePreviewDocId = async (universalDocId: string, filename: string) => {
+    const { data: v } = await supabase
+      .from('universal_document_versions')
+      .select('storage_bucket, storage_path')
+      .eq('document_id', universalDocId)
+      .order('version_number', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (!v?.storage_path) {
+      showToast({ type: 'info', title: 'No file', message: 'No stored file found for this document.' });
+      return;
+    }
+    await handleOpenPreview(v.storage_bucket || 'documents', v.storage_path, filename);
+  };
+
+  const handleDownload = async (bucket: string, path: string, filename: string) => {
+    const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 120);
+    if (error || !data?.signedUrl) return;
+    const a = document.createElement('a');
+    a.href = data.signedUrl;
+    a.download = filename;
+    a.rel = 'noopener noreferrer';
+    a.click();
+  };
 
   const handleCopyIndiaLink = async (regenerate = false) => {
     if (!selected) return;
@@ -413,11 +530,7 @@ export function ImportShipmentsPanel({
         p_regenerate: regenerate,
       });
       if (error || !data?.token) {
-        showToast({
-          type: 'error',
-          title: 'Direct link unavailable',
-          message: error?.message || 'Apply migration 20261224180000_direct_india_partner_bearer_link.sql first.',
-        });
+        showToast({ type: 'error', title: 'Direct link unavailable', message: error?.message || 'Unable to generate link.' });
         return;
       }
       const url = `${window.location.origin}/import-partner-portal?token=${data.token}`;
@@ -432,26 +545,42 @@ export function ImportShipmentsPanel({
     }
   };
 
-  const handleCreateShipment = async () => {
-    if (!newShip.shipment_number.trim()) return;
-    setBusyKey('create-ship');
+  const handleSyncEmails = async () => {
+    if (!canManageShipments) return;
+    setBusyKey('sync-email');
     try {
-      const { error } = await supabase.from('import_shipments').insert({
-        shipment_number: newShip.shipment_number.trim(),
-        origin_country: newShip.origin_country.trim() || null,
-        port_of_discharge: newShip.port_of_discharge.trim() || null,
-        status: 'pending_docs',
-        transport_mode: 'sea',
+      const { data, error } = await supabase.functions.invoke('import-gmail-sync-worker', {
+        body: { mailboxEmail: 'kunal@avira.co.id', mode: 'incremental' },
       });
       if (error) throw error;
-      setShowCreate(false);
-      setNewShip({ shipment_number: '', origin_country: 'India', port_of_discharge: 'Tanjung Priok' });
-      await loadShipments();
+      showToast({
+        type: 'success',
+        title: 'Gmail Sync Completed',
+        message: `Checked ${data?.checked ?? 0} · New ${data?.ingested ?? 0} · Attachments ${data?.attachments ?? 0}`,
+      });
+      await refreshSelected();
     } catch (e) {
-      showToast({ type: 'error', title: 'Create failed', message: e instanceof Error ? e.message : String(e) });
+      showToast({ type: 'error', title: 'Sync failed', message: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusyKey(null);
     }
+  };
+
+  const handleCopyPendingDocsDraft = async () => {
+    if (!selected) return;
+    const missing = requirements.filter((r) => r.fulfillment_status === 'pending' || r.fulfillment_status === 'requested' || r.fulfillment_status === 'rejected');
+    const draft = [
+      `Subject: Pending Documents — ${selected.shipment_number}`,
+      '',
+      'Dear Team,',
+      '',
+      `Please share the following pending documents for ${selected.shipment_number}:`,
+      ...(missing.length > 0 ? missing.map((m) => `- ${m.document_type} (${m.fulfillment_status})`) : ['- All currently listed requirements have files.']),
+      '',
+      'Please reply to this thread via kunal@avira.co.id.',
+    ].join('\n');
+    await navigator.clipboard.writeText(draft).catch(() => {});
+    showToast({ type: 'success', title: 'Draft copied', message: 'Pending-documents email draft copied (outbound send disabled).' });
   };
 
   const handleSaveShipping = async () => {
@@ -488,174 +617,6 @@ export function ImportShipmentsPanel({
     }
   };
 
-  const handleUploadFile = async (
-    file: File,
-    docType: string,
-    productId: string | null,
-    productSourceId: string | null,
-    existingDoc: ShipmentDocumentRow | null,
-    reqId: string | null,
-    rowKey: string
-  ) => {
-    if (!selected) return;
-    setBusyKey(rowKey);
-    try {
-      const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, '_');
-      const storagePath = `import-shipments/${selected.id}/${Date.now()}-${safeName}`;
-      const { error: stErr } = await supabase.storage.from('documents').upload(storagePath, file, {
-        contentType: file.type || 'application/octet-stream',
-        upsert: false,
-      });
-      if (stErr) throw stErr;
-
-      let docId = existingDoc?.id || '';
-      if (existingDoc) {
-        const nextVer = (existingDoc.version_number || 1) + 1;
-        await supabase.from('universal_document_versions').update({ is_current: false }).eq('document_id', existingDoc.id);
-        const { data: vRow, error: vErr } = await supabase
-          .from('universal_document_versions')
-          .insert({
-            document_id: existingDoc.id,
-            version_number: nextVer,
-            storage_bucket: 'documents',
-            storage_path: storagePath,
-            original_file_name: file.name,
-            file_size: file.size,
-            mime_type: file.type || 'application/octet-stream',
-            is_current: true,
-          })
-          .select('id')
-          .single();
-        if (vErr || !vRow) throw vErr || new Error('Version creation failed');
-        await supabase.from('universal_documents').update({ current_version_id: vRow.id, lifecycle_status: 'TEMP' }).eq('id', existingDoc.id);
-        await supabase.from('universal_document_links').update({ document_version_id: vRow.id }).eq('document_id', existingDoc.id).eq('entity_type', 'import_shipment').eq('entity_id', selected.id);
-      } else {
-        const { data: dRow, error: dErr } = await supabase
-          .from('universal_documents')
-          .insert({
-            title: `${selected.shipment_number} — ${docType}`,
-            document_type: docType,
-            lifecycle_status: 'TEMP',
-            source_module: 'import_control',
-            primary_product_id: productId,
-            primary_product_source_id: productSourceId,
-          })
-          .select('id')
-          .single();
-        if (dErr || !dRow) throw dErr || new Error('Document creation failed');
-        docId = dRow.id;
-        const { data: vRow, error: vErr } = await supabase
-          .from('universal_document_versions')
-          .insert({
-            document_id: docId,
-            version_number: 1,
-            storage_bucket: 'documents',
-            storage_path: storagePath,
-            original_file_name: file.name,
-            file_size: file.size,
-            mime_type: file.type || 'application/octet-stream',
-            is_current: true,
-          })
-          .select('id')
-          .single();
-        if (vErr || !vRow) throw vErr || new Error('Version creation failed');
-        await supabase.from('universal_documents').update({ current_version_id: vRow.id }).eq('id', docId);
-        await supabase.from('universal_document_links').insert({
-          document_id: docId,
-          document_version_id: vRow.id,
-          entity_type: 'import_shipment',
-          entity_id: selected.id,
-          product_id: productId,
-          product_source_id: productSourceId,
-          is_primary: true,
-        });
-      }
-
-      if (reqId) {
-        await supabase.from('import_shipment_requirements').update({ fulfillment_status: 'received' }).eq('id', reqId);
-      }
-      showToast({ type: 'success', title: 'Uploaded', message: `${file.name} uploaded — awaiting review.` });
-      await Promise.all([loadShipments(), loadDetail(selected)]);
-    } catch (e) {
-      showToast({ type: 'error', title: 'Upload failed', message: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleOpenPreview = async (bucket: string, path: string, title: string) => {
-    const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 180);
-    if (error || !data?.signedUrl) {
-      showToast({ type: 'error', title: 'Preview unavailable', message: error?.message || 'Could not sign URL.' });
-      return;
-    }
-    const lower = title.toLowerCase();
-    const mime = lower.endsWith('.png') ? 'image/png' : (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) ? 'image/jpeg' : 'application/pdf';
-    setPreviewDoc({ title, url: data.signedUrl, mime });
-  };
-
-  const handleDownload = async (bucket: string, path: string, filename: string) => {
-    const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 120);
-    if (error || !data?.signedUrl) return;
-    const a = document.createElement('a');
-    a.href = data.signedUrl;
-    a.download = filename;
-    a.rel = 'noopener noreferrer';
-    a.click();
-  };
-
-  const handleApproveRow = async (reqId: string | null, extUpload: ExternalUploadRow | null, rowKey: string) => {
-    if (!selected || !canManageShipments) return;
-    setBusyKey(rowKey);
-    try {
-      if (extUpload && extUpload.review_status === 'pending_review') {
-        const { error } = await supabase.rpc('accept_external_shipment_upload', { p_upload_id: extUpload.id });
-        if (error) throw error;
-      }
-      if (reqId) {
-        const { error } = await supabase
-          .from('import_shipment_requirements')
-          .update({ fulfillment_status: 'verified', verified_at: new Date().toISOString() })
-          .eq('id', reqId);
-        if (error) throw error;
-      }
-      showToast({ type: 'success', title: 'Approved', message: 'Document approved and saved to Document Bank.' });
-      await Promise.all([loadShipments(), loadDetail(selected)]);
-    } catch (e) {
-      showToast({ type: 'error', title: 'Approval failed', message: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleConfirmReject = async () => {
-    if (!selected || !rejectTarget || !rejectReason.trim()) return;
-    setBusyKey(rejectTarget.key);
-    try {
-      if (rejectTarget.uploadId) {
-        const { error } = await supabase.rpc('reject_external_shipment_upload', {
-          p_upload_id: rejectTarget.uploadId,
-          p_reason: rejectReason.trim(),
-        });
-        if (error) throw error;
-      }
-      if (rejectTarget.reqId) {
-        await supabase
-          .from('import_shipment_requirements')
-          .update({ fulfillment_status: 'rejected' })
-          .eq('id', rejectTarget.reqId);
-      }
-      setRejectTarget(null);
-      setRejectReason('');
-      showToast({ type: 'success', title: 'Rejected', message: 'Rejection reason recorded; replacement upload enabled.' });
-      await Promise.all([loadShipments(), loadDetail(selected)]);
-    } catch (e) {
-      showToast({ type: 'error', title: 'Reject failed', message: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
   const handleLinkPi = async () => {
     if (!selected || !linkPiSelection) return;
     setBusyKey('link-pi');
@@ -674,206 +635,230 @@ export function ImportShipmentsPanel({
     }
   };
 
-  // Summary strip counts
-  const summary = useMemo(() => {
-    let docsPending = 0;
-    let awaitingApproval = 0;
-    let inTransit = 0;
-    let arrived = 0;
-    let completed = 0;
-    for (const s of shipments) {
-      const st = listDocStats[s.id];
-      if (st) {
-        docsPending += st.pending;
-        awaitingApproval += st.awaiting;
+  const handleExternalUploadReview = async (uploadId: string, action: 'accept' | 'reject') => {
+    setBusyKey(`ext-${uploadId}`);
+    try {
+      if (action === 'accept') {
+        const { error } = await supabase.rpc('accept_external_shipment_upload', { p_upload_id: uploadId });
+        if (error) throw error;
+        showToast({ type: 'success', title: 'Accepted', message: 'Moved to Document Bank (awaiting approval).' });
+      } else {
+        const { error } = await supabase.rpc('reject_external_shipment_upload', {
+          p_upload_id: uploadId,
+          p_reason: 'Rejected during Avira review — please upload replacement.',
+        });
+        if (error) throw error;
+        showToast({ type: 'success', title: 'Rejected', message: 'Partner can upload a replacement.' });
       }
-      const norm = (s.status || '').toLowerCase();
-      if (norm === 'completed' || norm === 'closed') completed += 1;
-      else if (norm === 'arrived' || norm === 'customs_clearance' || norm === 'warehouse_received') arrived += 1;
-      else if (norm === 'in_transit' || norm === 'shipped') inTransit += 1;
+      await refreshSelected();
+    } catch (e) {
+      showToast({ type: 'error', title: 'Action failed', message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusyKey(null);
     }
-    return { active: shipments.length - completed, docsPending, awaitingApproval, inTransit, arrived, completed };
-  }, [shipments, listDocStats]);
+  };
 
-  // Unified 12-document tracking table rows for selected shipment
-  const docRows = useMemo(() => {
-    if (!selected) return [];
-    const out: Array<{
-      key: string;
-      name: string;
-      docType: string;
-      scopeLabel: string;
-      groupHeader?: string;
-      productId: string | null;
-      productSourceId: string | null;
-      required: boolean;
-      reqId: string | null;
-      doc: ShipmentDocumentRow | null;
-      extUpload: ExternalUploadRow | null;
-      statusKey: SimpleDocStatus;
-      uploadedBy: string;
-      lastUpdated: string;
-    }> = [];
-
-    // 4 Shipment-level rows (ONCE)
-    for (const def of SHIPMENT_LEVEL_CHECKLIST) {
-      const req = requirements.find((r) => !r.shipment_item_id && matchesChecklistDefinition(r.document_type, def)) || null;
-      const doc = documents.find((d) => !d.product_id && matchesChecklistDefinition(d.document_type, def)) || null;
-      const ext = req ? externalUploads.find((u) => u.requirement_id === req.id) || null : null;
+  // Helper: resolve linked docs & status for a real requirement row
+  const buildReqContext = useCallback(
+    (req: ShipmentRequirementRow | null, fallbackDocType: string, scopeLabel: string, productId: string | null, productSourceId: string | null): DocumentCellContext => {
+      const links = req ? reqDocLinks.filter((l) => l.requirement_id === req.id) : [];
+      const linkedDocs: DrawerDocItem[] = links.flatMap((l) => {
+        const d = docsById.get(l.universal_document_id);
+        if (!d) return [];
+        return [{ ...d, version_id: l.universal_document_version_id || d.version_id, link_role: l.link_role }];
+      });
+      const extPending = req ? externalUploads.some((u) => u.requirement_id === req.id && u.review_status === 'pending_review') : false;
+      const extRejected = req ? externalUploads.some((u) => u.requirement_id === req.id && u.review_status === 'rejected') : false;
       const statusKey = mapToSimpleDocStatus({
+        hasRequirement: Boolean(req),
         fulfillmentStatus: req?.fulfillment_status,
         effectiveStatus: req?.effective_status,
-        hasFile: Boolean(doc?.storage_path),
-        hasPendingExternalUpload: ext?.review_status === 'pending_review',
-        hasRejectedExternalUpload: ext?.review_status === 'rejected',
-        documentTitle: doc?.title,
+        hasFile: linkedDocs.length > 0,
+        hasPendingExternalUpload: extPending,
+        hasRejectedExternalUpload: extRejected,
+        hasDraftApprovedVersion: Boolean(req?.draft_approved_version_id),
+        documentTitle: linkedDocs[0]?.title,
       });
-      out.push({
-        key: `ship-${def.key}`,
-        name: def.label,
-        docType: def.docType,
-        scopeLabel: 'Shipment-level',
-        productId: null,
-        productSourceId: null,
-        required: def.requiredByDefault,
-        reqId: req?.id || null,
-        doc,
-        extUpload: ext,
+      return {
+        title: formatShortDocLabel(req?.document_type || fallbackDocType),
+        scopeLabel,
+        docType: req?.document_type || fallbackDocType,
+        requirementId: req?.id || null,
+        productId,
+        productSourceId,
+        approvalWorkflow: req?.approval_workflow || 'standard',
+        fulfillmentStatus: req?.fulfillment_status || null,
+        effectiveStatus: req?.effective_status || null,
+        correctionNote: req?.correction_note || null,
+        draftApprovedVersionId: req?.draft_approved_version_id || null,
+        approvedVersionId: req?.approved_version_id || null,
         statusKey,
-        uploadedBy: ext ? (ext.inviter_name || ext.inviter_email || 'India Partner') : doc ? 'Avira' : '—',
-        lastUpdated: (ext?.created_at || doc?.created_at || req?.verified_at || '').slice(0, 10) || '—',
-      });
-    }
+        linkedDocs,
+      };
+    },
+    [reqDocLinks, docsById, externalUploads]
+  );
 
-    // 8 Product-level rows grouped by product
-    const activeItems = items.length > 0
-      ? items
-      : [{ id: '__default__', shipment_id: selected.id, product_id: '', product_source_id: null, shipped_qty: null, uom: null, products: { product_name: 'Shipment Product', product_code: '' }, product_sources: null }];
+  // Derived shipment-level cards (STRICTLY real DB requirements only!)
+  const shipmentDocCards = useMemo(
+    () =>
+      requirements
+        .filter((r) => isShipmentLevelDocType(r.document_type) && !r.shipment_item_id)
+        .map((r) => buildReqContext(r, r.document_type, 'Shipment-level', null, null)),
+    [requirements, buildReqContext]
+  );
 
-    for (const item of activeItems) {
-      const pName = item.products?.product_name || 'Product';
-      const mfg = item.product_sources?.supplier_name ? ` · ${item.product_sources.supplier_name}` : '';
-      for (let i = 0; i < PRODUCT_LEVEL_CHECKLIST.length; i += 1) {
-        const def = PRODUCT_LEVEL_CHECKLIST[i];
-        const req = requirements.find(
-          (r) => (item.id === '__default__' || r.shipment_item_id === item.id) && matchesChecklistDefinition(r.document_type, def)
-        ) || null;
-        const doc = documents.find(
-          (d) => (!item.product_id || d.product_id === item.product_id) && matchesChecklistDefinition(d.document_type, def)
-        ) || null;
-        const ext = req ? externalUploads.find((u) => u.requirement_id === req.id) || null : null;
-        const statusKey = mapToSimpleDocStatus({
-          fulfillmentStatus: req?.fulfillment_status,
-          effectiveStatus: req?.effective_status,
-          hasFile: Boolean(doc?.storage_path),
-          hasPendingExternalUpload: ext?.review_status === 'pending_review',
-          hasRejectedExternalUpload: ext?.review_status === 'rejected',
-          documentTitle: doc?.title,
-        });
-        out.push({
-          key: `prod-${item.id}-${def.key}`,
-          name: def.label,
-          docType: def.docType,
-          scopeLabel: pName,
-          groupHeader: i === 0 ? `${pName}${mfg}${item.shipped_qty ? ` (${item.shipped_qty.toLocaleString()} ${item.uom || 'kg'})` : ''}` : undefined,
-          productId: item.product_id || null,
-          productSourceId: item.product_source_id || null,
-          required: def.requiredByDefault,
-          reqId: req?.id || null,
-          doc,
-          extUpload: ext,
-          statusKey,
-          uploadedBy: ext ? (ext.inviter_name || ext.inviter_email || 'India Partner') : doc ? 'Avira' : '—',
-          lastUpdated: (ext?.created_at || doc?.created_at || req?.verified_at || '').slice(0, 10) || '—',
-        });
-      }
+  // Derived product-level matrix columns (core 5 + any extra real product reqs)
+  const matrixColumns = useMemo<ChecklistDefinition[]>(() => {
+    const core = PRODUCT_LEVEL_CHECKLIST.filter((d) =>
+      (CORE_PRODUCT_MATRIX_KEYS as readonly string[]).includes(d.key)
+    );
+    const extras = PRODUCT_LEVEL_CHECKLIST.filter(
+      (d) =>
+        !(CORE_PRODUCT_MATRIX_KEYS as readonly string[]).includes(d.key) &&
+        requirements.some((r) => matchesChecklistDefinition(r.document_type, d))
+    );
+    return [...core, ...extras];
+  }, [requirements]);
+
+  // Grouped Gmail threads
+  const emailThreads = useMemo(() => {
+    const map = new Map<string, CommunicationRow[]>();
+    for (const c of communications) {
+      const tid = c.gmail_thread_id || c.subject || c.id;
+      const arr = map.get(tid) || [];
+      arr.push(c);
+      map.set(tid, arr);
     }
-    return out;
-  }, [selected, items, requirements, documents, externalUploads]);
+    return [...map.entries()].map(([threadId, msgs]) => ({
+      threadId,
+      subject: msgs[0]?.subject || '(No subject)',
+      latestAt: msgs[0]?.event_at || '',
+      messages: msgs,
+    }));
+  }, [communications]);
+
+  const pendingExtractionsCount = useMemo(
+    () => extractions.filter((e) => e.extraction_status === 'pending_review').length,
+    [extractions]
+  );
+
+  const visibleShipments = useMemo(
+    () => shipments.filter((s) => (listFilter === 'closed' ? isClosedShipmentStatus(s.status) : !isClosedShipmentStatus(s.status))),
+    [shipments, listFilter]
+  );
+
+  const activeCount = shipments.filter((s) => !isClosedShipmentStatus(s.status)).length;
+  const closedCount = shipments.filter((s) => isClosedShipmentStatus(s.status)).length;
 
   // ===========================================================================
-  // MAIN IMPORT DASHBOARD (clean summary strip + single scannable table)
+  // MAIN COMPACT SHIPMENT LIST
   // ===========================================================================
   if (!selected) {
     return (
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-gray-600">
-            <span><strong className="text-gray-900 tabular-nums">{summary.active}</strong> Active imports</span>
-            <span><strong className="text-amber-700 tabular-nums">{summary.docsPending}</strong> Documents pending</span>
-            <span><strong className="text-amber-700 tabular-nums">{summary.awaitingApproval}</strong> Awaiting approval</span>
-            <span><strong className="text-blue-700 tabular-nums">{summary.inTransit}</strong> In transit</span>
-            <span><strong className="text-blue-700 tabular-nums">{summary.arrived}</strong> Arrived</span>
-            <span><strong className="text-emerald-700 tabular-nums">{summary.completed}</strong> Completed</span>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setListFilter('active')}
+              className={`px-3 py-1 rounded-full text-xs font-medium border transition ${
+                listFilter === 'active'
+                  ? 'bg-gray-900 text-white border-gray-900'
+                  : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+              }`}
+            >
+              Active ({activeCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setListFilter('closed')}
+              className={`px-3 py-1 rounded-full text-xs font-medium border transition ${
+                listFilter === 'closed'
+                  ? 'bg-gray-900 text-white border-gray-900'
+                  : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+              }`}
+            >
+              Closed ({closedCount})
+            </button>
           </div>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => void loadShipments()} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg bg-white hover:bg-gray-50">
+            <button
+              type="button"
+              onClick={() => setShowExtractionQueue(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-amber-200 bg-amber-50 text-amber-800 rounded-lg font-medium hover:bg-amber-100"
+            >
+              <Mail className="w-3.5 h-3.5" /> Review Attachments ({pendingExtractionsCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadShipments()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg bg-white hover:bg-gray-50"
+            >
               <RefreshCw className="w-3.5 h-3.5" /> Refresh
             </button>
             {canManageShipments && (
-              <button type="button" onClick={() => setShowCreate((v) => !v)} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-blue-600 text-white rounded-lg hover:bg-blue-700">
-                <Plus className="w-3.5 h-3.5" /> New Shipment
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(true)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+              >
+                <Plus className="w-3.5 h-3.5" /> New Planned Container
               </button>
             )}
           </div>
         </div>
 
-        {showCreate && (
-          <div className="bg-white border border-gray-200 rounded-lg p-3 flex flex-wrap items-end gap-2 text-xs">
-            <label className="space-y-1"><span className="text-gray-500">Shipment Ref</span><input value={newShip.shipment_number} onChange={(e) => setNewShip({ ...newShip, shipment_number: e.target.value })} placeholder="SHP-26-..." className="block px-2.5 py-1.5 border border-gray-200 rounded-md" /></label>
-            <label className="space-y-1"><span className="text-gray-500">Origin</span><input value={newShip.origin_country} onChange={(e) => setNewShip({ ...newShip, origin_country: e.target.value })} className="block px-2.5 py-1.5 border border-gray-200 rounded-md" /></label>
-            <label className="space-y-1"><span className="text-gray-500">Destination Port</span><input value={newShip.port_of_discharge} onChange={(e) => setNewShip({ ...newShip, port_of_discharge: e.target.value })} className="block px-2.5 py-1.5 border border-gray-200 rounded-md" /></label>
-            <button type="button" disabled={busyKey === 'create-ship'} onClick={() => void handleCreateShipment()} className="px-3 py-1.5 bg-blue-600 text-white rounded-md font-medium">Save</button>
-            <button type="button" onClick={() => setShowCreate(false)} className="px-2.5 py-1.5 border border-gray-200 rounded-md">Cancel</button>
-          </div>
-        )}
-
         {listError && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{listError}</div>}
 
-        <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+        <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-gray-50 border-b border-gray-200 text-gray-500">
                 <tr>
-                  <th className="px-4 py-2.5 text-left font-medium">Shipment</th>
-                  <th className="px-4 py-2.5 text-left font-medium">Products</th>
-                  <th className="px-4 py-2.5 text-left font-medium">Manufacturer</th>
-                  <th className="px-4 py-2.5 text-left font-medium">Origin → Destination</th>
-                  <th className="px-4 py-2.5 text-left font-medium">Vessel</th>
-                  <th className="px-4 py-2.5 text-left font-medium">ETD</th>
-                  <th className="px-4 py-2.5 text-left font-medium">ETA</th>
-                  <th className="px-4 py-2.5 text-left font-medium">Documents approved</th>
-                  <th className="px-4 py-2.5 text-left font-medium">Pending actions</th>
-                  <th className="px-4 py-2.5 text-left font-medium">Overall status</th>
+                  <th className="px-4 py-2.5 text-left font-medium">Container</th>
+                  <th className="px-3 py-2.5 text-left font-medium">Products & Manufacturers</th>
+                  <th className="px-3 py-2.5 text-left font-medium">Docs</th>
+                  <th className="px-3 py-2.5 text-left font-medium">Pending actions</th>
+                  <th className="px-3 py-2.5 text-left font-medium">Responsible</th>
+                  <th className="px-3 py-2.5 text-left font-medium">ETD / ETA</th>
+                  <th className="px-4 py-2.5 text-left font-medium">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {loading ? (
-                  <tr><td colSpan={10} className="px-4 py-10 text-center text-gray-400">Loading shipments…</td></tr>
-                ) : shipments.length === 0 ? (
-                  <tr><td colSpan={10} className="px-4 py-10 text-center text-gray-400">No active shipments found.</td></tr>
-                ) : shipments.map((s) => {
-                  const st = listDocStats[s.id] || { approved: 0, total: 12, pending: 12, awaiting: 0 };
+                  <tr><td colSpan={7} className="px-4 py-10 text-center text-gray-400">Loading containers…</td></tr>
+                ) : visibleShipments.length === 0 ? (
+                  <tr><td colSpan={7} className="px-4 py-10 text-center text-gray-400">No {listFilter} containers found.</td></tr>
+                ) : visibleShipments.map((s) => {
+                  const st = listDocStats[s.id] || { approved: 0, total: 0, awaiting: 0 };
                   const badge = formatOverallShipmentStatus(s.status);
+                  const prodList = listItems[s.id] || [];
                   return (
                     <tr
                       key={s.id}
-                      onClick={() => void loadDetail(s)}
+                      onClick={() => { setDetailTab('documents'); void loadDetail(s); }}
                       className="cursor-pointer hover:bg-blue-50/40 transition"
                     >
-                      <td className="px-4 py-3 font-mono font-semibold text-blue-700 whitespace-nowrap">{s.shipment_number}</td>
-                      <td className="px-4 py-3 text-gray-800">{(listItems[s.id] || []).join(', ') || '—'}</td>
-                      <td className="px-4 py-3 text-gray-600">{(listSuppliers[s.id] || []).join(', ') || '—'}</td>
-                      <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{s.origin_country || '—'} → {s.port_of_discharge || 'Indonesia'}</td>
-                      <td className="px-4 py-3 text-gray-600">{s.vessel_name || '—'}</td>
-                      <td className="px-4 py-3 text-gray-600 tabular-nums whitespace-nowrap">{s.etd ? s.etd.slice(0, 10) : '—'}</td>
-                      <td className="px-4 py-3 text-gray-600 tabular-nums whitespace-nowrap">{s.eta ? s.eta.slice(0, 10) : '—'}</td>
-                      <td className="px-4 py-3 tabular-nums">
-                        <span className={st.approved === st.total && st.total > 0 ? 'text-emerald-700 font-semibold' : 'text-gray-700'}>
-                          {st.approved}/{st.total || 12}
-                        </span>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div className="font-mono font-semibold text-blue-700">{s.shipment_number}</div>
+                        <div className="text-[11px] text-gray-400">{s.origin_country || '—'} → {s.port_of_discharge || 'Jakarta'}</div>
                       </td>
-                      <td className="px-4 py-3 tabular-nums text-gray-700">{listActionCounts[s.id] || 0}</td>
+                      <td className="px-3 py-3 text-gray-800 max-w-xs">
+                        {prodList.length > 0 ? prodList.join(', ') : <span className="text-gray-400">No items mapped</span>}
+                      </td>
+                      <td className="px-3 py-3 tabular-nums whitespace-nowrap">
+                        <span className={st.total > 0 && st.approved === st.total ? 'text-emerald-700 font-semibold' : 'text-gray-800 font-medium'}>
+                          {st.approved}/{st.total}
+                        </span>
+                        {st.awaiting > 0 && <span className="ml-1.5 text-[10px] text-amber-700">({st.awaiting} review)</span>}
+                      </td>
+                      <td className="px-3 py-3 tabular-nums text-gray-800 font-medium">{listActionCounts[s.id] || 0}</td>
+                      <td className="px-3 py-3 text-gray-600">{listResponsible[s.id] || '—'}</td>
+                      <td className="px-3 py-3 text-gray-600 tabular-nums whitespace-nowrap">
+                        <div>{s.etd ? s.etd.slice(0, 10) : 'TBA'}</div>
+                        <div className="text-[10px] text-gray-400">{s.eta ? `ETA ${s.eta.slice(0, 10)}` : 'ETA TBA'}</div>
+                      </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${badge.className}`}>{badge.label}</span>
                       </td>
@@ -884,202 +869,592 @@ export function ImportShipmentsPanel({
             </table>
           </div>
         </div>
+
+        <NewPlannedContainerModal
+          open={showCreateModal}
+          onClose={() => setShowCreateModal(false)}
+          onCreated={() => { void loadShipments(); }}
+        />
+
+        <ExtractionQueueDrawer
+          open={showExtractionQueue}
+          onClose={() => setShowExtractionQueue(false)}
+          extractions={extractions}
+          canManage={canManageShipments}
+          onPreviewDocId={(docId, name) => void handlePreviewDocId(docId, name)}
+          onRefresh={loadShipments}
+        />
+
+        {previewDoc && (
+          <div className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl border border-gray-200 shadow-xl w-full max-w-4xl h-[85vh] flex flex-col overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-gray-200 flex items-center justify-between text-xs">
+                <span className="font-semibold text-gray-900 truncate">{previewDoc.title}</span>
+                <div className="flex items-center gap-2">
+                  <a href={previewDoc.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline inline-flex items-center gap-1"><ExternalLink className="w-3.5 h-3.5" /> Open</a>
+                  <button type="button" onClick={() => setPreviewDoc(null)}><X className="w-4 h-4 text-gray-500" /></button>
+                </div>
+              </div>
+              <div className="flex-1 bg-gray-100">
+                {previewDoc.mime.startsWith('image/') ? (
+                  <img src={previewDoc.url} alt={previewDoc.title} className="w-full h-full object-contain" />
+                ) : (
+                  <iframe src={previewDoc.url} title={previewDoc.title} className="w-full h-full border-0" />
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
 
   // ===========================================================================
-  // SHIPMENT DETAIL — ONE SIMPLE DOCUMENT TRACKING TABLE
+  // SHIPMENT DETAIL — COMPACT 4-TAB WORKSPACE (matches reference mockup)
   // ===========================================================================
   const overall = formatOverallShipmentStatus(selected.status);
   const stageIdx = getTimelineStageIndex(selected.status);
-  const approvedCount = docRows.filter((r) => r.statusKey === 'approved').length;
+  const pendingExternalUploads = externalUploads.filter((u) => u.review_status === 'pending_review');
+  const openActions = pendingActions.filter((a) => ['open', 'pending', 'overdue', 'awaiting_partner'].includes((a.status || '').toLowerCase()));
+  const unmappedReqs = requirements.filter((r) => !isShipmentLevelDocType(r.document_type) && !r.shipment_item_id);
 
   return (
-    <div className="space-y-5">
-      {/* Compact Header */}
-      <div className="bg-white border border-gray-200 rounded-lg px-4 py-3 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <button type="button" onClick={() => setSelected(null)} className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-gray-900">
-              <ArrowLeft className="w-3.5 h-3.5" /> Shipments
+    <div className="space-y-4">
+      {/* Compact Header Card */}
+      <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <button type="button" onClick={() => setSelected(null)} className="inline-flex items-center gap-1 text-[11px] text-gray-500 hover:text-gray-900">
+              <ArrowLeft className="w-3 h-3" /> All containers
             </button>
-            <span className="text-gray-300">/</span>
-            <h2 className="text-base font-semibold font-mono text-gray-900">{selected.shipment_number}</h2>
-            <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${overall.className}`}>{overall.label}</span>
-            {skiStatus && (
-              <span className="px-2 py-0.5 rounded-full border bg-gray-50 border-gray-200 text-gray-600 text-[11px]">
-                SKI: {skiStatus.replace(/_/g, ' ')}
-              </span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-lg font-bold text-gray-900">{selected.shipment_number}</h2>
+              <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium ${overall.className}`}>{overall.label}</span>
+              {loadingDetail && <span className="text-[11px] text-gray-400">Refreshing…</span>}
+            </div>
+            <div className="text-xs text-gray-500">
+              {selected.origin_country || '—'} → {selected.port_of_discharge || 'Jakarta'} · {selected.vessel_name ? `${selected.vessel_name}${selected.voyage_number ? ` / ${selected.voyage_number}` : ''}` : 'Booking pending'}
+              {selected.etd ? ` · ETD ${selected.etd.slice(0, 10)}` : ''}
+              {selected.eta ? ` · ETA ${selected.eta.slice(0, 10)}` : ''}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCopyPendingDocsDraft()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 bg-white text-xs text-gray-700 hover:bg-gray-50"
+            >
+              <Mail className="w-3.5 h-3.5" /> Request Docs
+            </button>
+            {canManageShipments && (
+              <>
+                <button
+                  type="button"
+                  disabled={busyKey === 'copy-link'}
+                  onClick={() => void handleCopyIndiaLink(false)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
+                >
+                  <Copy className="w-3.5 h-3.5" /> India Link
+                </button>
+                <button
+                  type="button"
+                  disabled={busyKey === 'regen-link'}
+                  onClick={() => void handleCopyIndiaLink(true)}
+                  className="inline-flex items-center gap-1 p-1.5 rounded-lg border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+                  title="Regenerate direct India link"
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                </button>
+              </>
             )}
           </div>
-          {canManageShipments && (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={busyKey === 'copy-link'}
-                onClick={() => void handleCopyIndiaLink(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
-              >
-                <Copy className="w-3.5 h-3.5" /> Copy India Link
-              </button>
-              <button
-                type="button"
-                disabled={busyKey === 'regen-link'}
-                onClick={() => void handleCopyIndiaLink(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 bg-white text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-                title="Revoke previous link and generate a new direct bearer link"
-              >
-                <RotateCw className="w-3.5 h-3.5" /> Regenerate
-              </button>
+        </div>
+
+        {/* 3 KPI Boxes (matching reference mockup) */}
+        <div className="grid grid-cols-3 gap-2.5">
+          <div className="rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2">
+            <div className="text-[11px] text-gray-500">Products</div>
+            <div className="text-lg font-bold text-gray-900 tabular-nums">{items.length}</div>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2">
+            <div className="text-[11px] text-gray-500">Email messages</div>
+            <div className="text-lg font-bold text-gray-900 tabular-nums">{communications.length}</div>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2">
+            <div className="text-[11px] text-gray-500">Pending actions</div>
+            <div className="text-lg font-bold text-gray-900 tabular-nums">{openActions.length}</div>
+          </div>
+        </div>
+
+        {/* Prominent Pending Actions Strip */}
+        {openActions.length > 0 && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 space-y-1">
+            <div className="text-[11px] font-semibold text-amber-900">Next required actions</div>
+            {openActions.map((a) => (
+              <div key={a.id} className="flex items-center justify-between gap-2 text-xs text-amber-900">
+                <span className="truncate">• {a.title}</span>
+                {a.due_date && <span className="text-[10px] text-amber-700 tabular-nums shrink-0">{a.due_date.slice(0, 10)}</span>}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 4 Pill Tabs (Documents default — NOT stacked vertically!) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-1 p-1 rounded-full bg-gray-100 border border-gray-200">
+          {([
+            ['documents', 'Documents'],
+            ['emails', `Emails (${communications.length})`],
+            ['shipping', 'Shipping'],
+            ['receiving', 'Receiving'],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setDetailTab(key)}
+              className={`px-3.5 py-1 rounded-full text-xs font-medium transition ${
+                detailTab === key ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {detailTab === 'documents' && (
+          <button
+            type="button"
+            onClick={() => setShowExtractionQueue(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-xs font-medium hover:bg-amber-100"
+          >
+            <Mail className="w-3.5 h-3.5" /> Assign Email Attachments ({pendingExtractionsCount})
+          </button>
+        )}
+      </div>
+
+      {/* ================================================================= */}
+      {/* TAB 1: DOCUMENTS (DEFAULT)                                        */}
+      {/* ================================================================= */}
+      {detailTab === 'documents' && (
+        <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-5">
+          {/* External Quarantine Banner (only when pending uploads exist) */}
+          {pendingExternalUploads.length > 0 && (
+            <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3 space-y-2">
+              <div className="text-xs font-semibold text-blue-900">External Uploads Awaiting Review ({pendingExternalUploads.length})</div>
+              {pendingExternalUploads.map((u) => (
+                <div key={u.id} className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white rounded border border-blue-100 px-2.5 py-1.5">
+                  <div className="truncate">
+                    <span className="font-medium text-gray-900">{u.original_filename}</span>
+                    <span className="text-gray-500 ml-2">by {u.inviter_name || u.inviter_email || 'India Partner'}</span>
+                  </div>
+                  {canManageShipments && (
+                    <div className="flex items-center gap-1.5">
+                      <button type="button" onClick={() => void handleOpenPreview('documents', u.storage_path, u.original_filename)} className="px-2 py-0.5 border border-gray-200 rounded hover:bg-gray-50">View</button>
+                      <button type="button" disabled={busyKey === `ext-${u.id}`} onClick={() => void handleExternalUploadReview(u.id, 'accept')} className="px-2 py-0.5 bg-emerald-600 text-white rounded">Accept</button>
+                      <button type="button" disabled={busyKey === `ext-${u.id}`} onClick={() => void handleExternalUploadReview(u.id, 'reject')} className="px-2 py-0.5 bg-red-600 text-white rounded">Reject</button>
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
           )}
-        </div>
 
-        <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-gray-600">
-          <span><span className="text-gray-400">Products:</span> {items.map((i) => i.products?.product_name).filter(Boolean).join(', ') || '—'}</span>
-          <span><span className="text-gray-400">Supplier:</span> {items.map((i) => i.product_sources?.supplier_name).filter(Boolean).join(', ') || '—'}</span>
-          <span><span className="text-gray-400">Route:</span> {selected.origin_country || '—'} → {selected.port_of_discharge || 'Indonesia'}</span>
-          <span><span className="text-gray-400">Vessel:</span> {selected.vessel_name || '—'}{selected.voyage_number ? ` / ${selected.voyage_number}` : ''}</span>
-          <span><span className="text-gray-400">Container:</span> {selected.container_number || '—'}</span>
-          <span><span className="text-gray-400">ETD:</span> {selected.etd ? selected.etd.slice(0, 10) : '—'}</span>
-          <span><span className="text-gray-400">ETA:</span> {selected.eta ? selected.eta.slice(0, 10) : '—'}</span>
-        </div>
-      </div>
+          {/* Shipment Documents Horizontal Row (real DB rows ONLY) */}
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold text-gray-900">Shipment documents</h3>
+            {shipmentDocCards.length === 0 ? (
+              <div className="text-xs text-gray-400 py-2">No shipment-level document requirements recorded yet.</div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {shipmentDocCards.map((card) => {
+                  const meta = SIMPLE_DOC_STATUS_META[card.statusKey];
+                  return (
+                    <button
+                      key={card.requirementId || card.docType}
+                      type="button"
+                      onClick={() => setDrawerContext(card)}
+                      className="text-left rounded-lg border border-gray-200 bg-white hover:border-blue-400 hover:bg-blue-50/30 px-3 py-2.5 transition space-y-1"
+                    >
+                      <div className="text-xs font-semibold text-gray-900 truncate">{card.title}</div>
+                      <div className="flex items-center gap-1.5 text-[11px] text-gray-600">
+                        <StatusIcon status={card.statusKey} />
+                        <span>{meta.shortLabel}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
-      {/* ONE COMPREHENSIVE DOCUMENT TRACKING TABLE */}
-      <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-gray-100 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-gray-900">
-            Document Checklist <span className="text-gray-400 font-normal ml-1">({approvedCount}/{docRows.length} approved)</span>
-          </h3>
-          {loadingDetail && <span className="text-[11px] text-gray-400">Refreshing…</span>}
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="bg-gray-50 border-b border-gray-200 text-gray-500">
-              <tr>
-                <th className="px-4 py-2 text-left font-medium">Document name</th>
-                <th className="px-3 py-2 text-left font-medium">Scope</th>
-                <th className="px-3 py-2 text-left font-medium">Required</th>
-                <th className="px-3 py-2 text-left font-medium">Received file</th>
-                <th className="px-3 py-2 text-left font-medium">Document status</th>
-                <th className="px-3 py-2 text-left font-medium">Uploaded by</th>
-                <th className="px-3 py-2 text-left font-medium">Last updated</th>
-                <th className="px-4 py-2 text-right font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {docRows.map((row) => {
-                const meta = SIMPLE_DOC_STATUS_META[row.statusKey];
-                const fileBucket = row.extUpload?.review_status === 'pending_review' ? 'documents' : (row.doc?.storage_bucket || 'documents');
-                const filePath = row.extUpload?.review_status === 'pending_review' ? row.extUpload.storage_path : row.doc?.storage_path;
-                const fileName = row.extUpload?.review_status === 'pending_review' ? row.extUpload.original_filename : row.doc?.original_file_name;
-                const hasFile = Boolean(filePath);
-                const showApproveReject = canManageShipments && hasFile && row.statusKey !== 'approved';
-                return (
-                  <Fragment key={row.key}>
-                    {row.groupHeader && (
-                      <tr className="bg-gray-50/70">
-                        <td colSpan={8} className="px-4 py-1.5 text-[11px] font-semibold text-gray-700">
-                          {row.groupHeader}
-                        </td>
+          {/* Product Document Matrix (matches reference mockup) */}
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold text-gray-900">Product document matrix</h3>
+            {items.length === 0 ? (
+              <div className="rounded-lg border border-gray-200 divide-y divide-gray-100">
+                <div className="px-3 py-2 bg-gray-50 text-[11px] text-gray-500">
+                  No products mapped to this shipment yet. Showing real database requirements ({unmappedReqs.length}):
+                </div>
+                {unmappedReqs.length === 0 ? (
+                  <div className="px-3 py-4 text-xs text-gray-400 text-center">No product-level requirements recorded.</div>
+                ) : unmappedReqs.map((r) => {
+                  const ctx = buildReqContext(r, r.document_type, 'Shipment requirement (unscoped)', null, null);
+                  const meta = SIMPLE_DOC_STATUS_META[ctx.statusKey];
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => setDrawerContext(ctx)}
+                      className="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-blue-50/40 text-left"
+                    >
+                      <span className="font-medium text-gray-900">{r.document_type}</span>
+                      <span className="inline-flex items-center gap-1.5 text-[11px] text-gray-600">
+                        <StatusIcon status={ctx.statusKey} />
+                        {meta.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto border border-gray-200 rounded-lg">
+                  <table className="w-full text-xs">
+                    <thead className="bg-gray-50 border-b border-gray-200 text-gray-500">
+                      <tr>
+                        <th className="px-3 py-2 text-left font-medium">Product</th>
+                        {matrixColumns.map((col) => (
+                          <th key={col.key} className="px-2.5 py-2 text-center font-medium whitespace-nowrap">
+                            {col.shortLabel || col.label}
+                          </th>
+                        ))}
                       </tr>
-                    )}
-                    <tr className="hover:bg-gray-50/40">
-                      <td className="px-4 py-2 font-medium text-gray-900 whitespace-nowrap">{row.name}</td>
-                      <td className="px-3 py-2 text-gray-500 whitespace-nowrap">{row.scopeLabel}</td>
-                      <td className="px-3 py-2 text-gray-500">{row.required ? 'Yes' : 'Optional'}</td>
-                      <td className="px-3 py-2 text-gray-700 max-w-[200px] truncate" title={fileName || ''}>
-                        {fileName || <span className="text-gray-300">—</span>}
-                      </td>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium ${meta.badgeClass}`}>
-                          <span className={`w-1.5 h-1.5 rounded-full ${meta.dotClass}`} />
-                          {meta.label}
-                        </span>
-                        {row.extUpload?.review_status === 'rejected' && row.extUpload.rejection_reason && (
-                          <div className="text-[10px] text-red-700 mt-0.5">{row.extUpload.rejection_reason}</div>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-gray-500 whitespace-nowrap">{row.uploadedBy}</td>
-                      <td className="px-3 py-2 text-gray-500 tabular-nums whitespace-nowrap">{row.lastUpdated}</td>
-                      <td className="px-4 py-2 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          {!hasFile ? (
-                            <label className="inline-flex items-center gap-1 px-2 py-1 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[11px] font-medium cursor-pointer hover:bg-blue-100">
-                              <Upload className="w-3 h-3" /> {busyKey === row.key ? '…' : 'Upload'}
-                              <input
-                                type="file"
-                                className="hidden"
-                                onChange={(e) => {
-                                  const f = e.target.files?.[0];
-                                  if (f) void handleUploadFile(f, row.docType, row.productId, row.productSourceId, row.doc, row.reqId, row.key);
-                                  e.target.value = '';
-                                }}
-                              />
-                            </label>
-                          ) : (
-                            <>
-                              <button type="button" onClick={() => void handleOpenPreview(fileBucket, filePath!, fileName || row.name)} className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-gray-200 text-[11px] text-gray-700 hover:bg-gray-50"><Eye className="w-3 h-3" /> View</button>
-                              <button type="button" onClick={() => void handleDownload(fileBucket, filePath!, fileName || `${row.name}.pdf`)} className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-gray-200 text-[11px] text-gray-700 hover:bg-gray-50"><Download className="w-3 h-3" /></button>
-                              <label className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-gray-200 text-[11px] text-gray-700 hover:bg-gray-50 cursor-pointer">
-                                Replace
-                                <input
-                                  type="file"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    const f = e.target.files?.[0];
-                                    if (f) void handleUploadFile(f, row.docType, row.productId, row.productSourceId, row.doc, row.reqId, row.key);
-                                    e.target.value = '';
-                                  }}
-                                />
-                              </label>
-                              {showApproveReject && (
-                                <>
-                                  <button type="button" disabled={busyKey === row.key} onClick={() => void handleApproveRow(row.reqId, row.extUpload, row.key)} className="inline-flex items-center gap-0.5 px-2 py-1 rounded bg-emerald-600 text-white text-[11px] hover:bg-emerald-700 disabled:opacity-50"><CheckCircle2 className="w-3 h-3" /> Approve</button>
-                                  <button type="button" onClick={() => { setRejectTarget({ key: row.key, reqId: row.reqId, uploadId: row.extUpload?.id || null, name: row.name }); setRejectReason(''); }} className="inline-flex items-center gap-0.5 px-2 py-1 rounded bg-red-600 text-white text-[11px] hover:bg-red-700"><XCircle className="w-3 h-3" /> Reject</button>
-                                </>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {items.map((item) => {
+                        const prodName = item.products?.product_name || 'Product';
+                        const mfgShort = item.product_sources?.supplier_name
+                          ? item.product_sources.supplier_name.split(' ')[0]
+                          : '';
+                        const rowLabel = `${prodName}${mfgShort ? ` · ${mfgShort}` : ''}`;
+                        return (
+                          <tr key={item.id} className="hover:bg-gray-50/50">
+                            <td className="px-3 py-2.5">
+                              <div className="font-medium text-gray-900 whitespace-nowrap">{rowLabel}</div>
+                              {item.shipped_qty != null && (
+                                <div className="text-[10px] text-gray-400 tabular-nums">
+                                  {Number(item.shipped_qty).toLocaleString()} {item.uom || 'kg'}
+                                </div>
                               )}
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  </Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                            </td>
+                            {matrixColumns.map((col) => {
+                              // Match product-specific requirement first, or shipment-level requirement ONLY when real DB row exists
+                              const matchedReq =
+                                requirements.find(
+                                  (r) => r.shipment_item_id === item.id && matchesChecklistDefinition(r.document_type, col)
+                                ) ||
+                                requirements.find(
+                                  (r) => !r.shipment_item_id && matchesChecklistDefinition(r.document_type, col)
+                                ) ||
+                                null;
+                              const ctx = buildReqContext(
+                                matchedReq,
+                                col.docType,
+                                rowLabel,
+                                item.product_id,
+                                item.product_source_id
+                              );
+                              return (
+                                <td key={col.key} className="px-2.5 py-2.5 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => setDrawerContext(ctx)}
+                                    title={`${col.label}: ${SIMPLE_DOC_STATUS_META[ctx.statusKey].label}`}
+                                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg hover:bg-blue-50 transition"
+                                  >
+                                    <StatusIcon status={ctx.statusKey} />
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
 
-      {/* Reject Reason Modal */}
-      {rejectTarget && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-gray-200 shadow-lg max-w-md w-full p-4 space-y-3 text-xs">
-            <div className="flex items-center justify-between">
-              <h4 className="font-semibold text-sm text-gray-900">Reject {rejectTarget.name}</h4>
-              <button type="button" onClick={() => setRejectTarget(null)}><X className="w-4 h-4 text-gray-400" /></button>
-            </div>
-            <textarea
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-              rows={3}
-              placeholder="Enter required rejection reason..."
-              className="w-full px-3 py-2 border border-gray-200 rounded-lg"
-            />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setRejectTarget(null)} className="px-3 py-1.5 border border-gray-200 rounded-lg">Cancel</button>
-              <button type="button" disabled={!rejectReason.trim() || busyKey === rejectTarget.key} onClick={() => void handleConfirmReject()} className="px-3 py-1.5 bg-red-600 text-white rounded-lg font-medium disabled:opacity-50">Confirm Reject</button>
-            </div>
+                {/* Legend */}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-500 pt-1">
+                  <span className="inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Verified</span>
+                  <span className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5 text-amber-500" /> Awaiting review</span>
+                  <span className="inline-flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-full bg-gray-300" /> Missing</span>
+                  <span className="inline-flex items-center gap-1"><HelpCircle className="w-3.5 h-3.5 text-gray-400" /> Requirement to confirm</span>
+                  <span className="inline-flex items-center gap-1"><AlertCircle className="w-3.5 h-3.5 text-red-500" /> Correction requested</span>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
 
+      {/* ================================================================= */}
+      {/* TAB 2: EMAILS (collapsed threads, kunal@avira.co.id only)         */}
+      {/* ================================================================= */}
+      {detailTab === 'emails' && (
+        <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-gray-600">
+              <strong className="text-gray-900">{emailThreads.length} thread(s) · {communications.length} message(s)</strong>
+              <span className="ml-2 text-gray-400">Mailbox: <span className="font-mono">kunal@avira.co.id</span> only</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowExtractionQueue(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-amber-200 bg-amber-50 text-amber-800 rounded-lg text-xs font-medium"
+              >
+                Extract / Review ({pendingExtractionsCount})
+              </button>
+              {canManageShipments && (
+                <button
+                  type="button"
+                  disabled={busyKey === 'sync-email'}
+                  onClick={() => void handleSyncEmails()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busyKey === 'sync-email' ? 'animate-spin' : ''}`} /> Sync Emails
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="divide-y divide-gray-100 text-xs">
+            {emailThreads.length === 0 ? (
+              <div className="px-4 py-8 text-center text-gray-400">No linked email conversations yet.</div>
+            ) : emailThreads.map((thread) => {
+              const isOpen = Boolean(expandedThreads[thread.threadId]);
+              return (
+                <div key={thread.threadId}>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedThreads((prev) => ({ ...prev, [thread.threadId]: !isOpen }))}
+                    className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-gray-50"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {isOpen ? <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" /> : <ChevronRight className="w-4 h-4 text-gray-400 shrink-0" />}
+                      <span className="font-semibold text-gray-900 truncate">{thread.subject}</span>
+                      <span className="px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-600 text-[10px] shrink-0">
+                        {thread.messages.length} msgs
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-gray-400 tabular-nums shrink-0">{thread.latestAt ? thread.latestAt.slice(0, 10) : ''}</span>
+                  </button>
+                  {isOpen && (
+                    <div className="px-6 pb-3 space-y-2 bg-gray-50/40">
+                      {thread.messages.map((m) => (
+                        <div key={m.id} className="p-2.5 bg-white border border-gray-200 rounded-lg space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-medium text-gray-900">{m.sender_name || m.sender_email || 'Unknown'}</span>
+                            <span className="text-gray-400 tabular-nums">{m.event_at ? m.event_at.slice(0, 16).replace('T', ' ') : ''}</span>
+                          </div>
+                          <div className="text-[11px] text-gray-700 whitespace-pre-wrap max-h-48 overflow-y-auto">
+                            {m.body_text || '(Empty body)'}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 3: SHIPPING (9-stage timeline + editable fields + couriers)   */}
+      {/* ================================================================= */}
+      {detailTab === 'shipping' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
+                <Ship className="w-4 h-4 text-blue-600" /> Shipping Progress
+              </h3>
+              {canManageShipments && (
+                <button
+                  type="button"
+                  disabled={busyKey === 'save-shipping'}
+                  onClick={() => void handleSaveShipping()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" /> Save Shipping
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {SHIPPING_TIMELINE_STAGES.map((st, idx) => (
+                <div key={st.key} className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!canManageShipments}
+                    onClick={() => setShipForm((prev) => ({ ...prev, status: st.dbStatus }))}
+                    className={`px-2 py-0.5 rounded-full border transition ${
+                      idx <= stageIdx
+                        ? 'bg-blue-50 border-blue-200 text-blue-700 font-medium'
+                        : 'bg-gray-50 border-gray-200 text-gray-400 hover:border-gray-300'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                  {idx < SHIPPING_TIMELINE_STAGES.length - 1 && <span className="text-gray-300">→</span>}
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 text-xs">
+              {[
+                { key: 'shipping_line', label: 'Shipping line', type: 'text' },
+                { key: 'vessel_name', label: 'Vessel', type: 'text' },
+                { key: 'voyage_number', label: 'Voyage', type: 'text' },
+                { key: 'container_number', label: 'Container no.', type: 'text' },
+                { key: 'seal_number', label: 'Seal no.', type: 'text' },
+                { key: 'bl_awb_number', label: 'BL number', type: 'text' },
+                { key: 'port_of_loading', label: 'Port of loading', type: 'text' },
+                { key: 'port_of_discharge', label: 'Port of discharge', type: 'text' },
+                { key: 'etd', label: 'ETD', type: 'date' },
+                { key: 'actual_departure', label: 'Actual departure', type: 'date' },
+                { key: 'eta', label: 'ETA', type: 'date' },
+                { key: 'actual_arrival', label: 'Actual arrival', type: 'date' },
+              ].map((f) => (
+                <label key={f.key} className="space-y-1">
+                  <span className="text-[11px] text-gray-500">{f.label}</span>
+                  <input
+                    type={f.type}
+                    disabled={!canManageShipments}
+                    value={(shipForm as Record<string, string>)[f.key]}
+                    onChange={(e) => setShipForm({ ...shipForm, [f.key]: e.target.value })}
+                    className="w-full px-2 py-1.5 border border-gray-200 rounded-md text-xs disabled:bg-gray-50"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-2 text-xs">
+            <h3 className="text-sm font-semibold text-gray-900">Original Documents & Courier Tracking</h3>
+            {couriers.length === 0 ? (
+              <div className="text-gray-400">No courier packages recorded yet. Track individual original docs inside each cell in the Documents tab.</div>
+            ) : (
+              <div className="divide-y divide-gray-100">
+                {couriers.map((c) => (
+                  <div key={c.id} className="py-2 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-medium text-gray-900">{c.courier_name || 'Courier'}</span>
+                      {c.tracking_number && <span className="ml-2 font-mono text-gray-600">{c.tracking_number}</span>}
+                    </div>
+                    <span className="text-[11px] text-gray-500">{c.status || '—'}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 4: RECEIVING (existing PO/PI + Batches inward + Close)        */}
+      {/* ================================================================= */}
+      {detailTab === 'receiving' && (
+        <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
+                <PackageCheck className="w-4 h-4 text-emerald-600" /> Purchase Invoices & Warehouse Inward
+              </h3>
+              <p className="text-gray-500 mt-0.5">Reuse the existing ERP Purchase Invoice → Batches → Warehouse Inward workflow.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCurrentPage('batches')}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gray-900 text-white font-medium hover:bg-gray-800"
+            >
+              Open Batches Inward <ExternalLink className="w-3 h-3" />
+            </button>
+          </div>
+
+          <div className="divide-y divide-gray-100 border border-gray-200 rounded-lg">
+            {linkedPis.length === 0 ? (
+              <div className="px-4 py-4 text-gray-400 text-center">No existing Purchase Invoice linked yet.</div>
+            ) : linkedPis.map((p) => (
+              <div key={p.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-mono font-semibold text-gray-900">{p.invoice_number}</span>
+                  {p.invoice_date && <span className="ml-2 text-gray-400">{p.invoice_date.slice(0, 10)}</span>}
+                  {p.batch_numbers.length > 0 && <div className="text-[11px] text-gray-500">Batches: {p.batch_numbers.join(', ')}</div>}
+                </div>
+                <span className="tabular-nums font-medium text-gray-700">
+                  {p.total_received.toLocaleString()} / {p.total_ordered.toLocaleString()} received
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {canManageShipments && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <select
+                value={linkPiSelection}
+                onChange={(e) => setLinkPiSelection(e.target.value)}
+                className="px-2.5 py-1.5 border border-gray-200 rounded-lg text-xs"
+              >
+                <option value="">Link existing Purchase Invoice…</option>
+                {piOptions.map((p) => <option key={p.id} value={p.id}>{p.invoice_number}</option>)}
+              </select>
+              <button
+                type="button"
+                disabled={!linkPiSelection || busyKey === 'link-pi'}
+                onClick={() => void handleLinkPi()}
+                className="px-3 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-40"
+              >
+                Link PI
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Slide-over Drawers */}
+      <DocumentCellDrawer
+        context={drawerContext}
+        shipmentId={selected.id}
+        shipmentNumber={selected.shipment_number}
+        canManage={canManageShipments}
+        extractions={extractions}
+        onClose={() => setDrawerContext(null)}
+        onPreview={(b, p, t) => void handleOpenPreview(b, p, t)}
+        onDownload={(b, p, f) => void handleDownload(b, p, f)}
+        onRefresh={async () => {
+          await refreshSelected();
+          setDrawerContext(null);
+        }}
+      />
+
+      <ExtractionQueueDrawer
+        open={showExtractionQueue}
+        onClose={() => setShowExtractionQueue(false)}
+        extractions={extractions}
+        canManage={canManageShipments}
+        onPreviewDocId={(docId, name) => void handlePreviewDocId(docId, name)}
+        onRefresh={refreshSelected}
+      />
+
       {/* In-App Preview Modal */}
       {previewDoc && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-xl border border-gray-200 shadow-xl w-full max-w-4xl h-[85vh] flex flex-col overflow-hidden">
             <div className="px-4 py-2.5 border-b border-gray-200 flex items-center justify-between text-xs">
               <span className="font-semibold text-gray-900 truncate">{previewDoc.title}</span>
@@ -1098,154 +1473,6 @@ export function ImportShipmentsPanel({
           </div>
         </div>
       )}
-
-      {/* Compact Shipping Tracking Section */}
-      <div className="bg-white border border-gray-200 rounded-lg p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-gray-900 flex items-center gap-2"><Ship className="w-4 h-4 text-blue-600" /> Shipping Tracking</h3>
-          {canManageShipments && (
-            <button type="button" disabled={busyKey === 'save-shipping'} onClick={() => void handleSaveShipping()} className="inline-flex items-center gap-1 px-3 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-medium hover:bg-blue-700 disabled:opacity-50">
-              <Save className="w-3.5 h-3.5" /> Save Shipping
-            </button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          {SHIPPING_TIMELINE_STAGES.map((st, idx) => (
-            <div key={st.key} className="flex items-center gap-1.5">
-              <span className={`px-2 py-0.5 rounded-full border ${idx <= stageIdx ? 'bg-blue-50 border-blue-200 text-blue-700 font-medium' : 'bg-gray-50 border-gray-200 text-gray-400'}`}>{st.label}</span>
-              {idx < SHIPPING_TIMELINE_STAGES.length - 1 && <span className="text-gray-300">→</span>}
-            </div>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 text-xs">
-          {[
-            { key: 'shipping_line', label: 'Shipping line', type: 'text' },
-            { key: 'vessel_name', label: 'Vessel', type: 'text' },
-            { key: 'voyage_number', label: 'Voyage', type: 'text' },
-            { key: 'container_number', label: 'Container no.', type: 'text' },
-            { key: 'seal_number', label: 'Seal no.', type: 'text' },
-            { key: 'bl_awb_number', label: 'BL number', type: 'text' },
-            { key: 'port_of_loading', label: 'Port of loading', type: 'text' },
-            { key: 'port_of_discharge', label: 'Port of discharge', type: 'text' },
-            { key: 'etd', label: 'ETD', type: 'date' },
-            { key: 'actual_departure', label: 'Actual departure', type: 'date' },
-            { key: 'eta', label: 'ETA', type: 'date' },
-            { key: 'actual_arrival', label: 'Actual arrival', type: 'date' },
-          ].map((f) => (
-            <label key={f.key} className="space-y-1">
-              <span className="text-[11px] text-gray-500">{f.label}</span>
-              <input
-                type={f.type}
-                disabled={!canManageShipments}
-                value={(shipForm as Record<string, string>)[f.key]}
-                onChange={(e) => setShipForm({ ...shipForm, [f.key]: e.target.value })}
-                className="w-full px-2 py-1.5 border border-gray-200 rounded-md text-xs disabled:bg-gray-50"
-              />
-            </label>
-          ))}
-        </div>
-      </div>
-
-      {/* Simple Actionable Pending Actions Table */}
-      <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-gray-100">
-          <h3 className="text-sm font-semibold text-gray-900">Pending Actions ({pendingActions.length})</h3>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="bg-gray-50 border-b border-gray-200 text-gray-500">
-              <tr>
-                <th className="px-4 py-2 text-left font-medium">Pending item</th>
-                <th className="px-3 py-2 text-left font-medium">Shipment</th>
-                <th className="px-3 py-2 text-left font-medium">Responsible person</th>
-                <th className="px-3 py-2 text-left font-medium">Due date</th>
-                <th className="px-4 py-2 text-right font-medium">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {pendingActions.length === 0 ? (
-                <tr><td colSpan={5} className="px-4 py-4 text-center text-gray-400">No open pending actions.</td></tr>
-              ) : pendingActions.map((a) => (
-                <tr key={a.id}>
-                  <td className="px-4 py-2 text-gray-900 font-medium">{a.title}</td>
-                  <td className="px-3 py-2 font-mono text-gray-600">{selected.shipment_number}</td>
-                  <td className="px-3 py-2 text-gray-600">{a.external_party_id ? 'External Partner' : a.internal_owner_id ? 'Avira Team' : 'Unassigned'}</td>
-                  <td className="px-3 py-2 text-gray-600 tabular-nums">{a.due_date ? a.due_date.slice(0, 10) : '—'}</td>
-                  <td className="px-4 py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => showToast({ type: 'info', title: 'Email Reminder', message: 'Outbound sending is disabled during development testing.' })}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-gray-200 text-[11px] hover:bg-gray-50"
-                    >
-                      <Mail className="w-3 h-3" /> Send Email
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Clean Email Thread Viewer (kunal@avira.co.id only) */}
-      <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-gray-100 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-gray-900">Email Conversations ({communications.length})</h3>
-          <span className="text-[11px] text-gray-500">Mailbox: <span className="font-mono">kunal@avira.co.id</span> only</span>
-        </div>
-        <div className="divide-y divide-gray-100 text-xs">
-          {communications.length === 0 ? (
-            <div className="px-4 py-4 text-center text-gray-400">No linked email threads yet.</div>
-          ) : communications.map((c) => (
-            <div key={c.id} className="px-4 py-2.5">
-              <button
-                type="button"
-                onClick={() => setExpandedEmailId(expandedEmailId === c.id ? null : c.id)}
-                className="w-full flex items-center justify-between gap-2 text-left"
-              >
-                <div className="min-w-0">
-                  <span className="font-medium text-gray-900">{c.subject || '(No subject)'}</span>
-                  <span className="text-gray-400 ml-2">{c.sender_name || c.sender_email || ''}</span>
-                </div>
-                <span className="text-[11px] text-gray-400 tabular-nums whitespace-nowrap">{c.event_at ? c.event_at.slice(0, 10) : ''}</span>
-              </button>
-              {expandedEmailId === c.id && (
-                <div className="mt-2 p-2.5 bg-gray-50 rounded border border-gray-100 text-gray-700 whitespace-pre-wrap text-[11px]">
-                  {c.body_text || '(Empty message body)'}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Existing PI -> Batches Inward Completion Strip */}
-      <div className="bg-white border border-gray-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="space-y-0.5">
-          <div className="font-semibold text-gray-900">Purchase Invoice & Warehouse Inward</div>
-          <div className="text-gray-500">
-            {linkedPis.length > 0
-              ? linkedPis.map((p) => `${p.invoice_number} (${p.total_received}/${p.total_ordered} received${p.batch_numbers.length ? ` · ${p.batch_numbers.join(', ')}` : ''})`).join(' · ')
-              : 'No existing Purchase Invoice linked yet.'}
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {canManageShipments && (
-            <>
-              <select value={linkPiSelection} onChange={(e) => setLinkPiSelection(e.target.value)} className="px-2 py-1.5 border border-gray-200 rounded-md text-xs">
-                <option value="">Link existing PI…</option>
-                {piOptions.map((p) => <option key={p.id} value={p.id}>{p.invoice_number}</option>)}
-              </select>
-              <button type="button" disabled={!linkPiSelection || busyKey === 'link-pi'} onClick={() => void handleLinkPi()} className="px-2.5 py-1.5 border border-gray-200 rounded-md hover:bg-gray-50 disabled:opacity-50">Link</button>
-            </>
-          )}
-          <button type="button" onClick={() => setCurrentPage('batches')} className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gray-900 text-white font-medium hover:bg-gray-800">
-            Open Batches Inward <ExternalLink className="w-3 h-3" />
-          </button>
-        </div>
-      </div>
     </div>
   );
 }

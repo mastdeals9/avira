@@ -242,28 +242,50 @@ export default function ImportControlTower() {
           </div>
         )}
 
-        <div className="flex gap-1.5 border-b border-gray-200 overflow-x-auto">
-          {[
-            { id: 'shipments', label: 'Shipments', icon: Ship },
-            { id: 'gmail', label: 'Gmail Sync', icon: Mail },
-            { id: 'profiles', label: `Document settings (${profiles.length})`, icon: ShieldCheck },
-            { id: 'rules', label: `Requirements (${rules.length})`, icon: Layers },
-            { id: 'knowledge', label: `Knowledge Bank (${knowledge.length})`, icon: BookOpen },
-          ].filter(({ id }) => id === 'shipments' || (id === 'gmail' && canManageShipments) || (['profiles', 'rules', 'knowledge'].includes(id) && canManage)).map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id as typeof tab)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition ${
-                tab === id
-                  ? 'border-blue-600 text-blue-700'
-                  : 'border-transparent text-gray-600 hover:text-gray-900'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {label}
-            </button>
-          ))}
+        <div className="flex items-center justify-between gap-2 border-b border-gray-200 overflow-x-auto">
+          <div className="flex gap-1.5">
+            {[
+              { id: 'shipments', label: 'Containers', icon: Ship },
+              { id: 'gmail', label: 'Gmail Sync', icon: Mail },
+            ].filter(({ id }) => id === 'shipments' || (id === 'gmail' && canManageShipments)).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id as typeof tab)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition ${
+                  tab === id
+                    ? 'border-blue-600 text-blue-700'
+                    : 'border-transparent text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {label}
+              </button>
+            ))}
+          </div>
+          {canManage && (
+            <div className="flex items-center gap-1 shrink-0 pb-1">
+              {[
+                { id: 'profiles', label: `Profiles (${profiles.length})`, icon: ShieldCheck },
+                { id: 'rules', label: `Rules (${rules.length})`, icon: Layers },
+                { id: 'knowledge', label: `Knowledge (${knowledge.length})`, icon: BookOpen },
+              ].map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id as typeof tab)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border transition ${
+                    tab === id
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-gray-500 border-gray-200 hover:text-gray-900 hover:bg-gray-50'
+                  }`}
+                >
+                  <Icon className="w-3 h-3" />
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {loading ? (
