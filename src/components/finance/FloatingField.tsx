@@ -15,6 +15,8 @@ interface FloatingFieldProps {
   required?: boolean;
   error?: string;
   hint?: string;
+  /** Optional inline adornment rendered next to the label on the right (top-right). */
+  labelRight?: ReactNode;
   /** Optional inline adornment rendered inside the field on the right. */
   right?: ReactNode;
   /** Optional inline adornment rendered inside the field on the left (prefix). */
@@ -29,7 +31,7 @@ interface FloatingFieldProps {
 }
 
 export function FloatingField({
-  label, required, error, hint, right, prefix, span = 6, textarea = false, children,
+  label, required, error, hint, labelRight, right, prefix, span = 6, textarea = false, children,
 }: FloatingFieldProps) {
   const spanClass =
     span === 12 ? 'sm:col-span-12'
@@ -43,11 +45,20 @@ export function FloatingField({
 
   return (
     <div className={`${spanClass} min-w-0 flex flex-col`}>
-      <label className="floating-label block text-[11px] font-medium text-gray-700 mb-1 leading-tight select-none">
-        <span className="truncate">
-          {label}{required && <span className="text-red-500 ml-0.5">*</span>}
-        </span>
-      </label>
+      {labelRight ? (
+        <div className="flex items-center justify-between gap-1.5 mb-1">
+          <label className="floating-label block text-[11px] font-medium text-gray-700 leading-tight select-none min-w-0 truncate">
+            {label}{required && <span className="text-red-500 ml-0.5">*</span>}
+          </label>
+          <div className="shrink-0 flex items-center">{labelRight}</div>
+        </div>
+      ) : (
+        <label className="floating-label block text-[11px] font-medium text-gray-700 mb-1 leading-tight select-none">
+          <span className="truncate">
+            {label}{required && <span className="text-red-500 ml-0.5">*</span>}
+          </span>
+        </label>
+      )}
       <div
         className={`floating-field relative border border-gray-300 rounded-md bg-white transition-colors focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-500 flex items-stretch ${
           textarea ? 'min-h-[60px] h-auto' : 'h-[32px] sm:h-[34px]'

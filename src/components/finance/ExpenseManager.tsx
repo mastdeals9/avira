@@ -6001,35 +6001,6 @@ export function ExpenseManager({
                         categories={expenseCategories}
                       />
                     </FloatingField>
-                    {rules.providerTypeToggle && (
-                      <div className="sm:col-span-12 flex justify-end items-center" style={{ height: 30 }}>
-                        <div className="inline-flex rounded-md border border-gray-200 bg-gray-100 p-0.5 text-xs font-medium">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setProviderType('corporate');
-                              setFormData((prev) => ({ ...prev, payee_id: '' }));
-                            }}
-                            className={`px-2.5 py-0.5 rounded transition text-[12px] leading-none ${providerType === 'corporate' ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-gray-600 hover:text-gray-900'}`}
-                            title="Corporate (Badan)"
-                          >
-                            Corporate
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setProviderType('individual');
-                              setFormData((prev) => ({ ...prev, supplier_id: '' }));
-                              setSelectedSupplier(null);
-                            }}
-                            className={`px-2.5 py-0.5 rounded transition text-[12px] leading-none ${providerType === 'individual' ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-gray-600 hover:text-gray-900'}`}
-                            title="Individual (Orang Pribadi)"
-                          >
-                            Individual
-                          </button>
-                        </div>
-                      </div>
-                    )}
                     <FloatingField
                       label={
                         rules.staff === 'show'
@@ -6055,6 +6026,45 @@ export function ExpenseManager({
                       }
                       error={fieldErrors.party}
                       span={3}
+                      labelRight={
+                        rules.providerTypeToggle ? (
+                          <div className="inline-flex items-center gap-1 whitespace-nowrap -my-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProviderType('corporate');
+                                setFormData((prev) => ({ ...prev, payee_id: '' }));
+                              }}
+                              aria-pressed={providerType === 'corporate'}
+                              title="Corporate (Badan)"
+                              className={`h-[26px] px-2 text-[11px] leading-none rounded border transition-colors whitespace-nowrap ${
+                                providerType === 'corporate'
+                                  ? 'bg-blue-50 text-blue-700 border-blue-300 font-medium'
+                                  : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50 hover:text-gray-900'
+                              }`}
+                            >
+                              Corporate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProviderType('individual');
+                                setFormData((prev) => ({ ...prev, supplier_id: '' }));
+                                setSelectedSupplier(null);
+                              }}
+                              aria-pressed={providerType === 'individual'}
+                              title="Individual (Orang Pribadi)"
+                              className={`h-[26px] px-2 text-[11px] leading-none rounded border transition-colors whitespace-nowrap ${
+                                providerType === 'individual'
+                                  ? 'bg-blue-50 text-blue-700 border-blue-300 font-medium'
+                                  : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50 hover:text-gray-900'
+                              }`}
+                            >
+                              Individual
+                            </button>
+                          </div>
+                        ) : undefined
+                      }
                       filled={
                         isPib
                           ? true
