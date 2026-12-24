@@ -61,7 +61,9 @@ export interface QuillLikeEditor {
   setSelection: (index: number, length?: number, source?: string) => void;
   insertText: (index: number, text: string, source?: string) => void;
   clipboard: {
-    convert: (html: string) => { length: () => number };
+    convert: (
+      input: string | { html?: string; text?: string }
+    ) => { length: () => number };
   };
   constructor: {
     import: (name: string) => new () => {
@@ -90,7 +92,10 @@ export function pasteSanitizedHtmlIntoQuill(
   const Delta = quill.constructor.import('delta');
 
   if (sanitizedHtml.trim()) {
-    const pastedDelta = quill.clipboard.convert(sanitizedHtml);
+    const pastedDelta = quill.clipboard.convert({
+      html: sanitizedHtml,
+      text: plainText,
+    });
     const delta = new Delta()
       .retain(range.index)
       .delete(range.length)
@@ -104,5 +109,5 @@ export function pasteSanitizedHtmlIntoQuill(
     quill.setSelection(range.index + plainText.length, 0, 'silent');
   }
 
-  return quill.root.innerHTML;
+  return sanitizeQuillHtml(quill.root.innerHTML);
 }
