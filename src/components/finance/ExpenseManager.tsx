@@ -5902,6 +5902,7 @@ export function ExpenseManager({
                   </p>
                   {/* ── Row A: Date · Invoice No · Category · Supplier ── */}
                   <SapRow>
+                    <>
                     <FloatingField
                       label={rules.billingMonth === 'show' ? 'Billing Date' : 'Date'}
                       required
@@ -6000,6 +6001,35 @@ export function ExpenseManager({
                         categories={expenseCategories}
                       />
                     </FloatingField>
+                    {rules.providerTypeToggle && (
+                      <div className="sm:col-span-12 flex justify-end items-center" style={{ height: 30 }}>
+                        <div className="inline-flex rounded-md border border-gray-200 bg-gray-100 p-0.5 text-xs font-medium">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProviderType('corporate');
+                              setFormData((prev) => ({ ...prev, payee_id: '' }));
+                            }}
+                            className={`px-2.5 py-0.5 rounded transition text-[12px] leading-none ${providerType === 'corporate' ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-gray-600 hover:text-gray-900'}`}
+                            title="Corporate (Badan)"
+                          >
+                            Corporate
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProviderType('individual');
+                              setFormData((prev) => ({ ...prev, supplier_id: '' }));
+                              setSelectedSupplier(null);
+                            }}
+                            className={`px-2.5 py-0.5 rounded transition text-[12px] leading-none ${providerType === 'individual' ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-gray-600 hover:text-gray-900'}`}
+                            title="Individual (Orang Pribadi)"
+                          >
+                            Individual
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     <FloatingField
                       label={
                         rules.staff === 'show'
@@ -6038,37 +6068,12 @@ export function ExpenseManager({
                                 : !!formData.supplier_id
                       }
                       right={
-                        rules.providerTypeToggle ? (
-                          <div className="inline-flex rounded border border-gray-200 bg-gray-100 p-0.5 text-[9px] font-medium shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setProviderType('corporate');
-                                setFormData((prev) => ({ ...prev, payee_id: '' }));
-                              }}
-                              className={`px-1.5 py-0.5 rounded transition ${providerType === 'corporate' ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-gray-600 hover:text-gray-900'}`}
-                              title="Corporate (Badan)"
-                            >
-                              Corporate
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setProviderType('individual');
-                                setFormData((prev) => ({ ...prev, supplier_id: '' }));
-                                setSelectedSupplier(null);
-                              }}
-                              className={`px-1.5 py-0.5 rounded transition ${providerType === 'individual' ? 'bg-blue-600 text-white font-semibold shadow-xs' : 'text-gray-600 hover:text-gray-900'}`}
-                              title="Individual (Orang Pribadi)"
-                            >
-                              Individual
-                            </button>
-                          </div>
-                        ) : selectedSupplier &&
-                          !isPib &&
-                          rules.staff !== 'show' &&
-                          rules.utility !== 'show' &&
-                          rules.payee !== 'show' ? (
+                        !rules.providerTypeToggle &&
+                        selectedSupplier &&
+                        !isPib &&
+                        rules.staff !== 'show' &&
+                        rules.utility !== 'show' &&
+                        rules.payee !== 'show' ? (
                           <div className="flex gap-1 text-[9px] shrink-0">
                             {selectedSupplier.pkp_status && (
                               <span className="px-1 py-0.5 bg-green-100 text-green-700 rounded font-medium">
@@ -6184,6 +6189,7 @@ export function ExpenseManager({
                         />
                       )}
                     </FloatingField>
+                    </>
                     {rules.salesInvoice === 'show' && (
                       <FloatingField
                         label="Linked Sales Invoice"
