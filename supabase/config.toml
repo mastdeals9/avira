@@ -464,6 +464,9 @@ verify_jwt = false
 [functions.supplier-rfq-api]
 verify_jwt = false
 
+[functions.import-doc-reconciliation]
+verify_jwt = false
+
 [edge_runtime]
 enabled = true
 # Supported request policies: `oneshot`, `per_worker`.
