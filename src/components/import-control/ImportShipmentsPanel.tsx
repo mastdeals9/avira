@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -51,8 +51,6 @@ interface ShipmentRow {
   eta: string | null;
   actual_arrival?: string | null;
   notes?: string | null;
-  suppliers?: { company_name?: string } | null;
-  is_archived?: boolean | null;
 }
 
 interface ShipmentItemRow {
@@ -108,7 +106,8 @@ interface ExternalUploadRow {
 interface PendingActionRow {
   id: string;
   title: string;
-  owner_name: string | null;
+  internal_owner_id: string | null;
+  external_party_id: string | null;
   due_date: string | null;
   status: string;
 }
@@ -143,6 +142,7 @@ export function ImportShipmentsPanel({
 
   const [shipments, setShipments] = useState<ShipmentRow[]>([]);
   const [listItems, setListItems] = useState<Record<string, string[]>>({});
+  const [listSuppliers, setListSuppliers] = useState<Record<string, string[]>>({});
   const [listDocStats, setListDocStats] = useState<Record<string, { approved: number; total: number; pending: number; awaiting: number }>>({});
   const [listActionCounts, setListActionCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -193,10 +193,9 @@ export function ImportShipmentsPanel({
       const [shRes, itRes, rqRes, acRes, piRes] = await Promise.all([
         supabase
           .from('import_shipments')
-          .select('*, suppliers(company_name)')
-          .eq('is_archived', false)
+          .select('*')
           .order('created_at', { ascending: false }),
-        supabase.from('import_shipment_items').select('shipment_id, products(product_name)'),
+        supabase.from('import_shipment_items').select('shipment_id, products(product_name), product_sources(supplier_name)'),
         supabase.from('import_shipment_requirements').select('shipment_id, fulfillment_status, effective_status'),
         supabase.from('import_pending_actions').select('shipment_id, status'),
         supabase.from('purchase_invoices').select('id, invoice_number').order('invoice_date', { ascending: false }).limit(50),
@@ -206,13 +205,25 @@ export function ImportShipmentsPanel({
       setPiOptions((piRes.data || []) as Array<{ id: string; invoice_number: string }>);
 
       const itemMap: Record<string, string[]> = {};
-      for (const r of (itRes.data || []) as Array<{ shipment_id: string; products?: { product_name?: string } | Array<{ product_name?: string }> | null }>) {
+      const supMap: Record<string, string[]> = {};
+      for (const r of (itRes.data || []) as Array<{
+        shipment_id: string;
+        products?: { product_name?: string } | Array<{ product_name?: string }> | null;
+        product_sources?: { supplier_name?: string | null } | Array<{ supplier_name?: string | null }> | null;
+      }>) {
         const name = Array.isArray(r.products) ? r.products[0]?.product_name : r.products?.product_name;
-        if (!name) continue;
-        itemMap[r.shipment_id] = itemMap[r.shipment_id] || [];
-        if (!itemMap[r.shipment_id].includes(name)) itemMap[r.shipment_id].push(name);
+        if (name) {
+          itemMap[r.shipment_id] = itemMap[r.shipment_id] || [];
+          if (!itemMap[r.shipment_id].includes(name)) itemMap[r.shipment_id].push(name);
+        }
+        const sup = Array.isArray(r.product_sources) ? r.product_sources[0]?.supplier_name : r.product_sources?.supplier_name;
+        if (sup) {
+          supMap[r.shipment_id] = supMap[r.shipment_id] || [];
+          if (!supMap[r.shipment_id].includes(sup)) supMap[r.shipment_id].push(sup);
+        }
       }
       setListItems(itemMap);
+      setListSuppliers(supMap);
 
       const stats: Record<string, { approved: number; total: number; pending: number; awaiting: number }> = {};
       for (const r of (rqRes.data || []) as Array<{ shipment_id: string; fulfillment_status: string; effective_status: string }>) {
@@ -234,7 +245,8 @@ export function ImportShipmentsPanel({
       }
       setListActionCounts(actMap);
     } catch (e) {
-      setListError(e instanceof Error ? e.message : 'Unable to load shipments.');
+      const msg = e && typeof e === 'object' && 'message' in e ? String((e as { message: unknown }).message) : String(e);
+      setListError(msg || 'Unable to load shipments.');
     } finally {
       setLoading(false);
     }
@@ -285,7 +297,7 @@ export function ImportShipmentsPanel({
           .order('created_at', { ascending: false }),
         supabase
           .from('import_pending_actions')
-          .select('id, title, owner_name, due_date, status')
+          .select('id, title, internal_owner_id, external_party_id, due_date, status')
           .eq('shipment_id', shipment.id)
           .order('due_date', { ascending: true }),
         supabase
@@ -464,7 +476,7 @@ export function ImportShipmentsPanel({
           status: shipForm.status,
         })
         .eq('id', selected.id)
-        .select('*, suppliers(company_name)')
+        .select('*')
         .single();
       if (error) throw error;
       showToast({ type: 'success', title: 'Saved', message: 'Shipping details updated.' });
@@ -825,6 +837,7 @@ export function ImportShipmentsPanel({
                 <tr>
                   <th className="px-4 py-2.5 text-left font-medium">Shipment</th>
                   <th className="px-4 py-2.5 text-left font-medium">Products</th>
+                  <th className="px-4 py-2.5 text-left font-medium">Manufacturer</th>
                   <th className="px-4 py-2.5 text-left font-medium">Origin → Destination</th>
                   <th className="px-4 py-2.5 text-left font-medium">Vessel</th>
                   <th className="px-4 py-2.5 text-left font-medium">ETD</th>
@@ -836,9 +849,9 @@ export function ImportShipmentsPanel({
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {loading ? (
-                  <tr><td colSpan={9} className="px-4 py-10 text-center text-gray-400">Loading shipments…</td></tr>
+                  <tr><td colSpan={10} className="px-4 py-10 text-center text-gray-400">Loading shipments…</td></tr>
                 ) : shipments.length === 0 ? (
-                  <tr><td colSpan={9} className="px-4 py-10 text-center text-gray-400">No active shipments found.</td></tr>
+                  <tr><td colSpan={10} className="px-4 py-10 text-center text-gray-400">No active shipments found.</td></tr>
                 ) : shipments.map((s) => {
                   const st = listDocStats[s.id] || { approved: 0, total: 12, pending: 12, awaiting: 0 };
                   const badge = formatOverallShipmentStatus(s.status);
@@ -850,6 +863,7 @@ export function ImportShipmentsPanel({
                     >
                       <td className="px-4 py-3 font-mono font-semibold text-blue-700 whitespace-nowrap">{s.shipment_number}</td>
                       <td className="px-4 py-3 text-gray-800">{(listItems[s.id] || []).join(', ') || '—'}</td>
+                      <td className="px-4 py-3 text-gray-600">{(listSuppliers[s.id] || []).join(', ') || '—'}</td>
                       <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{s.origin_country || '—'} → {s.port_of_discharge || 'Indonesia'}</td>
                       <td className="px-4 py-3 text-gray-600">{s.vessel_name || '—'}</td>
                       <td className="px-4 py-3 text-gray-600 tabular-nums whitespace-nowrap">{s.etd ? s.etd.slice(0, 10) : '—'}</td>
@@ -924,7 +938,7 @@ export function ImportShipmentsPanel({
 
         <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-gray-600">
           <span><span className="text-gray-400">Products:</span> {items.map((i) => i.products?.product_name).filter(Boolean).join(', ') || '—'}</span>
-          <span><span className="text-gray-400">Supplier:</span> {selected.suppliers?.company_name || items[0]?.product_sources?.supplier_name || '—'}</span>
+          <span><span className="text-gray-400">Supplier:</span> {items.map((i) => i.product_sources?.supplier_name).filter(Boolean).join(', ') || '—'}</span>
           <span><span className="text-gray-400">Route:</span> {selected.origin_country || '—'} → {selected.port_of_discharge || 'Indonesia'}</span>
           <span><span className="text-gray-400">Vessel:</span> {selected.vessel_name || '—'}{selected.voyage_number ? ` / ${selected.voyage_number}` : ''}</span>
           <span><span className="text-gray-400">Container:</span> {selected.container_number || '—'}</span>
@@ -964,15 +978,15 @@ export function ImportShipmentsPanel({
                 const hasFile = Boolean(filePath);
                 const showApproveReject = canManageShipments && hasFile && row.statusKey !== 'approved';
                 return (
-                  <>
+                  <Fragment key={row.key}>
                     {row.groupHeader && (
-                      <tr key={`grp-${row.key}`} className="bg-gray-50/70">
+                      <tr className="bg-gray-50/70">
                         <td colSpan={8} className="px-4 py-1.5 text-[11px] font-semibold text-gray-700">
                           {row.groupHeader}
                         </td>
                       </tr>
                     )}
-                    <tr key={row.key} className="hover:bg-gray-50/40">
+                    <tr className="hover:bg-gray-50/40">
                       <td className="px-4 py-2 font-medium text-gray-900 whitespace-nowrap">{row.name}</td>
                       <td className="px-3 py-2 text-gray-500 whitespace-nowrap">{row.scopeLabel}</td>
                       <td className="px-3 py-2 text-gray-500">{row.required ? 'Yes' : 'Optional'}</td>
@@ -1032,7 +1046,7 @@ export function ImportShipmentsPanel({
                         </div>
                       </td>
                     </tr>
-                  </>
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -1157,7 +1171,7 @@ export function ImportShipmentsPanel({
                 <tr key={a.id}>
                   <td className="px-4 py-2 text-gray-900 font-medium">{a.title}</td>
                   <td className="px-3 py-2 font-mono text-gray-600">{selected.shipment_number}</td>
-                  <td className="px-3 py-2 text-gray-600">{a.owner_name || 'Unassigned'}</td>
+                  <td className="px-3 py-2 text-gray-600">{a.external_party_id ? 'External Partner' : a.internal_owner_id ? 'Avira Team' : 'Unassigned'}</td>
                   <td className="px-3 py-2 text-gray-600 tabular-nums">{a.due_date ? a.due_date.slice(0, 10) : '—'}</td>
                   <td className="px-4 py-2 text-right">
                     <button
