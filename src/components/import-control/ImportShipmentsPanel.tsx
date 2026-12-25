@@ -47,6 +47,7 @@ import {
 } from './DocumentCellDrawer';
 import { ExtractionQueueDrawer } from './ExtractionQueueDrawer';
 import { EmailComposerModal, type EmailComposerSeed } from './EmailComposerModal';
+import { PendingReviewQueueDrawer } from './PendingReviewQueueDrawer';
 
 interface ShipmentRow {
   id: string;
@@ -91,6 +92,7 @@ interface ShipmentRequirementRow {
   fulfillment_status: string;
   original_required?: boolean;
   approval_workflow?: 'standard' | 'draft_controlled';
+  reviewer_role?: 'import_operations' | 'pharmacist' | 'admin';
   draft_approved_version_id?: string | null;
   approved_version_id?: string | null;
   correction_note?: string | null;
@@ -228,6 +230,7 @@ export function ImportShipmentsPanel({
 
   const [extractions, setExtractions] = useState<DrawerExtractionOption[]>([]);
   const [showExtractionQueue, setShowExtractionQueue] = useState(false);
+  const [showReviewQueue, setShowReviewQueue] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
 
   const [selected, setSelected] = useState<ShipmentRow | null>(null);
@@ -811,6 +814,8 @@ export function ImportShipmentsPanel({
         productId,
         productSourceId,
         approvalWorkflow: req?.approval_workflow || 'standard',
+        originalRequired: Boolean(req?.original_required),
+        reviewerRole: req?.reviewer_role || 'import_operations',
         fulfillmentStatus: req?.fulfillment_status || null,
         effectiveStatus: req?.effective_status || null,
         correctionNote: req?.correction_note || null,
@@ -945,10 +950,17 @@ export function ImportShipmentsPanel({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={() => setShowReviewQueue(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-emerald-200 bg-emerald-50 text-emerald-800 rounded-lg font-medium hover:bg-emerald-100"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" /> Pending My Review ({overviewStats.awaitingReview})
+            </button>
+            <button
+              type="button"
               onClick={() => setShowExtractionQueue(true)}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-amber-200 bg-amber-50 text-amber-800 rounded-lg font-medium hover:bg-amber-100"
             >
-              <Mail className="w-3.5 h-3.5" /> Review Attachments ({pendingExtractionsCount})
+              <Mail className="w-3.5 h-3.5" /> Email Attachments ({pendingExtractionsCount})
             </button>
             <button
               type="button"
@@ -1043,6 +1055,14 @@ export function ImportShipmentsPanel({
           canManage={canManageShipments}
           onPreviewDocId={(docId, name) => void handlePreviewDocId(docId, name)}
           onRefresh={loadShipments}
+        />
+
+        <PendingReviewQueueDrawer
+          open={showReviewQueue}
+          onClose={() => setShowReviewQueue(false)}
+          canManage={canManageShipments}
+          onPreview={(b, p, t) => void handleOpenPreview(b, p, t)}
+          onApproved={loadShipments}
         />
 
         {previewDoc && (

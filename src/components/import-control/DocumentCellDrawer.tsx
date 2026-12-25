@@ -52,6 +52,8 @@ export interface DocumentCellContext {
   productId: string | null;
   productSourceId: string | null;
   approvalWorkflow: 'standard' | 'draft_controlled';
+  originalRequired?: boolean;
+  reviewerRole?: 'import_operations' | 'pharmacist' | 'admin';
   fulfillmentStatus: string | null;
   effectiveStatus: string | null;
   correctionNote: string | null;
@@ -59,6 +61,16 @@ export interface DocumentCellContext {
   approvedVersionId: string | null;
   statusKey: SimpleDocStatus;
   linkedDocs: DrawerDocItem[];
+}
+
+function formatCleanSourceLabel(sourceModule?: string | null): string {
+  const s = (sourceModule || '').toLowerCase();
+  if (s === 'import_control') return 'Received via Email';
+  if (s === 'batches') return 'Linked from Batch';
+  if (s === 'universal_document_bank') return 'Linked from Document Bank';
+  if (s === 'products') return 'Linked from Product Master';
+  if (s === 'purchase_invoices') return 'Linked from Purchase Invoice';
+  return 'Uploaded Manually';
 }
 
 export function DocumentCellDrawer({
@@ -386,7 +398,7 @@ export function DocumentCellDrawer({
               </span>
             </div>
             <div className="text-[11px] text-gray-500">
-              {context.scopeLabel} · Workflow: {context.approvalWorkflow === 'draft_controlled' ? 'Draft → Final' : 'Standard'}
+              {context.scopeLabel} · Reviewer: {context.reviewerRole === 'pharmacist' ? 'Pharmacist' : 'Import Ops'} · {context.approvalWorkflow === 'draft_controlled' ? 'Draft → Final' : 'Standard'}
             </div>
           </div>
           <button type="button" onClick={onClose} className="p-1 text-gray-400 hover:text-gray-700">
@@ -451,11 +463,11 @@ export function DocumentCellDrawer({
                           </div>
                           <div className="text-[10px] text-gray-500 mt-0.5 flex items-center gap-2 flex-wrap">
                             <span>v{d.version_number || 1}</span>
-                            {d.source_module && <span className="px-1 rounded bg-slate-100 text-slate-600">{d.source_module.replace(/_/g, ' ')}</span>}
+                            <span className="px-1 rounded bg-slate-100 text-slate-600">{formatCleanSourceLabel(d.source_module)}</span>
                             {d.link_role && <span className="capitalize">{d.link_role}</span>}
-                            {isApprovedVer && <span className="text-emerald-700 font-semibold">Final Approved</span>}
+                            {isApprovedVer && <span className="text-emerald-700 font-semibold">Approved</span>}
                             {!isApprovedVer && isDraftApprovedVer && <span className="text-sky-700 font-semibold">Draft Approved</span>}
-                            {!isApprovedVer && !isDraftApprovedVer && <span className="text-amber-700">Received (awaiting review)</span>}
+                            {!isApprovedVer && !isDraftApprovedVer && <span className="text-amber-700">Received</span>}
                           </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
@@ -624,9 +636,10 @@ export function DocumentCellDrawer({
                 </div>
 
                 {ocrErr && (
-                  <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-800">
-                    <strong>Extraction error:</strong> {ocrErr} — retry eligible after deploying updated worker.
-                  </div>
+                  <details className="p-2 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                    <summary className="cursor-pointer font-medium">Text extraction pending — click Re-extract to retry</summary>
+                    <div className="mt-1 text-[10px] text-amber-800">Audit detail: {ocrErr}</div>
+                  </details>
                 )}
 
                 <div className="grid grid-cols-2 gap-1.5">
@@ -724,8 +737,8 @@ export function DocumentCellDrawer({
             </div>
           )}
 
-          {/* Original Document Status */}
-          {context.requirementId && (
+          {/* Original Document Status — shown ONLY when physical originals are required */}
+          {context.requirementId && context.originalRequired && (
             <div className="space-y-2 pt-2 border-t border-gray-100">
               <span className="text-[11px] font-semibold text-gray-700 uppercase tracking-wide">Original Hard-Copy Status</span>
               <div className="flex gap-1.5">
