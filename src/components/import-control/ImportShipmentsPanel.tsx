@@ -255,7 +255,7 @@ export function ImportShipmentsPanel({
 
   const [drawerContext, setDrawerContext] = useState<DocumentCellContext | null>(null);
   const [composerSeed, setComposerSeed] = useState<EmailComposerSeed | null>(null);
-  const [docStatusFilter, setDocStatusFilter] = useState<'all' | 'missing' | 'draft' | 'received' | 'approved'>('all');
+  const [docStatusFilter, setDocStatusFilter] = useState<'all' | 'missing' | 'draft' | 'received' | 'pending_review' | 'approved'>('all');
   const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string; mime: string } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -1136,6 +1136,7 @@ export function ImportShipmentsPanel({
     if (docStatusFilter === 'missing') return statusKey === 'not_received' || statusKey === 'to_confirm';
     if (docStatusFilter === 'draft') return statusKey === 'draft' || statusKey === 'draft_approved';
     if (docStatusFilter === 'received') return statusKey === 'awaiting_review' || statusKey === 'rejected';
+    if (docStatusFilter === 'pending_review') return statusKey === 'awaiting_review' || statusKey === 'draft' || statusKey === 'rejected';
     if (docStatusFilter === 'approved') return statusKey === 'approved';
     return true;
   };
@@ -1259,6 +1260,7 @@ export function ImportShipmentsPanel({
                 ['missing', 'Missing'],
                 ['draft', 'Draft'],
                 ['received', 'Received'],
+                ['pending_review', 'Pending Review'],
                 ['approved', 'Approved'],
               ] as const).map(([key, label]) => (
                 <button
