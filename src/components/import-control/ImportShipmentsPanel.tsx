@@ -1924,6 +1924,21 @@ export function ImportShipmentsPanel({
         onClose={() => setDrawerContext(null)}
         onPreview={(b, p, t) => void handleOpenPreview(b, p, t)}
         onDownload={(b, p, f) => void handleDownload(b, p, f)}
+        onRequestDocument={(docType, portalUrl) => {
+          const subject = `${selected.shipment_number} — Document Request: ${docType}`;
+          const linkNote = portalUrl
+            ? `\n\nYou can securely upload ${docType} here (no login required):\n${portalUrl}`
+            : '';
+          setComposerSeed({
+            shipmentId: selected.id,
+            shipmentNumber: selected.shipment_number,
+            mode: 'request_docs',
+            to: [],
+            cc: [],
+            subject,
+            bodyText: `Dear Partner,\n\nPlease share the ${docType} for shipment ${selected.shipment_number} at your earliest convenience.${linkNote}\n\nThank you,\nPT Avira Parama Farma`,
+          });
+        }}
         onRefresh={async () => {
           await refreshSelected();
           setDrawerContext(null);

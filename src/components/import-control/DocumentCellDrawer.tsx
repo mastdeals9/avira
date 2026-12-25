@@ -10,6 +10,10 @@ import {
   FileText,
   Clock,
   ShieldAlert,
+  Mail,
+  Copy,
+  ExternalLink,
+  Ban,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { showToast } from '../ToastNotification';
@@ -82,6 +86,7 @@ export function DocumentCellDrawer({
   onClose,
   onPreview,
   onDownload,
+  onRequestDocument,
   onRefresh,
 }: {
   context: DocumentCellContext | null;
@@ -92,6 +97,7 @@ export function DocumentCellDrawer({
   onClose: () => void;
   onPreview: (bucket: string, path: string, title: string) => void;
   onDownload: (bucket: string, path: string, filename: string) => void;
+  onRequestDocument?: (docType: string, portalUrl?: string) => void;
   onRefresh: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -103,32 +109,53 @@ export function DocumentCellDrawer({
   const [origStatus, setOrigStatus] = useState<string>('not_required');
   const [origNotes, setOrigNotes] = useState('');
   const [editedFields, setEditedFields] = useState<Record<string, string>>({});
+  const [activeInvite, setActiveInvite] = useState<{ id: string; participant_name: string | null; participant_email: string | null; expires_at: string } | null>(null);
+  const [portalUrl, setPortalUrl] = useState<string | null>(null);
+  const [partnerName, setPartnerName] = useState('');
+  const [partnerEmail, setPartnerEmail] = useState('');
 
   useEffect(() => {
     setSelectedExtractionId('');
     setCorrectionReason('');
     setShowRejectBox(false);
     setBankResults([]);
+    setPortalUrl(null);
     if (!context?.requirementId) {
       setOrigStatus('not_required');
       setOrigNotes('');
+      setActiveInvite(null);
       return;
     }
     let active = true;
     void (async () => {
-      const { data } = await supabase
-        .from('import_original_document_status')
-        .select('original_status, notes')
-        .eq('requirement_id', context.requirementId)
-        .maybeSingle();
-      if (!active || !data) return;
-      setOrigStatus(String(data.original_status || 'not_required'));
-      setOrigNotes(String(data.notes || ''));
+      const [{ data }, { data: invRow }] = await Promise.all([
+        supabase
+          .from('import_original_document_status')
+          .select('original_status, notes')
+          .eq('requirement_id', context.requirementId)
+          .maybeSingle(),
+        supabase
+          .from('import_external_invitations')
+          .select('id, participant_name, participant_email, expires_at')
+          .eq('shipment_id', shipmentId)
+          .eq('access_mode', 'direct_link')
+          .is('revoked_at', null)
+          .gt('expires_at', new Date().toISOString())
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
+      if (!active) return;
+      if (data) {
+        setOrigStatus(String(data.original_status || 'not_required'));
+        setOrigNotes(String(data.notes || ''));
+      }
+      setActiveInvite(invRow || null);
     })();
     return () => {
       active = false;
     };
-  }, [context?.requirementId]);
+  }, [context?.requirementId, shipmentId]);
 
   if (!context) return null;
 
@@ -357,6 +384,65 @@ export function DocumentCellDrawer({
       await onRefresh();
     } catch (e) {
       showToast({ type: 'error', title: 'Failed', message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleGenerateExternalLink = async () => {
+    setBusy('ext-link');
+    try {
+      const rawBytes = new Uint8Array(32);
+      crypto.getRandomValues(rawBytes);
+      const rawToken = Array.from(rawBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+      const hashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawToken));
+      const tokenHash = Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
+
+      const { data: created, error } = await supabase
+        .from('import_external_invitations')
+        .insert({
+          shipment_id: shipmentId,
+          participant_name: partnerName.trim() || 'Supplier Partner',
+          participant_email: partnerEmail.trim().toLowerCase() || 'partner@external.local',
+          token_hash: tokenHash,
+          access_mode: 'direct_link',
+          allowed_requirement_ids: context.requirementId ? [context.requirementId] : [],
+          allow_upload: true,
+          allow_reply: true,
+          allow_logistics_update: true,
+          expires_at: expiresAt,
+        })
+        .select('id, participant_name, participant_email, expires_at')
+        .single();
+      if (error || !created) throw error || new Error('Failed to create external upload link');
+
+      const link = `${window.location.origin}/import-partner-portal?token=${rawToken}`;
+      setActiveInvite(created);
+      setPortalUrl(link);
+      await navigator.clipboard?.writeText(link).catch(() => {});
+      showToast({ type: 'success', title: 'External link created', message: 'Secure 14-day upload link copied to clipboard.' });
+    } catch (e) {
+      showToast({ type: 'error', title: 'Link creation failed', message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRevokeExternalLink = async () => {
+    if (!activeInvite) return;
+    setBusy('ext-revoke');
+    try {
+      const { error } = await supabase
+        .from('import_external_invitations')
+        .update({ revoked_at: new Date().toISOString() })
+        .eq('id', activeInvite.id);
+      if (error) throw error;
+      setActiveInvite(null);
+      setPortalUrl(null);
+      showToast({ type: 'success', title: 'Link revoked', message: 'External partner link can no longer be used.' });
+    } catch (e) {
+      showToast({ type: 'error', title: 'Revoke failed', message: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(null);
     }
@@ -681,6 +767,111 @@ export function DocumentCellDrawer({
               </div>
             );
           })()}
+
+          {/* Request & External Partner Upload Link */}
+          {canManage && context.requirementId && (
+            <div className="space-y-2 pt-2 border-t border-gray-100">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-gray-700 uppercase tracking-wide">Request & External Upload Link</span>
+                {onRequestDocument && (
+                  <button
+                    type="button"
+                    onClick={() => onRequestDocument(context.docType, portalUrl || undefined)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-gray-200 bg-white text-gray-700 font-medium hover:bg-gray-50"
+                  >
+                    <Mail className="w-3 h-3" /> Request Document
+                  </button>
+                )}
+              </div>
+
+              {activeInvite ? (
+                <div className="p-2.5 rounded-lg border border-sky-200 bg-sky-50/60 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-sky-900">
+                    <span>
+                      Active link for <strong>{activeInvite.participant_name || 'Partner'}</strong> · expires{' '}
+                      {new Date(activeInvite.expires_at).toLocaleDateString()}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy === 'ext-revoke'}
+                      onClick={() => void handleRevokeExternalLink()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-red-200 bg-white text-red-700 hover:bg-red-50 disabled:opacity-50"
+                    >
+                      <Ban className="w-3 h-3" /> Revoke
+                    </button>
+                  </div>
+                  {portalUrl ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(portalUrl);
+                          showToast({ type: 'success', title: 'Copied', message: 'External upload link copied.' });
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-600 text-white font-medium hover:bg-sky-700"
+                      >
+                        <Copy className="w-3 h-3" /> Copy Link
+                      </button>
+                      {onRequestDocument && (
+                        <button
+                          type="button"
+                          onClick={() => onRequestDocument(context.docType, portalUrl)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-sky-300 bg-white text-sky-800 hover:bg-sky-50"
+                        >
+                          <Mail className="w-3 h-3" /> Send Link
+                        </button>
+                      )}
+                      <a
+                        href={portalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+                      >
+                        <ExternalLink className="w-3 h-3" /> Preview External Portal
+                      </a>
+                    </div>
+                  ) : (
+                    <div className="text-[10px] text-sky-800 flex items-center justify-between gap-2">
+                      <span>For security, tokens are stored hashed. Revoke or generate a new link to copy/share again.</span>
+                      <button
+                        type="button"
+                        disabled={busy === 'ext-link'}
+                        onClick={() => void handleGenerateExternalLink()}
+                        className="px-2 py-0.5 rounded bg-sky-600 text-white font-medium shrink-0 hover:bg-sky-700 disabled:opacity-50"
+                      >
+                        New Link
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      value={partnerName}
+                      onChange={(e) => setPartnerName(e.target.value)}
+                      placeholder="Partner name (e.g. Arbind)"
+                      className="px-2 py-1 border border-gray-200 rounded bg-white text-[11px]"
+                    />
+                    <input
+                      value={partnerEmail}
+                      onChange={(e) => setPartnerEmail(e.target.value)}
+                      placeholder="Partner email (optional)"
+                      className="px-2 py-1 border border-gray-200 rounded bg-white text-[11px]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy === 'ext-link'}
+                    onClick={() => void handleGenerateExternalLink()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-600 text-white font-medium hover:bg-sky-700 disabled:opacity-50"
+                  >
+                    <Copy className="w-3 h-3" /> {busy === 'ext-link' ? 'Generating…' : 'Create & Copy External Upload Link'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Select from Email Attachments */}
           {canManage && context.requirementId && (

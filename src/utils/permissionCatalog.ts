@@ -97,6 +97,15 @@ export const ACTION_PERMISSION_DEFS: PermissionDefinition[] = [
   { key: 'action.purchase_orders.manage', label: 'Purchase Orders — Create / Edit / Approve', group: 'Orders & Fulfilment Actions', category: 'action' },
   { key: 'action.import_containers.manage', label: 'Import Containers — Create / Edit / Allocate', group: 'Orders & Fulfilment Actions', category: 'action' },
 
+  // Import Container Tracker / Control Tower Actions
+  { key: 'import_control.view', label: 'Import Tracker — View Shipments & Documents', group: 'Import Control Tower', category: 'action' },
+  { key: 'import_control.manage_shipments', label: 'Import Tracker — Manage Shipments, Upload & Link Documents', group: 'Import Control Tower', category: 'action' },
+  { key: 'import_control.verify_documents', label: 'Import Tracker — Verify & Approve Documents', group: 'Import Control Tower', category: 'action' },
+  { key: 'import_control.manage_ski', label: 'Import Tracker — Manage SKI Applications', group: 'Import Control Tower', category: 'action' },
+  { key: 'import_control.manage_regulatory_profiles', label: 'Import Tracker — Manage Product Regulatory Profiles', group: 'Import Control Tower', category: 'action' },
+  { key: 'import_control.prepare_rules', label: 'Import Tracker — Prepare Regulatory Rules', group: 'Import Control Tower', category: 'action' },
+  { key: 'import_control.approve_rules', label: 'Import Tracker — Approve Regulatory Rules', group: 'Import Control Tower', category: 'action' },
+
   // Settings Actions
   { key: 'action.settings.manage_users', label: 'Settings — Manage Users & Roles', group: 'Settings Actions', category: 'action' },
   { key: 'action.settings.manage_permissions', label: 'Settings — Manage User Permissions', group: 'Settings Actions', category: 'action' },
