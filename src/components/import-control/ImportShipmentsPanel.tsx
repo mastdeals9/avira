@@ -255,6 +255,7 @@ export function ImportShipmentsPanel({
 
   const [drawerContext, setDrawerContext] = useState<DocumentCellContext | null>(null);
   const [composerSeed, setComposerSeed] = useState<EmailComposerSeed | null>(null);
+  const [docStatusFilter, setDocStatusFilter] = useState<'all' | 'missing' | 'draft' | 'received' | 'approved'>('all');
   const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string; mime: string } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -1125,38 +1126,57 @@ export function ImportShipmentsPanel({
   // ===========================================================================
   const overall = formatOverallShipmentStatus(selected.status);
   const stageIdx = getTimelineStageIndex(selected.status);
+  const isClosed = isClosedShipmentStatus(selected.status);
   const pendingExternalUploads = externalUploads.filter((u) => u.review_status === 'pending_review');
-  const openActions = pendingActions.filter((a) => ['open', 'pending', 'overdue', 'awaiting_partner'].includes((a.status || '').toLowerCase()));
+  const openActions = isClosed ? [] : pendingActions.filter((a) => ['open', 'pending', 'overdue', 'awaiting_partner'].includes((a.status || '').toLowerCase()));
   const unmappedReqs = requirements.filter((r) => !isShipmentLevelDocType(r.document_type) && !r.shipment_item_id);
 
+  const matchesStatusFilter = (statusKey: SimpleDocStatus) => {
+    if (docStatusFilter === 'all') return true;
+    if (docStatusFilter === 'missing') return statusKey === 'not_received' || statusKey === 'to_confirm';
+    if (docStatusFilter === 'draft') return statusKey === 'draft' || statusKey === 'draft_approved';
+    if (docStatusFilter === 'received') return statusKey === 'awaiting_review' || statusKey === 'rejected';
+    if (docStatusFilter === 'approved') return statusKey === 'approved';
+    return true;
+  };
+  const visibleShipmentDocCards = shipmentDocCards.filter((c) => matchesStatusFilter(c.statusKey));
+
   return (
-    <div className="space-y-4">
-      {/* Compact Header Card */}
-      <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+    <div className="space-y-2.5">
+      {/* Ultra-Compact Header Bar (single-screen operational layout) */}
+      <div className="bg-white border border-gray-200 rounded-lg px-3.5 py-2 space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <button type="button" onClick={() => setSelected(null)} className="inline-flex items-center gap-1 text-[11px] text-gray-500 hover:text-gray-900">
-              <ArrowLeft className="w-3 h-3" /> All containers
+              <ArrowLeft className="w-3.5 h-3.5" /> Back
             </button>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h2 className="text-lg font-bold text-gray-900">{selected.shipment_number}</h2>
-              <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium ${overall.className}`}>{overall.label}</span>
-              {loadingDetail && <span className="text-[11px] text-gray-400">Refreshing…</span>}
-            </div>
-            <div className="text-xs text-gray-500">
-              {selected.origin_country || '—'} → {selected.port_of_discharge || 'Jakarta'} · {selected.vessel_name ? `${selected.vessel_name}${selected.voyage_number ? ` / ${selected.voyage_number}` : ''}` : 'Booking pending'}
+            <span className="text-gray-300">|</span>
+            <h2 className="text-sm font-bold text-gray-900 font-mono">{selected.shipment_number}</h2>
+            <span className={`px-2 py-0.5 rounded-full border text-[10px] font-medium ${overall.className}`}>{overall.label}</span>
+            <span className="text-[11px] text-gray-500 truncate">
+              {selected.origin_country || '—'} → {selected.port_of_discharge || 'Jakarta'}
+              {selected.vessel_name ? ` · ${selected.vessel_name}` : ''}
+              {selected.bl_awb_number ? ` · BL ${selected.bl_awb_number}` : ''}
               {selected.etd ? ` · ETD ${selected.etd.slice(0, 10)}` : ''}
               {selected.eta ? ` · ETA ${selected.eta.slice(0, 10)}` : ''}
-            </div>
+            </span>
+            {loadingDetail && <span className="text-[10px] text-gray-400">Syncing…</span>}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="px-2 py-0.5 rounded bg-gray-100 text-gray-700 font-medium tabular-nums">{items.length} prod</span>
+            <span className="px-2 py-0.5 rounded bg-gray-100 text-gray-700 font-medium tabular-nums">{communications.length} msg</span>
+            {!isClosed && (
+              <span className={`px-2 py-0.5 rounded font-medium tabular-nums ${openActions.length > 0 ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-600'}`}>
+                {openActions.length} action{openActions.length === 1 ? '' : 's'}
+              </span>
+            )}
             <button
               type="button"
               onClick={handleOpenRequestDocsComposer}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 bg-white text-xs text-gray-700 hover:bg-gray-50"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-gray-200 bg-white text-[11px] text-gray-700 hover:bg-gray-50"
             >
-              <Mail className="w-3.5 h-3.5" /> Request Docs
+              <Mail className="w-3 h-3" /> Request Docs
             </button>
             {canManageShipments && (
               <>
@@ -1164,49 +1184,30 @@ export function ImportShipmentsPanel({
                   type="button"
                   disabled={busyKey === 'copy-link'}
                   onClick={() => void handleCopyIndiaLink(false)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-600 text-white text-[11px] font-medium hover:bg-blue-700 disabled:opacity-50"
                 >
-                  <Copy className="w-3.5 h-3.5" /> India Link
+                  <Copy className="w-3 h-3" /> India Link
                 </button>
                 <button
                   type="button"
                   disabled={busyKey === 'regen-link'}
                   onClick={() => void handleCopyIndiaLink(true)}
-                  className="inline-flex items-center gap-1 p-1.5 rounded-lg border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+                  className="inline-flex items-center p-1 rounded border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 disabled:opacity-50"
                   title="Regenerate direct India link"
                 >
-                  <RotateCw className="w-3.5 h-3.5" />
+                  <RotateCw className="w-3 h-3" />
                 </button>
               </>
             )}
           </div>
         </div>
 
-        {/* 3 KPI Boxes (matching reference mockup) */}
-        <div className="grid grid-cols-3 gap-2.5">
-          <div className="rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2">
-            <div className="text-[11px] text-gray-500">Products</div>
-            <div className="text-lg font-bold text-gray-900 tabular-nums">{items.length}</div>
-          </div>
-          <div className="rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2">
-            <div className="text-[11px] text-gray-500">Email messages</div>
-            <div className="text-lg font-bold text-gray-900 tabular-nums">{communications.length}</div>
-          </div>
-          <div className="rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2">
-            <div className="text-[11px] text-gray-500">Pending actions</div>
-            <div className="text-lg font-bold text-gray-900 tabular-nums">{openActions.length}</div>
-          </div>
-        </div>
-
-        {/* Prominent Pending Actions Strip */}
+        {/* Compact Pending Actions Strip (hidden for closed shipments!) */}
         {openActions.length > 0 && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 space-y-1">
-            <div className="text-[11px] font-semibold text-amber-900">Next required actions</div>
+          <div className="rounded border border-amber-200 bg-amber-50/70 px-2.5 py-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11px] text-amber-900">
+            <span className="font-semibold shrink-0">Pending:</span>
             {openActions.map((a) => (
-              <div key={a.id} className="flex items-center justify-between gap-2 text-xs text-amber-900">
-                <span className="truncate">• {a.title}</span>
-                {a.due_date && <span className="text-[10px] text-amber-700 tabular-nums shrink-0">{a.due_date.slice(0, 10)}</span>}
-              </div>
+              <span key={a.id} className="truncate max-w-md">• {a.title}</span>
             ))}
           </div>
         )}
@@ -1249,7 +1250,40 @@ export function ImportShipmentsPanel({
       {/* TAB 1: DOCUMENTS (DEFAULT)                                        */}
       {/* ================================================================= */}
       {detailTab === 'documents' && (
-        <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-5">
+        <div className="bg-white border border-gray-200 rounded-lg p-3 space-y-3">
+          {/* Compact Status Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              {([
+                ['all', 'All'],
+                ['missing', 'Missing'],
+                ['draft', 'Draft'],
+                ['received', 'Received'],
+                ['approved', 'Approved'],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setDocStatusFilter(key)}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition ${
+                    docStatusFilter === key
+                      ? 'bg-gray-900 text-white border-gray-900'
+                      : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowReviewQueue(true)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px] font-medium hover:bg-emerald-100"
+            >
+              <CheckCircle2 className="w-3 h-3" /> Pending Review
+            </button>
+          </div>
+
           {/* External Quarantine Banner (only when pending uploads exist) */}
           {pendingExternalUploads.length > 0 && (
             <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3 space-y-2">
@@ -1272,14 +1306,14 @@ export function ImportShipmentsPanel({
             </div>
           )}
 
-          {/* Shipment Documents Horizontal Row (real DB rows ONLY) */}
-          <div className="space-y-2">
-            <h3 className="text-sm font-semibold text-gray-900">Shipment documents</h3>
-            {shipmentDocCards.length === 0 ? (
-              <div className="text-xs text-gray-400 py-2">No shipment-level document requirements recorded yet.</div>
+          {/* Section 1: Shipment Documents (compact horizontal strip — real DB rows ONLY) */}
+          <div className="space-y-1.5">
+            <h3 className="text-xs font-semibold text-gray-700 uppercase tracking-wide">Shipment Documents</h3>
+            {visibleShipmentDocCards.length === 0 ? (
+              <div className="text-[11px] text-gray-400 py-1">No matching shipment-level documents.</div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {shipmentDocCards.map((card) => {
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-1.5">
+                {visibleShipmentDocCards.map((card) => {
                   const meta = SIMPLE_DOC_STATUS_META[card.statusKey];
                   const fileCount = card.linkedDocs.length;
                   const isAvailable = fileCount > 0;
@@ -1288,24 +1322,20 @@ export function ImportShipmentsPanel({
                       key={card.requirementId || card.docType}
                       type="button"
                       onClick={() => setDrawerContext(card)}
-                      className={`text-left rounded-lg border px-3 py-2.5 transition space-y-1 ${
+                      className={`text-left rounded-md border px-2.5 py-1.5 transition flex items-center justify-between gap-1.5 ${
                         isAvailable
-                          ? 'border-emerald-200 bg-emerald-50/30 hover:border-emerald-400'
+                          ? 'border-emerald-200 bg-emerald-50/40 hover:border-emerald-400'
                           : 'border-gray-200 bg-white hover:border-blue-400 hover:bg-blue-50/30'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-semibold text-gray-900 truncate">{card.title}</span>
-                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0 ${
-                          isAvailable ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-500'
-                        }`}>
-                          {fileCount > 1 ? `${fileCount} versions` : isAvailable ? 'Available' : 'Missing'}
-                        </span>
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-semibold text-gray-900 truncate">{card.title}</div>
+                        <div className="text-[10px] text-gray-500">
+                          {isAvailable ? (fileCount > 1 ? `${fileCount} ver · ` : '') : ''}
+                          {meta.shortLabel}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-gray-600">
-                        <StatusIcon status={card.statusKey} hasFile={isAvailable} />
-                        <span>{meta.shortLabel}</span>
-                      </div>
+                      <StatusIcon status={card.statusKey} hasFile={isAvailable} />
                     </button>
                   );
                 })}
@@ -1313,30 +1343,31 @@ export function ImportShipmentsPanel({
             )}
           </div>
 
-          {/* Product Document Matrix (matches reference mockup) */}
-          <div className="space-y-2">
-            <h3 className="text-sm font-semibold text-gray-900">Product document matrix</h3>
+          {/* Section 2: Product Document Matrix (compact 32px rows, sticky header) */}
+          <div className="space-y-1.5">
+            <h3 className="text-xs font-semibold text-gray-700 uppercase tracking-wide">Product Document Matrix</h3>
             {items.length === 0 ? (
               <div className="rounded-lg border border-gray-200 divide-y divide-gray-100">
-                <div className="px-3 py-2 bg-gray-50 text-[11px] text-gray-500">
-                  No products mapped to this shipment yet. Showing real database requirements ({unmappedReqs.length}):
+                <div className="px-3 py-1.5 bg-gray-50 text-[11px] text-gray-500">
+                  No products mapped to this shipment yet. Showing real requirements ({unmappedReqs.length}):
                 </div>
                 {unmappedReqs.length === 0 ? (
-                  <div className="px-3 py-4 text-xs text-gray-400 text-center">No product-level requirements recorded.</div>
+                  <div className="px-3 py-3 text-xs text-gray-400 text-center">No product-level requirements recorded.</div>
                 ) : unmappedReqs.map((r) => {
                   const ctx = buildReqContext(r, r.document_type, 'Shipment requirement (unscoped)', null, null);
+                  if (!matchesStatusFilter(ctx.statusKey)) return null;
                   const meta = SIMPLE_DOC_STATUS_META[ctx.statusKey];
                   return (
                     <button
                       key={r.id}
                       type="button"
                       onClick={() => setDrawerContext(ctx)}
-                      className="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-blue-50/40 text-left"
+                      className="w-full px-3 h-8 flex items-center justify-between gap-2 text-[12px] hover:bg-blue-50/40 text-left"
                     >
-                      <span className="font-medium text-gray-900">{r.document_type}</span>
+                      <span className="font-medium text-gray-900">{formatShortDocLabel(r.document_type)}</span>
                       <span className="inline-flex items-center gap-1.5 text-[11px] text-gray-600">
-                        <StatusIcon status={ctx.statusKey} />
-                        {meta.label}
+                        <StatusIcon status={ctx.statusKey} hasFile={ctx.linkedDocs.length > 0} />
+                        {ctx.linkedDocs.length > 1 ? `${ctx.linkedDocs.length} ver · ` : ''}{meta.shortLabel}
                       </span>
                     </button>
                   );
@@ -1344,13 +1375,13 @@ export function ImportShipmentsPanel({
               </div>
             ) : (
               <>
-                <div className="overflow-x-auto border border-gray-200 rounded-lg">
-                  <table className="w-full text-xs">
-                    <thead className="bg-gray-50 border-b border-gray-200 text-gray-500">
+                <div className="overflow-x-auto border border-gray-200 rounded-lg max-h-[60vh]">
+                  <table className="w-full text-[12px]">
+                    <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 sticky top-0 z-10">
                       <tr>
-                        <th className="px-3 py-2 text-left font-medium">Product</th>
+                        <th className="px-2.5 py-1.5 text-left font-medium">Product</th>
                         {matrixColumns.map((col) => (
-                          <th key={col.key} className="px-2.5 py-2 text-center font-medium whitespace-nowrap">
+                          <th key={col.key} className="px-2 py-1.5 text-center font-medium whitespace-nowrap">
                             {col.shortLabel || col.label}
                           </th>
                         ))}
@@ -1364,17 +1395,16 @@ export function ImportShipmentsPanel({
                           : '';
                         const rowLabel = `${prodName}${mfgShort ? ` · ${mfgShort}` : ''}`;
                         return (
-                          <tr key={item.id} className="hover:bg-gray-50/50">
-                            <td className="px-3 py-2.5">
-                              <div className="font-medium text-gray-900 whitespace-nowrap">{rowLabel}</div>
+                          <tr key={item.id} className="hover:bg-gray-50/60 h-9">
+                            <td className="px-2.5 py-1 whitespace-nowrap">
+                              <span className="font-medium text-gray-900">{rowLabel}</span>
                               {item.shipped_qty != null && (
-                                <div className="text-[10px] text-gray-400 tabular-nums">
+                                <span className="ml-1.5 text-[10px] text-gray-400 tabular-nums">
                                   {Number(item.shipped_qty).toLocaleString()} {item.uom || 'kg'}
-                                </div>
+                                </span>
                               )}
                             </td>
                             {matrixColumns.map((col) => {
-                              // Match product-specific requirement first, or shipment-level requirement ONLY when real DB row exists
                               const matchedReq =
                                 requirements.find(
                                   (r) => r.shipment_item_id === item.id && matchesChecklistDefinition(r.document_type, col)
@@ -1390,13 +1420,14 @@ export function ImportShipmentsPanel({
                                 item.product_id,
                                 item.product_source_id
                               );
+                              const dimmed = !matchesStatusFilter(ctx.statusKey);
                               return (
-                                <td key={col.key} className="px-2.5 py-2.5 text-center">
+                                <td key={col.key} className="px-1.5 py-0.5 text-center">
                                   <button
                                     type="button"
                                     onClick={() => setDrawerContext(ctx)}
-                                    title={`${col.label}: ${ctx.linkedDocs.length > 0 ? `Available (${ctx.linkedDocs.length} file${ctx.linkedDocs.length > 1 ? 's' : ''}) · ` : 'Missing · '}${SIMPLE_DOC_STATUS_META[ctx.statusKey].label}`}
-                                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg hover:bg-blue-50 transition"
+                                    title={`${col.label}: ${ctx.linkedDocs.length > 0 ? `Linked (${ctx.linkedDocs.length} file${ctx.linkedDocs.length > 1 ? 's' : ''}) · ` : 'Missing · '}${SIMPLE_DOC_STATUS_META[ctx.statusKey].label}`}
+                                    className={`inline-flex items-center justify-center w-7 h-7 rounded hover:bg-blue-50 transition ${dimmed ? 'opacity-20' : ''}`}
                                   >
                                     <StatusIcon status={ctx.statusKey} hasFile={ctx.linkedDocs.length > 0} />
                                   </button>
@@ -1410,89 +1441,16 @@ export function ImportShipmentsPanel({
                   </table>
                 </div>
 
-                {/* Legend: Availability (GREEN when linked) vs Review status */}
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-500 pt-1">
-                  <span className="inline-flex items-center gap-1"><span className="w-3.5 h-3.5 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center"><Clock className="w-2 h-2" /></span> Available (awaiting review)</span>
-                  <span className="inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Available & Verified</span>
-                  <span className="inline-flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-full bg-gray-300" /> Missing</span>
-                  <span className="inline-flex items-center gap-1"><HelpCircle className="w-3.5 h-3.5 text-gray-400" /> Requirement to confirm</span>
-                  <span className="inline-flex items-center gap-1"><AlertCircle className="w-3.5 h-3.5 text-red-500" /> Correction requested</span>
+                {/* Compact Legend */}
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-gray-500">
+                  <span className="inline-flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center"><Clock className="w-2 h-2" /></span> Linked (Received)</span>
+                  <span className="inline-flex items-center gap-1"><CheckCircle2 className="w-3 h-3 text-emerald-600" /> Approved</span>
+                  <span className="inline-flex items-center gap-1"><span className="inline-block w-2 h-2 rounded-full bg-gray-300" /> Missing</span>
+                  <span className="inline-flex items-center gap-1"><HelpCircle className="w-3 h-3 text-gray-400" /> To confirm</span>
+                  <span className="inline-flex items-center gap-1"><AlertCircle className="w-3 h-3 text-red-500" /> Correction</span>
                 </div>
               </>
             )}
-          </div>
-
-          {/* Screen 3: Flat Requirement | File | Availability | Review table */}
-          <div className="space-y-2 border-t border-gray-100 pt-3">
-            <h3 className="text-sm font-semibold text-gray-900">All Requirements — Availability & Review</h3>
-            <div className="overflow-x-auto border border-gray-200 rounded-lg">
-              <table className="w-full text-xs">
-                <thead className="bg-gray-50 border-b border-gray-200 text-gray-500">
-                  <tr>
-                    <th className="px-3 py-2 text-left font-medium">Requirement</th>
-                    <th className="px-3 py-2 text-left font-medium">File</th>
-                    <th className="px-3 py-2 text-left font-medium">Availability</th>
-                    <th className="px-3 py-2 text-left font-medium">Review</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {requirements.map((req) => {
-                    const matchedItem = req.shipment_item_id ? items.find((i) => i.id === req.shipment_item_id) : null;
-                    const scopeLabel = matchedItem
-                      ? (matchedItem.products?.product_name || 'Product')
-                      : 'Shipment-level';
-                    const ctx = buildReqContext(req, req.document_type, scopeLabel, matchedItem?.product_id || null, matchedItem?.product_source_id || null);
-                    const fileCount = ctx.linkedDocs.length;
-                    const isAvail = fileCount > 0;
-                    const primaryFile = ctx.linkedDocs[0]?.original_file_name || ctx.linkedDocs[0]?.title || null;
-                    const reviewLabel = !isAvail
-                      ? '—'
-                      : ctx.statusKey === 'approved'
-                        ? 'Verified'
-                        : ctx.statusKey === 'draft_approved'
-                          ? 'Draft Approved'
-                          : ctx.statusKey === 'rejected'
-                            ? 'Rejected'
-                            : 'Pending';
-                    return (
-                      <tr
-                        key={req.id}
-                        onClick={() => setDrawerContext(ctx)}
-                        className="cursor-pointer hover:bg-blue-50/40 transition"
-                      >
-                        <td className="px-3 py-2">
-                          <div className="font-medium text-gray-900">{formatShortDocLabel(req.document_type)}</div>
-                          <div className="text-[10px] text-gray-400">{scopeLabel}</div>
-                        </td>
-                        <td className="px-3 py-2 text-gray-700 max-w-[260px] truncate" title={primaryFile || ''}>
-                          {primaryFile || <span className="text-gray-300">—</span>}
-                        </td>
-                        <td className="px-3 py-2 whitespace-nowrap">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                            isAvail
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-gray-100 text-gray-500 border-gray-200'
-                          }`}>
-                            {fileCount > 1 ? `Linked (${fileCount} versions)` : isAvail ? 'Linked' : 'Missing'}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2 whitespace-nowrap text-[11px] font-medium">
-                          <span className={
-                            reviewLabel === 'Verified' ? 'text-emerald-700'
-                              : reviewLabel === 'Draft Approved' ? 'text-sky-700'
-                                : reviewLabel === 'Rejected' ? 'text-red-700'
-                                  : reviewLabel === 'Pending' ? 'text-amber-700'
-                                    : 'text-gray-400'
-                          }>
-                            {reviewLabel}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
           </div>
 
           {/* Read-only view of shipment Document Bank files when no requirement rows exist yet (e.g. SHP-26-MIX before proposal migration approval) */}
