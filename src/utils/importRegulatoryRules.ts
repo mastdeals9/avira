@@ -241,3 +241,219 @@ export function resolveEffectiveRequirements(
 
   return resolved.sort((a, b) => a.document_type.localeCompare(b.document_type));
 }
+
+// =============================================================================
+// AVIRA MASTER IMPORT DOCUMENTATION ENGINE
+// Single source of truth:
+//   UNIVERSAL IMPORT RULES
+//   + COUNTRY-OF-ORIGIN RULES (India -> FORM A1, China -> FORM E, Türkiye -> COO)
+//   + PRODUCT-SPECIFIC RULES
+//   + MANUFACTURER-SPECIFIC RULES
+//   + SHIPMENT-SPECIFIC EXCEPTIONS
+// =============================================================================
+
+export interface UniversalDocSpec {
+  document_type: string;
+  label: string;
+  document_scope: 'shipment' | 'product';
+  approval_workflow: 'standard' | 'draft_controlled';
+  original_required: boolean;
+  requirement_source: RequirementSource;
+  source_reference: string;
+}
+
+/** Permanent universal defaults — mandatory for EVERY import shipment. */
+export const UNIVERSAL_IMPORT_DOCUMENTS: UniversalDocSpec[] = [
+  {
+    document_type: 'COMMERCIAL INVOICE',
+    label: 'Commercial Invoice',
+    document_scope: 'shipment',
+    approval_workflow: 'standard',
+    original_required: false,
+    requirement_source: 'internal_sop',
+    source_reference: 'Avira Universal Import Standard',
+  },
+  {
+    document_type: 'PACKING LIST',
+    label: 'Packing List',
+    document_scope: 'shipment',
+    approval_workflow: 'standard',
+    original_required: false,
+    requirement_source: 'internal_sop',
+    source_reference: 'Avira Universal Import Standard',
+  },
+  {
+    document_type: 'FINAL BL',
+    label: 'Bill of Lading / AWB',
+    document_scope: 'shipment',
+    approval_workflow: 'draft_controlled',
+    original_required: true,
+    requirement_source: 'customs_regulation',
+    source_reference: 'Avira Universal Import Standard',
+  },
+  {
+    document_type: 'COA',
+    label: 'COA — Certificate of Analysis',
+    document_scope: 'product',
+    approval_workflow: 'standard',
+    original_required: false,
+    requirement_source: 'internal_sop',
+    source_reference: 'Avira Universal Import Standard',
+  },
+  {
+    document_type: 'MSDS',
+    label: 'MSDS — Material Safety Data Sheet',
+    document_scope: 'product',
+    approval_workflow: 'standard',
+    original_required: false,
+    requirement_source: 'internal_sop',
+    source_reference: 'Avira Universal Import Standard',
+  },
+];
+
+export interface OriginDocumentDecision {
+  document_type: 'FORM A1' | 'FORM E' | 'COO';
+  label: string;
+  is_preferential: boolean;
+  approval_workflow: 'draft_controlled' | 'standard';
+  original_required: boolean;
+  rationale: string;
+  evidence_ref: string;
+}
+
+/**
+ * Determines the authoritative origin certificate strictly from Country of Origin.
+ * - India            -> FORM A1 (preferential; never Form E)
+ * - China            -> FORM E  (preferential; never Form A1)
+ * - Turkey / Türkiye -> COO     (standard Certificate of Origin; never Form E)
+ * - Other countries  -> COO     (standard; never auto-assigns Form A1/E)
+ */
+export function resolveOriginDocument(
+  originCountry: string | null | undefined,
+  tradeAgreement?: string | null,
+): OriginDocumentDecision {
+  const c = norm(originCountry);
+  if (c === 'india' || c === 'in' || c === 'ind') {
+    return {
+      document_type: 'FORM A1',
+      label: 'Form A1 (India Preferential Origin)',
+      is_preferential: true,
+      approval_workflow: 'draft_controlled',
+      original_required: true,
+      rationale: 'Eligible India-origin shipment (AIFTA preferential tariff); track draft, approval, final and original.',
+      evidence_ref: 'gmail:1a23f9200879b151 (Everest) · gmail:1a186e3452bdc5d6 (Mix)',
+    };
+  }
+  if (c === 'china' || c === 'cn' || c === 'chn' || c === 'prc') {
+    return {
+      document_type: 'FORM E',
+      label: 'Form E (China Preferential Origin)',
+      is_preferential: true,
+      approval_workflow: 'draft_controlled',
+      original_required: true,
+      rationale: 'Eligible China-origin shipment (ACFTA preferential tariff). Never request Form A1 for China origin.',
+      evidence_ref: 'gmail:1a139d0c9f17d05f (Paracetamol China)',
+    };
+  }
+  if (c === 'turkey' || c === 'türkiye' || c === 'turkiye' || c === 'tr' || c === 'tur') {
+    return {
+      document_type: 'COO',
+      label: 'Certificate of Origin (Standard COO)',
+      is_preferential: false,
+      approval_workflow: 'draft_controlled',
+      original_required: true,
+      rationale: 'Turkish-origin goods cannot use Form E; use standard Certificate of Origin (COO).',
+      evidence_ref: 'gmail:1a22af824aa24108 (Lactose Türkiye)',
+    };
+  }
+  return {
+    document_type: 'COO',
+    label: tradeAgreement ? `Certificate of Origin (${tradeAgreement})` : 'Certificate of Origin (Standard COO)',
+    is_preferential: false,
+    approval_workflow: 'standard',
+    original_required: false,
+    rationale: 'Non-mapped origin country: default to standard COO until trade agreement eligibility is confirmed.',
+    evidence_ref: 'Confirm trade agreement & HS rules of origin with CHA',
+  };
+}
+
+export interface ConsolidatedChecklistEntry {
+  document_type: string;
+  label: string;
+  document_scope: 'shipment' | 'product';
+  effective_status: RequirementStatus;
+  approval_workflow: 'standard' | 'draft_controlled';
+  original_required: boolean;
+  layer: InheritanceLayer;
+  source_reference: string;
+  has_conflict: boolean;
+  conflict_reason?: string;
+}
+
+/**
+ * Generates ONE deduplicated consolidated checklist combining:
+ *   UNIVERSAL IMPORT RULES
+ *   + COUNTRY-OF-ORIGIN RULES
+ *   + PRODUCT-SPECIFIC / MANUFACTURER-SPECIFIC / SHIPMENT-OVERRIDE RULES
+ */
+export function buildConsolidatedImportChecklist(params: {
+  originCountry: string | null | undefined;
+  tradeAgreement?: string | null;
+  productResolvedRules?: ResolvedRequirement[];
+}): ConsolidatedChecklistEntry[] {
+  const byKey = new Map<string, ConsolidatedChecklistEntry>();
+
+  // 1. Universal defaults (always present, never optional)
+  for (const u of UNIVERSAL_IMPORT_DOCUMENTS) {
+    byKey.set(`${u.document_scope}:${u.document_type}`, {
+      document_type: u.document_type,
+      label: u.label,
+      document_scope: u.document_scope,
+      effective_status: 'required',
+      approval_workflow: u.approval_workflow,
+      original_required: u.original_required,
+      layer: 'general',
+      source_reference: u.source_reference,
+      has_conflict: false,
+    });
+  }
+
+  // 2. Country-of-origin rule (strictly separate COO / FORM A1 / FORM E)
+  const originDoc = resolveOriginDocument(params.originCountry, params.tradeAgreement);
+  byKey.set(`shipment:${originDoc.document_type}`, {
+    document_type: originDoc.document_type,
+    label: originDoc.label,
+    document_scope: 'shipment',
+    effective_status: 'required',
+    approval_workflow: originDoc.approval_workflow,
+    original_required: originDoc.original_required,
+    layer: 'origin',
+    source_reference: originDoc.evidence_ref,
+    has_conflict: false,
+  });
+
+  // 3. Product-, manufacturer-, and shipment-specific approved rules
+  for (const r of params.productResolvedRules || []) {
+    const dt = r.document_type.trim().toUpperCase();
+    // Guard: never inject Form A1 for China or Form E for Türkiye via misconfigured rule
+    const c = norm(params.originCountry);
+    if ((c === 'china' || c === 'cn') && dt === 'FORM A1') continue;
+    if ((c === 'turkey' || c === 'türkiye' || c === 'turkiye') && dt === 'FORM E') continue;
+
+    const scope: 'shipment' | 'product' = r.winning_rule.document_scope === 'shipment' ? 'shipment' : 'product';
+    byKey.set(`${scope}:${dt}`, {
+      document_type: dt,
+      label: dt.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase()),
+      document_scope: scope,
+      effective_status: r.effective_status,
+      approval_workflow: dt === 'FINAL BL' || dt === 'FORM A1' || dt === 'FORM E' || dt === 'COO' ? 'draft_controlled' : 'standard',
+      original_required: Boolean(r.winning_rule.original_required),
+      layer: r.inherited_from,
+      source_reference: r.source_label,
+      has_conflict: r.has_conflict,
+      conflict_reason: r.conflict_reason,
+    });
+  }
+
+  return Array.from(byKey.values());
+}

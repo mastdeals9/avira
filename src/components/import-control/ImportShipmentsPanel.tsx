@@ -179,12 +179,22 @@ interface LinkedPiDetail {
 
 type DetailTab = 'documents' | 'emails' | 'shipping' | 'receiving';
 
-function StatusIcon({ status }: { status: SimpleDocStatus }) {
+function StatusIcon({ status, hasFile }: { status: SimpleDocStatus; hasFile?: boolean }) {
   if (status === 'approved') {
-    return <CheckCircle2 className="w-4 h-4 text-emerald-500" aria-label="Verified" />;
+    return <CheckCircle2 className="w-4 h-4 text-emerald-600" aria-label="Available & Verified" />;
   }
   if (status === 'draft_approved') {
-    return <CheckCircle2 className="w-4 h-4 text-sky-500" aria-label="Draft approved" />;
+    return <CheckCircle2 className="w-4 h-4 text-sky-600" aria-label="Available & Draft approved" />;
+  }
+  // Availability is strictly separated from review: ANY linked file shows GREEN availability indicator
+  if (hasFile && (status === 'awaiting_review' || status === 'draft')) {
+    return (
+      <span className="relative inline-flex items-center justify-center" title="File available (GREEN) — awaiting human review">
+        <span className="w-4 h-4 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center">
+          <Clock className="w-2.5 h-2.5" />
+        </span>
+      </span>
+    );
   }
   if (status === 'awaiting_review' || status === 'draft') {
     return <Clock className="w-4 h-4 text-amber-500" aria-label="Awaiting review" />;
@@ -1215,16 +1225,29 @@ export function ImportShipmentsPanel({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {shipmentDocCards.map((card) => {
                   const meta = SIMPLE_DOC_STATUS_META[card.statusKey];
+                  const fileCount = card.linkedDocs.length;
+                  const isAvailable = fileCount > 0;
                   return (
                     <button
                       key={card.requirementId || card.docType}
                       type="button"
                       onClick={() => setDrawerContext(card)}
-                      className="text-left rounded-lg border border-gray-200 bg-white hover:border-blue-400 hover:bg-blue-50/30 px-3 py-2.5 transition space-y-1"
+                      className={`text-left rounded-lg border px-3 py-2.5 transition space-y-1 ${
+                        isAvailable
+                          ? 'border-emerald-200 bg-emerald-50/30 hover:border-emerald-400'
+                          : 'border-gray-200 bg-white hover:border-blue-400 hover:bg-blue-50/30'
+                      }`}
                     >
-                      <div className="text-xs font-semibold text-gray-900 truncate">{card.title}</div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold text-gray-900 truncate">{card.title}</span>
+                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0 ${
+                          isAvailable ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-500'
+                        }`}>
+                          {fileCount > 1 ? `${fileCount} versions` : isAvailable ? 'Available' : 'Missing'}
+                        </span>
+                      </div>
                       <div className="flex items-center gap-1.5 text-[11px] text-gray-600">
-                        <StatusIcon status={card.statusKey} />
+                        <StatusIcon status={card.statusKey} hasFile={isAvailable} />
                         <span>{meta.shortLabel}</span>
                       </div>
                     </button>
@@ -1316,10 +1339,10 @@ export function ImportShipmentsPanel({
                                   <button
                                     type="button"
                                     onClick={() => setDrawerContext(ctx)}
-                                    title={`${col.label}: ${SIMPLE_DOC_STATUS_META[ctx.statusKey].label}`}
+                                    title={`${col.label}: ${ctx.linkedDocs.length > 0 ? `Available (${ctx.linkedDocs.length} file${ctx.linkedDocs.length > 1 ? 's' : ''}) · ` : 'Missing · '}${SIMPLE_DOC_STATUS_META[ctx.statusKey].label}`}
                                     className="inline-flex items-center justify-center w-8 h-8 rounded-lg hover:bg-blue-50 transition"
                                   >
-                                    <StatusIcon status={ctx.statusKey} />
+                                    <StatusIcon status={ctx.statusKey} hasFile={ctx.linkedDocs.length > 0} />
                                   </button>
                                 </td>
                               );
@@ -1331,10 +1354,10 @@ export function ImportShipmentsPanel({
                   </table>
                 </div>
 
-                {/* Legend */}
+                {/* Legend: Availability (GREEN when linked) vs Review status */}
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-500 pt-1">
-                  <span className="inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Verified</span>
-                  <span className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5 text-amber-500" /> Awaiting review</span>
+                  <span className="inline-flex items-center gap-1"><span className="w-3.5 h-3.5 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center"><Clock className="w-2 h-2" /></span> Available (awaiting review)</span>
+                  <span className="inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Available & Verified</span>
                   <span className="inline-flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-full bg-gray-300" /> Missing</span>
                   <span className="inline-flex items-center gap-1"><HelpCircle className="w-3.5 h-3.5 text-gray-400" /> Requirement to confirm</span>
                   <span className="inline-flex items-center gap-1"><AlertCircle className="w-3.5 h-3.5 text-red-500" /> Correction requested</span>

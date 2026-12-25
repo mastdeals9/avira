@@ -22,6 +22,7 @@ import {
 import { uploadOptimizedFile } from '../services/storage/uploadOptimizationService';
 import { AttachFromDocumentBankModal } from '../components/documents/AttachFromDocumentBankModal';
 import { linkUniversalDocument } from '../services/documents/universalDocumentBankService';
+import { ProductImportDocumentationPanel } from '../components/products/ProductImportDocumentationPanel';
 
 interface Product {
   id: string;
@@ -1252,6 +1253,13 @@ export function Products() {
                 </div>
               )}
             </div>
+
+            <ProductImportDocumentationPanel
+              productId={viewingProduct.id}
+              productName={viewingProduct.product_name}
+              sources={viewingSources}
+              canManage={canManageProducts || hasPermission('import_control.manage_regulatory_profiles')}
+            />
           </div>
         )}
       </Modal>
