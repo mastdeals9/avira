@@ -7,6 +7,7 @@ import {
   PRODUCT_LEVEL_CHECKLIST,
   type ApprovalWorkflowMode,
 } from '../../utils/importDocumentChecklist';
+import { buildConsolidatedImportChecklist, resolveOriginDocument } from '../../utils/importRegulatoryRules';
 import {
   extractInvoiceLinesFromFile,
   type ExtractedInvoiceLine,
@@ -444,7 +445,7 @@ export function NewPlannedContainerModal({
         <div className="px-4 py-3 border-b border-gray-200 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Package className="w-4 h-4 text-blue-600" />
-            <h3 className="text-sm font-semibold text-gray-900">New Planned Container</h3>
+            <h3 className="text-sm font-semibold text-gray-900">Create New Import</h3>
           </div>
           <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-700"><X className="w-4 h-4" /></button>
         </div>
@@ -717,6 +718,21 @@ export function NewPlannedContainerModal({
               <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Booking notes, carting details..." className="w-full px-2.5 py-1.5 border border-gray-200 rounded-md" />
             </label>
           </div>
+        </div>
+
+        {/* Pre-save Automatic Checklist Confirmation Summary */}
+        <div className="px-4 py-2 border-t border-gray-100 bg-emerald-50/40 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-emerald-900">Checklist generated automatically:</span>
+            {buildConsolidatedImportChecklist({ originCountry }).map((c) => (
+              <span key={`${c.document_scope}-${c.document_type}`} className="px-1.5 py-0.5 rounded bg-white border border-emerald-200 text-emerald-800 text-[10px] font-medium">
+                {c.document_type} ({c.document_scope === 'shipment' ? 'ship' : 'product'})
+              </span>
+            ))}
+          </div>
+          <span className="text-gray-500">
+            Origin: <strong>{originCountry || '—'}</strong> → <strong>{resolveOriginDocument(originCountry).document_type}</strong> · {validLines.length} product(s)
+          </span>
         </div>
 
         <div className="px-4 py-3 border-t border-gray-200 bg-gray-50 flex items-center justify-end gap-2">

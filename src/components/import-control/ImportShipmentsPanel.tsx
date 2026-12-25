@@ -874,6 +874,24 @@ export function ImportShipmentsPanel({
 
   const activeCount = shipments.filter((s) => !isClosedShipmentStatus(s.status)).length;
   const closedCount = shipments.filter((s) => isClosedShipmentStatus(s.status)).length;
+  const overviewStats = useMemo(() => {
+    let pendingDocs = 0;
+    let awaitingReview = 0;
+    let inTransit = 0;
+    let bookingPending = 0;
+    for (const s of shipments) {
+      if (isClosedShipmentStatus(s.status)) continue;
+      const st = listDocStats[s.id];
+      if (st) {
+        pendingDocs += Math.max(0, st.total - st.approved - st.awaiting);
+        awaitingReview += st.awaiting;
+      }
+      const norm = (s.status || '').toLowerCase();
+      if (norm === 'in_transit') inTransit += 1;
+      if (norm === 'pending_docs' || norm === 'draft') bookingPending += 1;
+    }
+    return { total: shipments.length, active: activeCount, pendingDocs, awaitingReview, inTransit, bookingPending, closed: closedCount };
+  }, [shipments, listDocStats, activeCount, closedCount]);
 
   // ===========================================================================
   // MAIN COMPACT SHIPMENT LIST
@@ -881,6 +899,24 @@ export function ImportShipmentsPanel({
   if (!selected) {
     return (
       <div className="space-y-3">
+        {/* Live Control Tower Overview KPIs (Screen 1) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+          {[
+            { label: 'Total imports', val: overviewStats.total, cls: 'text-gray-900' },
+            { label: 'Active', val: overviewStats.active, cls: 'text-blue-700' },
+            { label: 'Pending docs', val: overviewStats.pendingDocs, cls: 'text-amber-700' },
+            { label: 'Awaiting review', val: overviewStats.awaitingReview, cls: 'text-amber-700' },
+            { label: 'Booking pending', val: overviewStats.bookingPending, cls: 'text-slate-700' },
+            { label: 'In transit', val: overviewStats.inTransit, cls: 'text-emerald-700' },
+            { label: 'Closed', val: overviewStats.closed, cls: 'text-gray-500' },
+          ].map((k) => (
+            <div key={k.label} className="bg-white border border-gray-200 rounded-lg px-3 py-2">
+              <div className="text-[10px] text-gray-500 truncate">{k.label}</div>
+              <div className={`text-lg font-bold tabular-nums leading-tight ${k.cls}`}>{k.val}</div>
+            </div>
+          ))}
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <button
@@ -927,7 +963,7 @@ export function ImportShipmentsPanel({
                 onClick={() => setShowCreateModal(true)}
                 className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-blue-600 text-white rounded-lg hover:bg-blue-700"
               >
-                <Plus className="w-3.5 h-3.5" /> New Planned Container
+                <Plus className="w-3.5 h-3.5" /> Create New Import
               </button>
             )}
           </div>
@@ -1364,6 +1400,79 @@ export function ImportShipmentsPanel({
                 </div>
               </>
             )}
+          </div>
+
+          {/* Screen 3: Flat Requirement | File | Availability | Review table */}
+          <div className="space-y-2 border-t border-gray-100 pt-3">
+            <h3 className="text-sm font-semibold text-gray-900">All Requirements — Availability & Review</h3>
+            <div className="overflow-x-auto border border-gray-200 rounded-lg">
+              <table className="w-full text-xs">
+                <thead className="bg-gray-50 border-b border-gray-200 text-gray-500">
+                  <tr>
+                    <th className="px-3 py-2 text-left font-medium">Requirement</th>
+                    <th className="px-3 py-2 text-left font-medium">File</th>
+                    <th className="px-3 py-2 text-left font-medium">Availability</th>
+                    <th className="px-3 py-2 text-left font-medium">Review</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {requirements.map((req) => {
+                    const matchedItem = req.shipment_item_id ? items.find((i) => i.id === req.shipment_item_id) : null;
+                    const scopeLabel = matchedItem
+                      ? (matchedItem.products?.product_name || 'Product')
+                      : 'Shipment-level';
+                    const ctx = buildReqContext(req, req.document_type, scopeLabel, matchedItem?.product_id || null, matchedItem?.product_source_id || null);
+                    const fileCount = ctx.linkedDocs.length;
+                    const isAvail = fileCount > 0;
+                    const primaryFile = ctx.linkedDocs[0]?.original_file_name || ctx.linkedDocs[0]?.title || null;
+                    const reviewLabel = !isAvail
+                      ? '—'
+                      : ctx.statusKey === 'approved'
+                        ? 'Verified'
+                        : ctx.statusKey === 'draft_approved'
+                          ? 'Draft Approved'
+                          : ctx.statusKey === 'rejected'
+                            ? 'Rejected'
+                            : 'Pending';
+                    return (
+                      <tr
+                        key={req.id}
+                        onClick={() => setDrawerContext(ctx)}
+                        className="cursor-pointer hover:bg-blue-50/40 transition"
+                      >
+                        <td className="px-3 py-2">
+                          <div className="font-medium text-gray-900">{formatShortDocLabel(req.document_type)}</div>
+                          <div className="text-[10px] text-gray-400">{scopeLabel}</div>
+                        </td>
+                        <td className="px-3 py-2 text-gray-700 max-w-[260px] truncate" title={primaryFile || ''}>
+                          {primaryFile || <span className="text-gray-300">—</span>}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                            isAvail
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-gray-100 text-gray-500 border-gray-200'
+                          }`}>
+                            {fileCount > 1 ? `Linked (${fileCount} versions)` : isAvail ? 'Linked' : 'Missing'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap text-[11px] font-medium">
+                          <span className={
+                            reviewLabel === 'Verified' ? 'text-emerald-700'
+                              : reviewLabel === 'Draft Approved' ? 'text-sky-700'
+                                : reviewLabel === 'Rejected' ? 'text-red-700'
+                                  : reviewLabel === 'Pending' ? 'text-amber-700'
+                                    : 'text-gray-400'
+                          }>
+                            {reviewLabel}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           {/* Read-only view of shipment Document Bank files when no requirement rows exist yet (e.g. SHP-26-MIX before proposal migration approval) */}
