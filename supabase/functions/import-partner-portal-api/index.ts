@@ -221,31 +221,61 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
     if (shErr) return json({ error: shErr.message }, 500);
 
-    const { data: itemsData } = await supabase
+    const allowedReqIds = Array.isArray(inv.allowed_requirement_ids) ? inv.allowed_requirement_ids : [];
+    const isDocScoped = allowedReqIds.length > 0;
+    const isDirect = (inv as { access_mode?: string }).access_mode === 'direct_link';
+
+    const { data: rawReqs, error: reqErr } = isDocScoped
+      ? await supabase
+          .from('import_shipment_requirements')
+          .select('id, shipment_item_id, document_type, document_scope, effective_status, fulfillment_status, original_required, correction_note')
+          .eq('shipment_id', sess.shipment_id)
+          .in('id', allowedReqIds)
+      : isDirect
+      ? await supabase
+          .from('import_shipment_requirements')
+          .select('id, shipment_item_id, document_type, document_scope, effective_status, fulfillment_status, original_required, correction_note')
+          .eq('shipment_id', sess.shipment_id)
+      : { data: [], error: null };
+    if (reqErr) return json({ error: reqErr.message }, 500);
+
+    const reqIds = (rawReqs || []).map((r) => r.id);
+    const { data: reqLinks } = reqIds.length > 0
+      ? await supabase
+          .from('import_requirement_document_links')
+          .select('requirement_id')
+          .in('requirement_id', reqIds)
+      : { data: [] as Array<{ requirement_id: string }> };
+
+    const linkCountByReq = new Map<string, number>();
+    for (const l of reqLinks || []) {
+      linkCountByReq.set(l.requirement_id, (linkCountByReq.get(l.requirement_id) || 0) + 1);
+    }
+
+    const reqs = (rawReqs || []).map((r) => ({
+      ...r,
+      link_count: linkCountByReq.get(r.id) || 0,
+      has_file: (linkCountByReq.get(r.id) || 0) > 0,
+    }));
+
+    const allowedItemIds = [...new Set(reqs.map((r) => r.shipment_item_id).filter(Boolean))] as string[];
+    const { data: rawItems } = await supabase
       .from('import_shipment_items')
       .select('id, product_id, shipped_qty, uom, products(product_name, product_code), product_sources(supplier_name)')
       .eq('shipment_id', sess.shipment_id);
 
-    const isDirect = (inv as { access_mode?: string }).access_mode === 'direct_link';
-    const { data: reqs, error: reqErr } = isDirect
-      ? await supabase
-          .from('import_shipment_requirements')
-          .select('id, shipment_item_id, document_type, effective_status, fulfillment_status, original_required')
-          .eq('shipment_id', sess.shipment_id)
-      : inv.allowed_requirement_ids.length > 0
-      ? await supabase
-          .from('import_shipment_requirements')
-          .select('id, shipment_item_id, document_type, effective_status, fulfillment_status, original_required')
-          .eq('shipment_id', sess.shipment_id)
-          .in('id', inv.allowed_requirement_ids)
-      : { data: [], error: null };
-    if (reqErr) return json({ error: reqErr.message }, 500);
+    const itemsData = isDocScoped
+      ? (rawItems || []).filter((it) => allowedItemIds.includes(it.id))
+      : rawItems || [];
 
-    const { data: uploads } = await supabase
+    const uploadsQuery = supabase
       .from('import_external_uploads')
-      .select('id, requirement_id, original_filename, safe_filename, quarantine_status, review_status, rejection_reason, partner_comment, created_at, reviewed_at')
+      .select('id, requirement_id, original_filename, safe_filename, quarantine_status, review_status, rejection_reason, partner_comment, expected_completion_date, created_at, reviewed_at')
       .eq('shipment_id', sess.shipment_id)
       .order('created_at', { ascending: false });
+    const { data: uploads } = isDocScoped
+      ? await uploadsQuery.in('requirement_id', allowedReqIds)
+      : await uploadsQuery;
 
     const { data: shares, error: shrErr } = await supabase
       .from('import_external_document_shares')
@@ -254,24 +284,28 @@ Deno.serve(async (req: Request) => {
       .is('revoked_at', null);
     if (shrErr) return json({ error: shrErr.message }, 500);
 
-    await logAudit(inv.id, sess.shipment_id, 'shipment_viewed', inv.participant_email);
+    await logAudit(inv.id, sess.shipment_id, 'shipment_viewed', inv.participant_email, { isDocScoped });
     return json({
       ok: true,
       shipment,
-      items: itemsData || [],
+      items: itemsData,
       uploads: uploads || [],
       permissions: {
+        is_document_scoped: isDocScoped,
         allow_upload: inv.allow_upload,
         allow_reply: inv.allow_reply,
-        allow_logistics_update: inv.allow_logistics_update,
+        allow_logistics_update: isDocScoped ? false : inv.allow_logistics_update,
       },
-      requirements: reqs || [],
+      requirements: reqs,
       sharedDocuments: shares || [],
     });
   }
 
   if (action === 'update_shipping') {
-    if (!inv.allow_logistics_update) return json({ error: 'Shipping updates not permitted for this link.' }, 403);
+    const isDocScoped = Array.isArray(inv.allowed_requirement_ids) && inv.allowed_requirement_ids.length > 0;
+    if (isDocScoped || !inv.allow_logistics_update) {
+      return json({ error: 'Shipping updates not permitted for this link.' }, 403);
+    }
     const allowedFields = [
       'shipping_line', 'vessel_name', 'voyage_number', 'container_number',
       'seal_number', 'bl_awb_number', 'port_of_loading', 'port_of_discharge',
@@ -355,9 +389,10 @@ Deno.serve(async (req: Request) => {
     }
 
     const reqId = body.requirementId ? String(body.requirementId) : null;
-    const isDirect = (inv as { access_mode?: string }).access_mode === 'direct_link';
-    if (reqId && !isDirect && !inv.allowed_requirement_ids.includes(reqId)) {
-      return json({ error: 'Requirement not within invitation scope.' }, 403);
+    const isDocScoped = Array.isArray(inv.allowed_requirement_ids) && inv.allowed_requirement_ids.length > 0;
+    if (isDocScoped && (!reqId || !inv.allowed_requirement_ids.includes(reqId))) {
+      await logAudit(inv.id, sess.shipment_id, 'upload_scope_denied', inv.participant_email, { reqId });
+      return json({ error: 'This upload link only permits uploading the assigned document requirement.' }, 403);
     }
 
     const fileSha256 = await sha256BytesHex(bytes);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -22,7 +22,7 @@ import { supabase } from '../../lib/supabase';
 import { showToast } from '../ToastNotification';
 import { useNavigation } from '../../contexts/NavigationContext';
 import { getSignedUrlCached, openDocumentUrlSafely } from '../../utils/signedUrlCache';
-import type { RegulatoryProfileLike, RegulatoryRuleLike } from '../../utils/importRegulatoryRules';
+import { resolveOriginDocument, type RegulatoryProfileLike, type RegulatoryRuleLike } from '../../utils/importRegulatoryRules';
 import {
   CORE_PRODUCT_MATRIX_KEYS,
   PRODUCT_LEVEL_CHECKLIST,
@@ -353,9 +353,26 @@ export function ImportShipmentsPanel({
     void loadShipments();
   }, [loadShipments]);
 
+  const loadDetailSeqRef = useRef(0);
+
   const loadDetail = useCallback(async (shipment: ShipmentRow) => {
+    const seq = ++loadDetailSeqRef.current;
     setSelected(shipment);
     setLoadingDetail(true);
+    // Immediately clear previous shipment workspace so stale matrix rows never flash under the new header
+    setItems([]);
+    setRequirements([]);
+    setReqDocLinks([]);
+    setDocsById(new Map());
+    setVersionsById(new Map());
+    setShipmentBankDocs([]);
+    setExternalUploads([]);
+    setPendingActions([]);
+    setCommunications([]);
+    setCouriers([]);
+    setMsgAttachments([]);
+    setLinkedPis([]);
+    setDrawerContext(null);
     setShipForm({
       shipping_line: shipment.shipping_line || '',
       vessel_name: shipment.vessel_name || '',
@@ -415,6 +432,7 @@ export function ImportShipmentsPanel({
           .order('created_at', { ascending: true }),
       ]);
 
+      if (seq !== loadDetailSeqRef.current) return;
       const loadedReqs = (rqRes.data || []) as ShipmentRequirementRow[];
       setItems((itRes.data || []) as ShipmentItemRow[]);
       setRequirements(loadedReqs);
@@ -500,6 +518,7 @@ export function ImportShipmentsPanel({
           bankDocsList.push(entry);
         }
       }
+      if (seq !== loadDetailSeqRef.current) return;
       setDocsById(newDocsMap);
       setVersionsById(newVersionsMap);
       setShipmentBankDocs(bankDocsList);
@@ -529,7 +548,9 @@ export function ImportShipmentsPanel({
       }
       await loadExtractions();
     } finally {
-      setLoadingDetail(false);
+      if (seq === loadDetailSeqRef.current) {
+        setLoadingDetail(false);
+      }
     }
   }, [loadExtractions]);
 
@@ -1483,11 +1504,12 @@ export function ImportShipmentsPanel({
           {/* Collapsible Cross-Document Reconciliation (read-only; never overwrites PO/PI/batch) */}
           <details className="border-t border-gray-100 pt-3">
             <summary className="cursor-pointer text-xs font-semibold text-gray-800 hover:text-blue-700">
-              Document Reconciliation (Invoice · Packing List · BL · Form A1/E · COA · SKI)
+              Document Reconciliation (Invoice · Packing List · BL · {resolveOriginDocument(selected.origin_country).document_type} · COA · SKI)
             </summary>
             <div className="mt-2 overflow-x-auto border border-gray-200 rounded-lg">
               {(() => {
-                const keyDocs = ['COMMERCIAL INVOICE', 'PACKING LIST', 'FINAL BL', 'FORM A1', 'COA', 'SKI APPROVAL'];
+                const originDocType = resolveOriginDocument(selected.origin_country).document_type;
+                const keyDocs = ['COMMERCIAL INVOICE', 'PACKING LIST', 'FINAL BL', originDocType, 'COA', 'SKI APPROVAL'];
                 const byType = keyDocs.map((dt) => {
                   const req = requirements.find((r) => r.document_type.toUpperCase() === dt || (dt === 'FINAL BL' && r.document_type.toUpperCase() === 'DRAFT BL'));
                   const links = req ? reqDocLinks.filter((l) => l.requirement_id === req.id) : [];

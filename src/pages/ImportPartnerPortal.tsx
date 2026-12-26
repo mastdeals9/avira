@@ -3,14 +3,12 @@ import { Upload, CheckCircle2, AlertTriangle, Ship, FileText, RefreshCw, Save } 
 import { supabase } from '../lib/supabase';
 import { validateExternalUpload } from '../utils/importExternalPortal';
 import {
-  PRODUCT_LEVEL_CHECKLIST,
-  SHIPMENT_LEVEL_CHECKLIST,
   SIMPLE_DOC_STATUS_META,
   SHIPPING_TIMELINE_STAGES,
   getTimelineStageIndex,
   mapToSimpleDocStatus,
-  matchesChecklistDefinition,
   formatOverallShipmentStatus,
+  formatShortDocLabel,
 } from '../utils/importDocumentChecklist';
 
 interface PortalShipment {
@@ -46,9 +44,20 @@ interface PortalRequirement {
   id: string;
   shipment_item_id: string | null;
   document_type: string;
+  document_scope?: string;
   effective_status: string;
   fulfillment_status: string;
   original_required: boolean;
+  correction_note?: string | null;
+  link_count?: number;
+  has_file?: boolean;
+}
+
+interface PortalPermissions {
+  is_document_scoped: boolean;
+  allow_upload: boolean;
+  allow_reply: boolean;
+  allow_logistics_update: boolean;
 }
 
 interface PortalUpload {
@@ -82,6 +91,12 @@ export default function ImportPartnerPortal() {
   const [items, setItems] = useState<PortalItem[]>([]);
   const [requirements, setRequirements] = useState<PortalRequirement[]>([]);
   const [uploads, setUploads] = useState<PortalUpload[]>([]);
+  const [permissions, setPermissions] = useState<PortalPermissions>({
+    is_document_scoped: false,
+    allow_upload: true,
+    allow_reply: true,
+    allow_logistics_update: false,
+  });
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const [shipForm, setShipForm] = useState({
@@ -120,6 +135,15 @@ export default function ImportPartnerPortal() {
       setItems((res.items || []) as PortalItem[]);
       setRequirements((res.requirements || []) as PortalRequirement[]);
       setUploads((res.uploads || []) as PortalUpload[]);
+      if (res.permissions) {
+        const p = res.permissions as Partial<PortalPermissions>;
+        setPermissions({
+          is_document_scoped: Boolean(p.is_document_scoped),
+          allow_upload: p.allow_upload !== false,
+          allow_reply: p.allow_reply !== false,
+          allow_logistics_update: Boolean(p.allow_logistics_update),
+        });
+      }
       if (s) {
         setShipForm({
           shipping_line: s.shipping_line || '',
@@ -191,62 +215,35 @@ export default function ImportPartnerPortal() {
   };
 
   const rows = useMemo(() => {
-    const out: Array<{
-      key: string;
-      name: string;
-      scope: string;
-      required: boolean;
-      reqId: string | null;
-      latestUpload: PortalUpload | null;
-      statusKey: ReturnType<typeof mapToSimpleDocStatus>;
-    }> = [];
-
-    for (const def of SHIPMENT_LEVEL_CHECKLIST) {
-      const req = requirements.find((r) => !r.shipment_item_id && matchesChecklistDefinition(r.document_type, def)) || null;
-      const up = req ? uploads.find((u) => u.requirement_id === req.id) || null : null;
-      out.push({
-        key: `ship-${def.key}`,
-        name: def.label,
-        scope: 'Shipment-level',
-        required: def.requiredByDefault,
-        reqId: req?.id || null,
+    const itemNameById = new Map<string, string>();
+    for (const item of items) {
+      itemNameById.set(item.id, item.products?.product_name || 'Product');
+    }
+    return requirements.map((req) => {
+      const up = uploads.find((u) => u.requirement_id === req.id) || null;
+      const scopeLabel = req.shipment_item_id
+        ? itemNameById.get(req.shipment_item_id) || 'Product'
+        : 'Shipment-level';
+      const hasLinkedFile = Boolean(req.has_file) || (req.link_count || 0) > 0 || up?.review_status === 'accepted';
+      return {
+        key: req.id,
+        name: formatShortDocLabel(req.document_type),
+        scope: scopeLabel,
+        required: req.effective_status !== 'optional' && req.effective_status !== 'conditional',
+        reqId: req.id,
         latestUpload: up,
+        correctionNote: req.correction_note || null,
+        hasLinkedFile,
         statusKey: mapToSimpleDocStatus({
-          fulfillmentStatus: req?.fulfillment_status,
-          effectiveStatus: req?.effective_status,
+          hasRequirement: true,
+          fulfillmentStatus: req.fulfillment_status,
+          effectiveStatus: req.effective_status,
           hasPendingExternalUpload: up?.review_status === 'pending_review',
           hasRejectedExternalUpload: up?.review_status === 'rejected',
-          hasFile: up?.review_status === 'accepted',
+          hasFile: hasLinkedFile,
         }),
-      });
-    }
-
-    const activeItems = items.length > 0 ? items : [{ id: '__default__', product_id: '', shipped_qty: null, uom: null, products: { product_name: 'Product' } }];
-    for (const item of activeItems) {
-      const pName = item.products?.product_name || 'Product';
-      for (const def of PRODUCT_LEVEL_CHECKLIST) {
-        const req = requirements.find(
-          (r) => (item.id === '__default__' || r.shipment_item_id === item.id) && matchesChecklistDefinition(r.document_type, def)
-        ) || null;
-        const up = req ? uploads.find((u) => u.requirement_id === req.id) || null : null;
-        out.push({
-          key: `prod-${item.id}-${def.key}`,
-          name: def.label,
-          scope: pName,
-          required: def.requiredByDefault,
-          reqId: req?.id || null,
-          latestUpload: up,
-          statusKey: mapToSimpleDocStatus({
-            fulfillmentStatus: req?.fulfillment_status,
-            effectiveStatus: req?.effective_status,
-            hasPendingExternalUpload: up?.review_status === 'pending_review',
-            hasRejectedExternalUpload: up?.review_status === 'rejected',
-            hasFile: up?.review_status === 'accepted',
-          }),
-        });
-      }
-    }
-    return out;
+      };
+    });
   }, [items, requirements, uploads]);
 
   if (!token) {
@@ -347,7 +344,11 @@ export default function ImportPartnerPortal() {
                           <td className="px-4 py-2.5 text-gray-600">{r.scope}</td>
                           <td className="px-4 py-2.5 text-gray-500">{r.required ? 'Yes' : 'Optional'}</td>
                           <td className="px-4 py-2.5 text-gray-700">
-                            {r.latestUpload ? r.latestUpload.original_filename : <span className="text-gray-400">—</span>}
+                            {r.latestUpload
+                              ? r.latestUpload.original_filename
+                              : r.hasLinkedFile
+                              ? <span className="text-emerald-700 font-medium">Received on file</span>
+                              : <span className="text-gray-400">—</span>}
                           </td>
                           <td className="px-4 py-2.5">
                             <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium ${meta.badgeClass}`}>
@@ -391,7 +392,8 @@ export default function ImportPartnerPortal() {
               </div>
             </div>
 
-            {/* Compact Shipping Details & Timeline */}
+            {/* Compact Shipping Details & Timeline — only for shipment-level links with logistics permission */}
+            {permissions.allow_logistics_update && !permissions.is_document_scoped && (
             <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
@@ -445,6 +447,7 @@ export default function ImportPartnerPortal() {
                 ))}
               </div>
             </div>
+            )}
           </>
         ) : null}
       </div>

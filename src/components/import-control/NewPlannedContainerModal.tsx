@@ -125,6 +125,35 @@ export function NewPlannedContainerModal({
 
   const [saving, setSaving] = useState(false);
 
+  // Keep editable checklist origin certificate strictly aligned with selected origin country
+  useEffect(() => {
+    const resolved = resolveOriginDocument(originCountry);
+    setReqSelections((prev) => {
+      const originTypes = new Set(['FORM A1', 'FORM E', 'COO']);
+      const hasOrigin = prev.some((r) => originTypes.has(r.document_type.toUpperCase()));
+      if (!hasOrigin) {
+        return [
+          ...prev,
+          {
+            document_type: resolved.document_type,
+            document_scope: 'shipment',
+            approval_workflow: 'draft_controlled',
+            original_required: resolved.document_type === 'FORM A1' || resolved.document_type === 'FORM E',
+            checked: true,
+          },
+        ];
+      }
+      return prev.map((r) => {
+        if (!originTypes.has(r.document_type.toUpperCase())) return r;
+        return {
+          ...r,
+          document_type: resolved.document_type,
+          original_required: resolved.document_type === 'FORM A1' || resolved.document_type === 'FORM E',
+        };
+      });
+    });
+  }, [originCountry]);
+
   useEffect(() => {
     if (!open) return;
     let active = true;

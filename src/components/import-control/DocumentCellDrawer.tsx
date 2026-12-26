@@ -410,7 +410,7 @@ export function DocumentCellDrawer({
           allowed_requirement_ids: context.requirementId ? [context.requirementId] : [],
           allow_upload: true,
           allow_reply: true,
-          allow_logistics_update: true,
+          allow_logistics_update: !context.requirementId,
           expires_at: expiresAt,
         })
         .select('id, participant_name, participant_email, expires_at')
