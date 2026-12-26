@@ -430,7 +430,7 @@ export function normalizeCustomerOptionCommercialTerms(opt: Pick<CustomerQuoteOp
 
   const packingIsMoqOnly = Boolean(rawPacking && MOQ_ONLY_TEXT_RE.test(rawPacking));
   let resolvedMoq = hasGenuineOptionalValue(rawMoq) ? rawMoq : '';
-  let resolvedPacking = packingIsMoqOnly ? '' : (hasGenuineOptionalValue(rawPacking) ? rawPacking : '');
+  const resolvedPacking = packingIsMoqOnly ? '' : (hasGenuineOptionalValue(rawPacking) ? rawPacking : '');
 
   if (packingIsMoqOnly && (!resolvedMoq || resolvedMoq.toLowerCase() === '500 kg')) {
     resolvedMoq = rawPacking;

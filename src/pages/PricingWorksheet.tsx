@@ -2629,7 +2629,7 @@ export function PricingWorksheet() {
 
     // Ensure alternative make remains preserved
     if (altMake && !isGenericMake(altMake)) {
-      let existingAlt = options.find(o => o.offered_make?.trim().toLowerCase() === altMake.toLowerCase());
+      const existingAlt = options.find(o => o.offered_make?.trim().toLowerCase() === altMake.toLowerCase());
       if (!existingAlt) {
         options.push({
           inquiry_id: row.inquiryId || undefined,
