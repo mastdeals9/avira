@@ -110,22 +110,31 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
       // as external evidence and must not replace the accounting books here.
       setDisplayCurrency('IDR');
 
-      // Get ALL opening balance lines (paginated to prevent silent 1,000-row truncation)
+      // Get ALL opening balance lines (deterministic PK order + paginated to prevent silent 1,000-row truncation)
       const PAGE_SIZE = 1000;
       const openingData: any[] = [];
+      const seenOpeningIds = new Set<string>();
       for (let from = 0; ; from += PAGE_SIZE) {
         const { data: pageRows, error: openingError } = await supabase
           .from('journal_entry_lines')
-          .select('debit, credit, journal_entries!inner(entry_date, is_posted, is_reversed, is_cancelled)')
+          .select('id, debit, credit, journal_entries!inner(entry_date, is_posted, is_reversed, is_cancelled)')
           .eq('account_id', selectedAccount.id)
           .eq('journal_entries.is_posted', true)
           .eq('journal_entries.is_reversed', false)
           .eq('journal_entries.is_cancelled', false)
           .lt('journal_entries.entry_date', dateRange.startDate)
+          .order('id', { ascending: true })
           .range(from, from + PAGE_SIZE - 1);
 
         if (openingError) throw openingError;
-        if (pageRows && pageRows.length > 0) openingData.push(...pageRows);
+        if (pageRows && pageRows.length > 0) {
+          for (const row of pageRows) {
+            if (!seenOpeningIds.has(row.id)) {
+              seenOpeningIds.add(row.id);
+              openingData.push(row);
+            }
+          }
+        }
         if (!pageRows || pageRows.length < PAGE_SIZE) break;
       }
 
@@ -140,8 +149,9 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
 
       setOpeningBalance(opening);
 
-      // Get ALL transactions in date range (paginated to prevent silent 1,000-row truncation)
+      // Get ALL transactions in date range (deterministic PK order + paginated to prevent silent 1,000-row truncation)
       const data: any[] = [];
+      const seenLineIds = new Set<string>();
       for (let from = 0; ; from += PAGE_SIZE) {
         const { data: pageRows, error } = await supabase
           .from('journal_entry_lines')
@@ -164,14 +174,21 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
           .eq('journal_entries.is_cancelled', false)
           .gte('journal_entries.entry_date', dateRange.startDate)
           .lte('journal_entries.entry_date', dateRange.endDate)
-          .order('line_number')
+          .order('id', { ascending: true })
           .range(from, from + PAGE_SIZE - 1);
 
         if (error) {
           console.error('Error loading ledger:', error);
           throw error;
         }
-        if (pageRows && pageRows.length > 0) data.push(...pageRows);
+        if (pageRows && pageRows.length > 0) {
+          for (const row of pageRows) {
+            if (!seenLineIds.has(row.id)) {
+              seenLineIds.add(row.id);
+              data.push(row);
+            }
+          }
+        }
         if (!pageRows || pageRows.length < PAGE_SIZE) break;
       }
 
@@ -179,28 +196,35 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
         const dateA = new Date(a.journal_entries.entry_date).getTime();
         const dateB = new Date(b.journal_entries.entry_date).getTime();
         if (dateA !== dateB) return dateA - dateB;
-        return a.line_number - b.line_number;
+        const jeCmp = String(a.journal_entries.entry_number || '').localeCompare(String(b.journal_entries.entry_number || ''));
+        if (jeCmp !== 0) return jeCmp;
+        if (a.line_number !== b.line_number) return a.line_number - b.line_number;
+        return String(a.id).localeCompare(String(b.id));
       });
 
       const journalIds = Array.from(new Set(sortedData.map((line: any) => line.journal_entries.id)));
       const counterpartByJournal = new Map<string, string>();
       if (journalIds.length > 0) {
-        const { data: counterpartLines, error: counterpartError } = await supabase
-          .from('journal_entry_lines')
-          .select('journal_entry_id, account_id, chart_of_accounts(code, name)')
-          .in('journal_entry_id', journalIds)
-          .neq('account_id', selectedAccount.id)
-          .order('line_number');
-        if (counterpartError) throw counterpartError;
-
         const namesByJournal = new Map<string, string[]>();
-        for (const line of counterpartLines || []) {
-          const account = Array.isArray(line.chart_of_accounts) ? line.chart_of_accounts[0] : line.chart_of_accounts;
-          if (!account) continue;
-          const label = `${account.code} — ${account.name}`;
-          const labels = namesByJournal.get(line.journal_entry_id) || [];
-          if (!labels.includes(label)) labels.push(label);
-          namesByJournal.set(line.journal_entry_id, labels);
+        const CHUNK_SIZE = 200;
+        for (let i = 0; i < journalIds.length; i += CHUNK_SIZE) {
+          const chunk = journalIds.slice(i, i + CHUNK_SIZE);
+          const { data: counterpartLines, error: counterpartError } = await supabase
+            .from('journal_entry_lines')
+            .select('journal_entry_id, account_id, chart_of_accounts(code, name)')
+            .in('journal_entry_id', chunk)
+            .neq('account_id', selectedAccount.id)
+            .order('id', { ascending: true });
+          if (counterpartError) throw counterpartError;
+
+          for (const line of counterpartLines || []) {
+            const account = Array.isArray(line.chart_of_accounts) ? line.chart_of_accounts[0] : line.chart_of_accounts;
+            if (!account) continue;
+            const label = `${account.code} — ${account.name}`;
+            const labels = namesByJournal.get(line.journal_entry_id) || [];
+            if (!labels.includes(label)) labels.push(label);
+            namesByJournal.set(line.journal_entry_id, labels);
+          }
         }
         namesByJournal.forEach((labels, journalId) => counterpartByJournal.set(journalId, labels.join(' / ')));
       }
