@@ -6,7 +6,7 @@ import path from 'path';
 test('1. Migration file structural and accounting contract verification', () => {
   const migrationPath = path.join(
     process.cwd(),
-    'supabase/migrations/20261019140000_invoice_rounding_and_discount_settlement.sql'
+    'supabase/migrations/20261019151827_invoice_rounding_and_discount_settlement.sql'
   );
   assert.ok(fs.existsSync(migrationPath), 'Migration file must exist');
 
