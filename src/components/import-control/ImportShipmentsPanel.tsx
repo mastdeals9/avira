@@ -1087,11 +1087,24 @@ export function ImportShipmentsPanel({
                       <td className="px-3 py-3 text-gray-800 max-w-xs">
                         {prodList.length > 0 ? prodList.join(', ') : <span className="text-gray-400">No items mapped</span>}
                       </td>
-                      <td className="px-3 py-3 tabular-nums whitespace-nowrap">
-                        <span className={st.total > 0 && st.approved === st.total ? 'text-emerald-700 font-semibold' : 'text-gray-800 font-medium'}>
-                          {st.approved}/{st.total}
-                        </span>
-                        {st.awaiting > 0 && <span className="ml-1.5 text-[10px] text-amber-700">({st.awaiting} review)</span>}
+                      <td className="px-3 py-2.5 tabular-nums whitespace-nowrap">
+                        {(() => {
+                          const receivedCount = Math.min(st.total, st.approved + st.awaiting);
+                          const missingCount = Math.max(0, st.total - receivedCount);
+                          return (
+                            <div className="flex flex-col leading-tight">
+                              <span className="text-[11px] font-medium text-gray-900">
+                                Received <span className={receivedCount === st.total && st.total > 0 ? 'text-emerald-700 font-semibold' : 'text-blue-700 font-semibold'}>{receivedCount}/{st.total}</span>
+                              </span>
+                              <span className="text-[10px] text-gray-500 mt-0.5">
+                                Approved <span className={st.total > 0 && st.approved === st.total ? 'text-emerald-700 font-semibold' : 'text-gray-700'}>{st.approved}/{st.total}</span>
+                                {missingCount > 0 && (
+                                  <span className="ml-1.5 text-amber-700 font-medium">· Missing {missingCount}</span>
+                                )}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-3 py-3 tabular-nums text-gray-800 font-medium">{listActionCounts[s.id] || 0}</td>
                       <td className="px-3 py-3 text-gray-600">{listResponsible[s.id] || '—'}</td>

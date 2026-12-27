@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ElementType } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -45,6 +46,7 @@ export function Dashboard() {
   const { t } = useLanguage();
   const { profile } = useAuth();
   const { setCurrentPage } = useNavigation();
+  const navigate = useNavigate();
   const [stats, setStats] = useState<DashboardStats>({
     totalProducts: 0,
     lowStockItems: 0,
@@ -125,9 +127,7 @@ export function Dashboard() {
         pendingExpensesResult,
         pendingPettyCashResult,
         pendingInvoicesResult,
-        overdueInvoicesResult,
         batchesResult,
-        overdueBalancesResult,
         deliveryAlerts,
       ] = await Promise.all([
         supabase.from('products').select('id', { count: 'exact', head: true }).eq('is_active', true),
@@ -165,13 +165,8 @@ export function Dashboard() {
           .eq('approval_status', 'pending_approval'),
         supabase
           .from('sales_invoices')
-          .select('id', { count: 'exact', head: true })
+          .select('id, total_amount, paid_amount, document_status, due_date, payment_status')
           .in('payment_status', ['pending', 'partial']),
-        supabase
-          .from('sales_invoices')
-          .select('id', { count: 'exact', head: true })
-          .in('payment_status', ['pending', 'partial'])
-          .lt('due_date', todayStr),
         supabase
           .from('batches')
           .select('id', { count: 'exact', head: true })
@@ -179,7 +174,6 @@ export function Dashboard() {
           .gt('current_stock', 0)
           .gte('expiry_date', todayStr)
           .lte('expiry_date', in30DaysStr),
-        supabase.rpc('get_overdue_balances'),
         fetchSalesOrderDeliveryAlerts(),
       ]);
 
@@ -188,8 +182,27 @@ export function Dashboard() {
         Number(p.available_quantity ?? p.total_current_stock ?? 0) < Number(p.min_stock_level)
       ).length || 0;
 
-      const overdueAmount = (overdueBalancesResult.data || []).reduce(
-        (sum: number, row: { balance_due: number }) => sum + (Number(row.balance_due) || 0), 0
+      const excludedDocStatuses = new Set(['cancelled', 'draft', 'void', 'voided', 'reversed']);
+      const eligibleOpenInvoices = ((pendingInvoicesResult.data || []) as Array<{
+        id: string;
+        total_amount?: number | null;
+        paid_amount?: number | null;
+        document_status?: string | null;
+        due_date?: string | null;
+      }>).filter((inv) => {
+        const docStatus = String(inv.document_status || 'posted').toLowerCase();
+        if (excludedDocStatuses.has(docStatus)) return false;
+        const bal = Math.max(0, Number(inv.total_amount || 0) - Number(inv.paid_amount || 0));
+        return bal > 0;
+      });
+      const pendingInvoicesCount = eligibleOpenInvoices.length;
+      const overdueEligible = eligibleOpenInvoices.filter(
+        (inv) => Boolean(inv.due_date && inv.due_date < todayStr)
+      );
+      const overdueInvoicesCount = overdueEligible.length;
+      const overdueAmount = overdueEligible.reduce(
+        (sum, inv) => sum + Math.max(0, Number(inv.total_amount || 0) - Number(inv.paid_amount || 0)),
+        0
       );
       const deliveryAlertSummary = summarizeDeliveryAlerts(deliveryAlerts);
 
@@ -207,8 +220,8 @@ export function Dashboard() {
         pendingDeliveryChallans: pendingDCResult.count || 0,
         pendingExpenses: pendingExpensesResult.count || 0,
         pendingPettyCash: pendingPettyCashResult.count || 0,
-        pendingInvoices: pendingInvoicesResult.count || 0,
-        overdueInvoicesCount: overdueInvoicesResult.count || 0,
+        pendingInvoices: pendingInvoicesCount,
+        overdueInvoicesCount,
         overdueInvoicesAmount: overdueAmount,
         deliveryDueSoon: deliveryAlertSummary.dueSoon.length,
         deliveryOverdue: deliveryAlertSummary.overdue.length,
@@ -216,7 +229,7 @@ export function Dashboard() {
 
       setSharedAttentionData({
         arOverdueAmount: overdueAmount,
-        arOverdueCount: overdueInvoicesResult.count || 0,
+        arOverdueCount: overdueInvoicesCount,
         pendingSalesOrdersCount: pendingSalesOrdersResult.count || 0,
         pendingDeliveryChallansCount: pendingDCResult.count || 0,
         pendingExpensesCount: pendingExpensesResult.count || 0,
@@ -262,7 +275,7 @@ export function Dashboard() {
       subtitle: formatCurrency(stats.overdueInvoicesAmount, 'IDR'),
       icon: AlertTriangle,
       color: 'red-gradient',
-      link: 'sales'
+      link: '/finance/receivables?filter=overdue'
     });
     statCards.push({
       title: 'Pending Invoices',
@@ -270,7 +283,7 @@ export function Dashboard() {
       subtitle: 'Awaiting collection',
       icon: FileText,
       color: 'yellow',
-      link: 'sales',
+      link: '/finance/receivables?filter=outstanding',
     });
   }
   if (isAdmin || isSales || isWarehouse || isManager) {
@@ -285,7 +298,7 @@ export function Dashboard() {
         ].filter(Boolean).join(', '),
         icon: AlertTriangle,
         color: stats.deliveryOverdue ? 'red' : 'yellow',
-        link: 'sales-orders'
+        link: '/sales-orders?filter=delivery_alerts'
       });
     }
     const totalApprovals = stats.pendingSalesOrders + stats.pendingDeliveryChallans + stats.pendingExpenses + stats.pendingPettyCash;
@@ -301,7 +314,7 @@ export function Dashboard() {
       subtitle: parts.length ? parts.join(', ') : 'All clear',
       icon: ClipboardCheck,
       color: 'yellow',
-      link: 'sales-orders'
+      link: '/sales-orders?status=pending_approval'
     });
   }
   if (isAdmin || isAccounts || isAuditor) {
@@ -310,7 +323,7 @@ export function Dashboard() {
       value: stats.salesThisMonth,
       icon: TrendingUp,
       color: 'blue',
-      link: 'sales',
+      link: '/sales',
     });
   }
   if (isAdmin || isWarehouse) {
@@ -319,14 +332,14 @@ export function Dashboard() {
       value: stats.lowStockItems,
       icon: AlertTriangle,
       color: 'orange',
-      link: 'stock',
+      link: '/stock?filter=low_stock',
     });
     statCards.push({
       title: t('dashboard.nearExpiry'),
       value: stats.nearExpiryBatches,
       icon: Clock,
       color: 'red',
-      link: 'batches',
+      link: '/batches?filter=expiring_30',
     });
   }
   if (isSales) {
@@ -335,14 +348,14 @@ export function Dashboard() {
       value: stats.pendingFollowUps,
       icon: Clock,
       color: 'orange',
-      link: 'crm',
+      link: '/crm?tab=followups',
     });
     statCards.push({
       title: 'Total Customers',
       value: stats.totalCustomers,
       icon: UserCircle,
       color: 'blue',
-      link: 'customers',
+      link: '/customers',
     });
   }
 
@@ -448,7 +461,11 @@ export function Dashboard() {
                   <div
                     key={index}
                     className={`${colors.bg} rounded-lg shadow-sm border border-gray-100/50 p-2.5 transition-all hover:shadow-md hover:-translate-y-0.5 ${isClickable ? 'cursor-pointer' : ''}`}
-                    onClick={() => card.link && setCurrentPage(card.link)}
+                    onClick={() => {
+                      if (!card.link) return;
+                      if (card.link.startsWith('/')) navigate(card.link);
+                      else setCurrentPage(card.link);
+                    }}
                   >
                     <div className="flex items-center justify-between">
                       <div className="min-w-0 flex-1">

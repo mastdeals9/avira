@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
 import { getLocalDateString } from '../../utils/dateFormat';
-import { useNavigation } from '../../contexts/NavigationContext';
 import { formatCurrency } from '../../utils/currency';
 import {
   Wallet,
@@ -20,6 +20,12 @@ import {
   Building2,
 } from 'lucide-react';
 
+interface CurrencyBucket {
+  currency: string;
+  amount: number;
+  count: number;
+}
+
 interface AttentionData {
   bcaIdrBalance: number;
   bcaUsdBalance: number;
@@ -27,7 +33,7 @@ interface AttentionData {
   arOverdueCount: number;
   arOverdueAmount: number;
   apDueCount: number;
-  apDueAmount: number;
+  apByCurrency: CurrencyBucket[];
   inventoryValuation: number;
   expiring90dCount: number;
   openImportReqsCount: number;
@@ -53,8 +59,10 @@ interface OwnerAttentionDashboardProps {
   sharedData?: OwnerAttentionSharedData;
 }
 
+const EXCLUDED_DOC_STATUSES = new Set(['cancelled', 'draft', 'void', 'voided', 'reversed']);
+
 export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = ({ sharedData }) => {
-  const { setCurrentPage } = useNavigation();
+  const navigate = useNavigate();
   const [data, setData] = useState<AttentionData | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -71,7 +79,6 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
       const [
         bankBalancesRes,
         pettyCashRes,
-        arOverdueBalancesRes,
         arOverdueInvoicesRes,
         apInvoicesRes,
         inventoryValuationRes,
@@ -87,21 +94,19 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
       ] = await Promise.all([
         supabase.rpc('get_bank_account_balances', { p_as_of_date: todayStr }),
         supabase.rpc('get_petty_cash_balance'),
-        useShared && sharedData.arOverdueAmount !== undefined
+        useShared && sharedData.arOverdueAmount !== undefined && sharedData.arOverdueCount !== undefined
           ? Promise.resolve({ data: null })
-          : supabase.rpc('get_overdue_balances'),
-        useShared && sharedData.arOverdueCount !== undefined
-          ? Promise.resolve({ count: sharedData.arOverdueCount })
           : supabase
               .from('sales_invoices')
-              .select('id', { count: 'exact', head: true })
+              .select('id, total_amount, paid_amount, document_status, payment_status, due_date')
               .in('payment_status', ['pending', 'partial'])
               .lt('due_date', todayStr),
         supabase
           .from('purchase_invoices')
-          .select('id, balance_amount, total_amount, paid_amount')
+          .select('id, currency, balance_amount, total_amount, paid_amount, status')
           .gt('balance_amount', 0)
-          .neq('status', 'paid'),
+          .neq('status', 'paid')
+          .neq('status', 'cancelled'),
         Promise.all([
           supabase
             .from('batches')
@@ -183,19 +188,58 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
       // Calculate Petty Cash
       const pettyCash = Number(pettyCashRes.data) || 0;
 
-      // Calculate AR Overdue
-      const arOverdueAmount = (useShared && sharedData.arOverdueAmount !== undefined)
-        ? sharedData.arOverdueAmount
-        : (arOverdueBalancesRes.data || []).reduce(
-            (sum: number, row: { balance_due: number }) => sum + (Number(row.balance_due) || 0),
-            0
-          );
+      // Calculate AR Overdue from active non-cancelled, non-draft positive-balance invoices
+      let arOverdueCount = 0;
+      let arOverdueAmount = 0;
+      if (useShared && sharedData.arOverdueAmount !== undefined && sharedData.arOverdueCount !== undefined) {
+        arOverdueCount = sharedData.arOverdueCount;
+        arOverdueAmount = sharedData.arOverdueAmount;
+      } else {
+        for (const row of (arOverdueInvoicesRes.data || []) as Array<{
+          total_amount?: number | null;
+          paid_amount?: number | null;
+          document_status?: string | null;
+        }>) {
+          const docStatus = String(row.document_status || 'posted').toLowerCase();
+          if (EXCLUDED_DOC_STATUSES.has(docStatus)) continue;
+          const bal = Math.max(0, Number(row.total_amount || 0) - Number(row.paid_amount || 0));
+          if (bal <= 0) continue;
+          arOverdueCount += 1;
+          arOverdueAmount += bal;
+        }
+      }
 
-      // Calculate AP Due
-      const apDueAmount = (apInvoicesRes.data || []).reduce(
-        (sum: number, row: any) => sum + (Number(row.balance_amount) || (Number(row.total_amount) - Number(row.paid_amount || 0))),
-        0
-      );
+      // Calculate AP Due strictly separated by native currency (NEVER add USD + IDR directly)
+      const apBucketMap = new Map<string, CurrencyBucket>();
+      let apDueCount = 0;
+      for (const row of (apInvoicesRes.data || []) as Array<{
+        currency?: string | null;
+        balance_amount?: number | null;
+        total_amount?: number | null;
+        paid_amount?: number | null;
+        status?: string | null;
+      }>) {
+        const status = String(row.status || '').toLowerCase();
+        if (EXCLUDED_DOC_STATUSES.has(status) || status === 'paid') continue;
+        const bal =
+          row.balance_amount != null
+            ? Number(row.balance_amount)
+            : Math.max(0, Number(row.total_amount || 0) - Number(row.paid_amount || 0));
+        if (!(bal > 0)) continue;
+        const cur = String(row.currency || 'IDR').toUpperCase();
+        const prev = apBucketMap.get(cur) || { currency: cur, amount: 0, count: 0 };
+        prev.amount += bal;
+        prev.count += 1;
+        apBucketMap.set(cur, prev);
+        apDueCount += 1;
+      }
+      const apByCurrency = Array.from(apBucketMap.values()).sort((a, b) => {
+        if (a.currency === 'IDR') return -1;
+        if (b.currency === 'IDR') return 1;
+        if (a.currency === 'USD') return -1;
+        if (b.currency === 'USD') return 1;
+        return a.currency.localeCompare(b.currency);
+      });
 
       // Calculate Inventory Value
       const totalInventoryVal = (inventoryValuationRes.data || []).reduce(
@@ -208,10 +252,10 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
         bcaIdrBalance: bcaIdr,
         bcaUsdBalance: bcaUsd,
         pettyCashBalance: pettyCash,
-        arOverdueCount: (useShared && sharedData.arOverdueCount !== undefined) ? sharedData.arOverdueCount : (arOverdueInvoicesRes.count || 0),
+        arOverdueCount,
         arOverdueAmount,
-        apDueCount: apInvoicesRes.data?.length || 0,
-        apDueAmount,
+        apDueCount,
+        apByCurrency,
         inventoryValuation: totalInventoryVal,
         expiring90dCount: expiringBatchesRes.count || 0,
         openImportReqsCount: importReqsRes.count || 0,
@@ -287,7 +331,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3.5 mb-3 sm:mb-5">
         {/* 1. Cash & Bank Balances */}
         <div
-          onClick={() => setCurrentPage('finance')}
+          onClick={() => navigate('/finance/bank-ledger')}
           className="cursor-pointer group relative bg-gradient-to-br from-slate-50 to-emerald-50/40 p-2.5 sm:p-4 rounded-xl border border-emerald-100/80 hover:border-emerald-300 hover:shadow-md transition"
         >
           <div className="flex items-center justify-between text-[11px] sm:text-xs font-semibold text-emerald-900 mb-1.5 sm:mb-2">
@@ -310,7 +354,10 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
                 ${data.bcaUsdBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
               </span>
             </div>
-            <div className="flex items-baseline justify-between pt-1 border-t border-emerald-100/60 text-[9px] sm:text-[10px]">
+            <div
+              onClick={(e) => { e.stopPropagation(); navigate('/finance/petty-cash'); }}
+              className="flex items-baseline justify-between pt-1 border-t border-emerald-100/60 text-[9px] sm:text-[10px] hover:underline"
+            >
               <span className="text-slate-500 truncate">Petty Cash:</span>
               <span className="font-mono font-medium text-slate-700 truncate">
                 {formatCurrency(data.pettyCashBalance, 'IDR')}
@@ -321,7 +368,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
 
         {/* 2. AR Overdue (Receivables) */}
         <div
-          onClick={() => setCurrentPage('finance')}
+          onClick={() => navigate('/finance/receivables?filter=overdue')}
           className={`cursor-pointer group relative p-2.5 sm:p-4 rounded-xl border transition ${
             data.arOverdueCount > 0
               ? 'bg-gradient-to-br from-rose-50/50 to-amber-50/40 border-rose-200 hover:border-rose-400 hover:shadow-md'
@@ -352,9 +399,9 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
           </div>
         </div>
 
-        {/* 3. A/P Outstanding (Payables) */}
+        {/* 3. A/P Outstanding (Payables) — native currencies strictly separated */}
         <div
-          onClick={() => setCurrentPage('finance')}
+          onClick={() => navigate('/finance/payables?filter=outstanding')}
           className="cursor-pointer group relative bg-gradient-to-br from-slate-50 to-blue-50/40 p-2.5 sm:p-4 rounded-xl border border-blue-100 hover:border-blue-300 hover:shadow-md transition"
         >
           <div className="flex items-center justify-between text-[11px] sm:text-xs font-semibold text-blue-900 mb-1.5 sm:mb-2">
@@ -366,12 +413,27 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
               {data.apDueCount} bills
             </span>
           </div>
-          <div className="mt-1 sm:mt-2">
-            <div className="text-sm sm:text-lg font-bold font-mono text-slate-900 truncate">
-              {formatCurrency(data.apDueAmount, 'IDR')}
-            </div>
-            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 sm:mt-1 flex items-center justify-between">
-              <span className="truncate">Unpaid bills</span>
+          <div className="mt-1 space-y-0.5">
+            {data.apByCurrency.length === 0 ? (
+              <div className="text-sm sm:text-lg font-bold font-mono text-slate-900 truncate">
+                {formatCurrency(0, 'IDR')}
+              </div>
+            ) : (
+              data.apByCurrency.map((b) => (
+                <div key={b.currency} className="flex items-baseline justify-between gap-1">
+                  <span className="text-[10px] text-slate-500 font-medium shrink-0">
+                    {b.currency} ({b.count}):
+                  </span>
+                  <span className="text-xs sm:text-sm font-bold font-mono text-slate-900 truncate">
+                    {b.currency === 'USD'
+                      ? `$${b.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                      : formatCurrency(b.amount, b.currency)}
+                  </span>
+                </div>
+              ))
+            )}
+            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 pt-0.5 flex items-center justify-between">
+              <span className="truncate">Purchase invoices · native currency</span>
               <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-slate-400 group-hover:text-blue-600 transition group-hover:translate-x-0.5 shrink-0" />
             </div>
           </div>
@@ -379,7 +441,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
 
         {/* 4. Total Inventory Value */}
         <div
-          onClick={() => setCurrentPage('batches')}
+          onClick={() => navigate('/batches')}
           className="cursor-pointer group relative bg-gradient-to-br from-slate-50 to-indigo-50/40 p-2.5 sm:p-4 rounded-xl border border-indigo-100 hover:border-indigo-300 hover:shadow-md transition"
         >
           <div className="flex items-center justify-between text-[11px] sm:text-xs font-semibold text-indigo-900 mb-1.5 sm:mb-2">
@@ -407,7 +469,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 mb-3 sm:mb-5">
         {/* Expiring Stock < 90 Days */}
         <div
-          onClick={() => setCurrentPage('batches')}
+          onClick={() => navigate('/batches?filter=expiring_90')}
           className="cursor-pointer group p-3 rounded-lg border border-slate-200 bg-white hover:border-amber-300 hover:bg-amber-50/20 transition flex items-center justify-between"
         >
           <div className="flex items-center gap-2.5">
@@ -426,7 +488,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
 
         {/* Open Import Requirements */}
         <div
-          onClick={() => setCurrentPage('import-requirements')}
+          onClick={() => navigate('/import-requirements?filter=open')}
           className="cursor-pointer group p-3 rounded-lg border border-slate-200 bg-white hover:border-cyan-300 hover:bg-cyan-50/20 transition flex items-center justify-between"
         >
           <div className="flex items-center gap-2.5">
@@ -445,7 +507,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
 
         {/* DC Waiting for Sales Invoice */}
         <div
-          onClick={() => setCurrentPage('delivery-challans')}
+          onClick={() => navigate('/delivery-challan?filter=unbilled')}
           className="cursor-pointer group p-3 rounded-lg border border-slate-200 bg-white hover:border-purple-300 hover:bg-purple-50/20 transition flex items-center justify-between"
         >
           <div className="flex items-center gap-2.5">
@@ -464,7 +526,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
 
         {/* Unreconciled Bank Statement Lines */}
         <div
-          onClick={() => setCurrentPage('finance')}
+          onClick={() => navigate('/finance/bank-reconciliation?filter=unmatched')}
           className="cursor-pointer group p-3 rounded-lg border border-slate-200 bg-white hover:border-amber-300 hover:bg-amber-50/20 transition flex items-center justify-between"
         >
           <div className="flex items-center gap-2.5">
@@ -493,7 +555,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
-            onClick={() => setCurrentPage('sales-orders')}
+            onClick={() => navigate('/sales-orders?status=pending_approval')}
             className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1.5 ${
               data.pendingSalesOrdersCount > 0
                 ? 'bg-blue-100 text-blue-800 hover:bg-blue-200'
@@ -505,7 +567,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
           </button>
 
           <button
-            onClick={() => setCurrentPage('delivery-challans')}
+            onClick={() => navigate('/delivery-challan?status=pending_approval')}
             className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1.5 ${
               data.pendingDeliveryChallansCount > 0
                 ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
@@ -517,7 +579,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
           </button>
 
           <button
-            onClick={() => setCurrentPage('finance')}
+            onClick={() => navigate('/finance/expenses?filter=pending')}
             className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1.5 ${
               data.pendingExpensesCount > 0
                 ? 'bg-purple-100 text-purple-800 hover:bg-purple-200'
@@ -529,7 +591,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
           </button>
 
           <button
-            onClick={() => setCurrentPage('finance')}
+            onClick={() => navigate('/finance/petty-cash?filter=pending')}
             className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1.5 ${
               data.pendingPettyCashCount > 0
                 ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
@@ -541,7 +603,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
           </button>
 
           <button
-            onClick={() => setCurrentPage('material-returns')}
+            onClick={() => navigate('/material-returns?status=pending')}
             className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1.5 ${
               data.pendingMaterialReturnsCount > 0
                 ? 'bg-rose-100 text-rose-800 hover:bg-rose-200'
