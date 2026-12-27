@@ -17,8 +17,11 @@ export interface ContentExtractionResult extends ExtractedDocFields {
   page_count: number;
   pages_processed: number;
   truncated: boolean;
+  has_more_pages?: boolean;
+  next_start_page?: number | null;
+  page_range_processed?: { start: number; end: number };
   raw_text_excerpt: string;
-  extraction_method: 'pdfjs_dist' | 'pdf_stream_fallback' | 'gemini_ocr_ai' | 'openai_ocr_ai' | 'pending_ocr_no_key' | 'queued_for_extraction';
+  extraction_method: 'pdfjs_dist' | 'pdfjs_dist_chunked' | 'pdf_stream_fallback' | 'gemini_ocr_ai' | 'openai_ocr_ai' | 'pending_ocr_no_key' | 'queued_for_extraction';
   extraction_status: 'pending_review';
   retry_eligible: boolean;
   extraction_error: string | null;
@@ -140,8 +143,18 @@ function extractTextOperators(streamText: string): string {
  */
 async function extractWithPdfJs(
   pdfBytes: Uint8Array,
+  startPage = 1,
   maxPages = 200,
-): Promise<{ text: string; pageCount: number; pagesProcessed: number; truncated: boolean } | null> {
+): Promise<{
+  text: string;
+  pageCount: number;
+  pagesProcessed: number;
+  startPage: number;
+  endPage: number;
+  nextStartPage: number | null;
+  hasMore: boolean;
+  truncated: boolean;
+} | null> {
   try {
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
     const loadingTask = pdfjs.getDocument({
@@ -151,20 +164,27 @@ async function extractWithPdfJs(
       verbosity: 0,
     });
     const doc = await loadingTask.promise;
-    const limit = Math.min(doc.numPages, Math.max(1, maxPages));
+    const safeStart = Math.max(1, Math.min(startPage, doc.numPages));
+    const endPage = Math.min(doc.numPages, safeStart + Math.max(1, maxPages) - 1);
     const pages: string[] = [];
-    for (let i = 1; i <= limit; i += 1) {
+    for (let i = safeStart; i <= endPage; i += 1) {
       const page = await doc.getPage(i);
       const content = await page.getTextContent();
       const line = (content.items as Array<{ str?: string }>).map((it) => it.str || '').join(' ');
       if (line.trim()) pages.push(line.replace(/\s+/g, ' ').trim());
       page.cleanup();
     }
+    const hasMore = endPage < doc.numPages;
+    await doc.destroy().catch(() => {});
     return {
       text: pages.join('\n'),
       pageCount: doc.numPages,
-      pagesProcessed: limit,
-      truncated: doc.numPages > limit,
+      pagesProcessed: endPage - safeStart + 1,
+      startPage: safeStart,
+      endPage,
+      nextStartPage: hasMore ? endPage + 1 : null,
+      hasMore,
+      truncated: false,
     };
   } catch {
     return null;
@@ -300,10 +320,11 @@ async function runOpenAiOcrFallback(params: {
   filename: string;
   mimeType: string;
   bytes: Uint8Array;
+  base64Data?: string;
   openaiApiKey: string;
   fetchFn: typeof fetch;
 }): Promise<{ text: string; model: string | null; error: string | null; retryEligible: boolean }> {
-  const b64 = bytesToBase64(params.bytes);
+  const b64 = params.base64Data || bytesToBase64(params.bytes);
   const mime = params.mimeType || (params.filename.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
   const isImage = mime.startsWith('image/');
   const promptText =
@@ -376,26 +397,39 @@ export async function extractAndAnalyzeDocumentBytes(params: {
   geminiApiKey?: string;
   openaiApiKey?: string;
   fetchFn?: typeof fetch;
+  startPage?: number;
+  maxPagesPerChunk?: number;
+  previousText?: string;
 }): Promise<ContentExtractionResult> {
   const fetchFn = params.fetchFn || fetch;
+  const startPage = Math.max(1, params.startPage || 1);
+  const maxPagesPerChunk = params.maxPagesPerChunk ? Math.max(1, params.maxPagesPerChunk) : 200;
   let finalText = '';
   let pageCount = 1;
   let pagesProcessed = 1;
   let truncated = false;
+  let hasMorePages = false;
+  let nextStartPage: number | null = null;
+  let pageRangeProcessed: { start: number; end: number } | undefined;
   let method: ContentExtractionResult['extraction_method'] = 'pdfjs_dist';
   let ocrProvider: ContentExtractionResult['ocr_provider'] = 'native_pdf';
   let retryEligible = false;
   let extractionError: string | null = null;
   let ocrModelUsed: string | null = null;
+  let cachedBase64: string | undefined;
 
   if (params.mimeType === 'application/pdf' || params.filename.toLowerCase().endsWith('.pdf')) {
-    const pdfJsRes = await extractWithPdfJs(params.bytes);
+    const pdfJsRes = await extractWithPdfJs(params.bytes, startPage, maxPagesPerChunk);
     if (pdfJsRes) {
-      finalText = pdfJsRes.text;
+      const merged = [params.previousText?.trim(), pdfJsRes.text.trim()].filter(Boolean).join('\n');
+      finalText = merged;
       pageCount = pdfJsRes.pageCount;
       pagesProcessed = pdfJsRes.pagesProcessed;
       truncated = pdfJsRes.truncated;
-      method = 'pdfjs_dist';
+      hasMorePages = pdfJsRes.hasMore;
+      nextStartPage = pdfJsRes.nextStartPage;
+      pageRangeProcessed = { start: pdfJsRes.startPage, end: pdfJsRes.endPage };
+      method = hasMorePages ? 'pdfjs_dist_chunked' : 'pdfjs_dist';
     } else {
       finalText = await extractPdfTextFromBytes(params.bytes);
       method = 'pdf_stream_fallback';
@@ -405,8 +439,9 @@ export async function extractAndAnalyzeDocumentBytes(params: {
   }
 
   // Fallback 1: Gemini Vision OCR using automatic model discovery.
+  // Skip AI fallback while intermediate PDF text chunks are still pending.
   const errors: string[] = [];
-  if (finalText.trim().length < 20 && params.geminiApiKey) {
+  if (!hasMorePages && finalText.trim().length < 20 && params.geminiApiKey) {
     let candidateModels: string[] = [];
     try {
       candidateModels = await discoverSupportedGeminiModels(params.geminiApiKey, fetchFn);
@@ -417,7 +452,8 @@ export async function extractAndAnalyzeDocumentBytes(params: {
     }
 
     if (candidateModels.length > 0) {
-      const b64 = bytesToBase64(params.bytes);
+      cachedBase64 = bytesToBase64(params.bytes);
+      const b64 = cachedBase64;
       for (const model of candidateModels.slice(0, 2)) {
         try {
           const res = await fetchFn(
@@ -464,11 +500,13 @@ export async function extractAndAnalyzeDocumentBytes(params: {
   }
 
   // Fallback 2: Automatic OpenAI OCR when Gemini fails or is unavailable
-  if (finalText.trim().length < 20 && params.openaiApiKey) {
+  if (!hasMorePages && finalText.trim().length < 20 && params.openaiApiKey) {
+    if (!cachedBase64) cachedBase64 = bytesToBase64(params.bytes);
     const oai = await runOpenAiOcrFallback({
       filename: params.filename,
       mimeType: params.mimeType,
       bytes: params.bytes,
+      base64Data: cachedBase64,
       openaiApiKey: params.openaiApiKey,
       fetchFn,
     });
@@ -517,6 +555,9 @@ export async function extractAndAnalyzeDocumentBytes(params: {
     page_count: pageCount,
     pages_processed: pagesProcessed,
     truncated,
+    has_more_pages: hasMorePages,
+    next_start_page: nextStartPage,
+    ...(pageRangeProcessed ? { page_range_processed: pageRangeProcessed } : {}),
     raw_text_excerpt: finalText.slice(0, 1200),
     extraction_method: method,
     extraction_status: 'pending_review',

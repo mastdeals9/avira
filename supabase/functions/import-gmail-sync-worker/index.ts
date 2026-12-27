@@ -322,12 +322,13 @@ Deno.serve(async (req: Request) => {
         original_filename: string;
         mime_type: string | null;
         file_sha256: string;
+        extracted_fields?: Record<string, unknown> | null;
       }> = [];
 
       if (extractionId) {
         const { data: extRow, error: extLoadErr } = await supabase
           .from('import_attachment_extractions')
-          .select('id, universal_document_id, universal_document_version_id, original_filename, mime_type, file_sha256')
+          .select('id, universal_document_id, universal_document_version_id, original_filename, mime_type, file_sha256, extracted_fields')
           .eq('id', extractionId)
           .maybeSingle();
         if (extLoadErr || !extRow) return json({ ok: false, error: 'Extraction record not found' }, 404);
@@ -335,8 +336,8 @@ Deno.serve(async (req: Request) => {
       } else {
         const { data: queueRows, error: qErr } = await supabase
           .from('import_attachment_extractions')
-          .select('id, universal_document_id, universal_document_version_id, original_filename, mime_type, file_sha256')
-          .or('extraction_status.eq.failed,extracted_fields->>extraction_method.eq.queued_for_extraction,extracted_fields->>extraction_method.eq.pending_ocr_no_key,extracted_fields->>extraction_error.not.is.null')
+          .select('id, universal_document_id, universal_document_version_id, original_filename, mime_type, file_sha256, extracted_fields')
+          .or('extraction_status.eq.failed,extracted_fields->>extraction_method.eq.queued_for_extraction,extracted_fields->>extraction_method.eq.pdfjs_dist_chunked,extracted_fields->>extraction_method.eq.pending_ocr_no_key,extracted_fields->>extraction_error.not.is.null')
           .order('created_at', { ascending: true })
           .limit(batchLimit);
         if (qErr) return json({ ok: false, error: qErr.message }, 500);
@@ -347,6 +348,17 @@ Deno.serve(async (req: Request) => {
       let failedCount = 0;
 
       for (const extRow of targets) {
+        const prevFields = (extRow.extracted_fields || {}) as Record<string, unknown>;
+        const prevRetryCount = Number(prevFields.retry_count || 0);
+        const startPage = Math.max(1, Number(prevFields.next_start_page || 1));
+        const previousText = typeof prevFields.raw_text_excerpt === 'string' && startPage > 1
+          ? prevFields.raw_text_excerpt
+          : '';
+        const MAX_OCR_RETRIES = 3;
+        if (!extractionId && prevRetryCount >= MAX_OCR_RETRIES && prevFields.retry_eligible === false) {
+          results.push({ id: extRow.id, ok: false, filename: extRow.original_filename, skipped: true, reason: 'max_retries_reached' });
+          continue;
+        }
         const storagePath = `import-control/sha256/${extRow.file_sha256}`;
         const { data: fileBlob, error: dlErr } = await supabase.storage.from('documents').download(storagePath);
         if (dlErr || !fileBlob) {
@@ -354,7 +366,12 @@ Deno.serve(async (req: Request) => {
           results.push({ id: extRow.id, ok: false, filename: extRow.original_filename, error: `Stored file unavailable: ${dlErr?.message || storagePath}` });
           await supabase.from('import_attachment_extractions').update({
             extraction_status: 'failed',
-            extracted_fields: { extraction_method: 'pending_ocr_no_key', extraction_error: `Stored file unavailable: ${dlErr?.message || storagePath}`, retry_eligible: true },
+            extracted_fields: {
+              extraction_method: 'pending_ocr_no_key',
+              extraction_error: `Stored file unavailable: ${dlErr?.message || storagePath}`,
+              retry_count: prevRetryCount + 1,
+              retry_eligible: prevRetryCount + 1 < MAX_OCR_RETRIES,
+            },
           }).eq('id', extRow.id);
           continue;
         }
@@ -365,30 +382,35 @@ Deno.serve(async (req: Request) => {
           bytes,
           geminiApiKey: geminiKey,
           openaiApiKey: openaiKey,
+          startPage,
+          maxPagesPerChunk: Math.min(Math.max(Number(body.maxPagesPerChunk || 10), 1), 25),
+          previousText,
         });
 
-        const failedOcr = Boolean(extracted.extraction_error) && extracted.raw_text_excerpt.trim().length < 20;
+        const failedOcr = !extracted.has_more_pages && Boolean(extracted.extraction_error) && extracted.raw_text_excerpt.trim().length < 20;
         if (failedOcr) failedCount += 1;
+        const payloadWithCheckpoint = {
+          ...extracted,
+          retry_count: failedOcr ? prevRetryCount + 1 : prevRetryCount,
+          retry_eligible: failedOcr ? (extracted.retry_eligible && prevRetryCount + 1 < MAX_OCR_RETRIES) : false,
+        };
 
         // Retry once with a JSON-sanitized payload if Postgres rejects the
         // serialization (unpaired surrogates / NUL from AI OCR output).
-        let sanitizedExtracted: typeof extracted = extracted;
+        let sanitizedExtracted: typeof payloadWithCheckpoint = payloadWithCheckpoint;
         let updErr: { message: string } | null = null;
         const updRes = await supabase
           .from('import_attachment_extractions')
           .update({
-            detected_document_type: extracted.document_type,
-            extracted_fields: extracted,
-            confidence: extracted.confidence,
+            detected_document_type: payloadWithCheckpoint.document_type,
+            extracted_fields: payloadWithCheckpoint,
+            confidence: payloadWithCheckpoint.confidence,
             extraction_status: failedOcr ? 'failed' : 'pending_review',
           })
           .eq('id', extRow.id);
         updErr = updRes.error;
         if (updErr && /Unicode escape|unicode/i.test(updErr.message)) {
-          // Serialized JSON contains characters Postgres jsonb rejects
-          // (unpaired surrogates, \u0000). Strip them from the serialized
-          // form and retry once.
-          const safeJson = JSON.stringify(extracted)
+          const safeJson = JSON.stringify(payloadWithCheckpoint)
             .replace(/\\u0000/g, '')
             .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
           const cleanFields = JSON.parse(safeJson);

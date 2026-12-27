@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import {
   extractAndAnalyzeDocumentBytes,
   extractPdfTextFromBytes,
@@ -64,6 +65,59 @@ test('extractAndAnalyzeDocumentBytes invokes Gemini Vision OCR for scanned PDF w
   assert.equal(res.document_type, 'GMP');
   assert.equal(res.expiry_date, '2027-12-31');
   assert.equal(res.extraction_status, 'pending_review');
+});
+
+test('page-level resumable extraction checkpoints a 30-page PDF across 3 chunks', async () => {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let i = 1; i <= 30; i += 1) {
+    const p = doc.addPage([400, 200]);
+    const text = i === 30
+      ? 'FINAL CERTIFICATE OF ANALYSIS Page 30 Batch FINAL-30'
+      : `Pharmaceutical Import Dossier Page ${i}`;
+    p.drawText(text, { x: 20, y: 120, size: 12, font });
+  }
+  const bytes = new Uint8Array(await doc.save());
+
+  const chunk1 = await extractAndAnalyzeDocumentBytes({
+    filename: 'dossier-30p.pdf',
+    mimeType: 'application/pdf',
+    bytes,
+    startPage: 1,
+    maxPagesPerChunk: 10,
+  });
+  assert.equal(chunk1.page_count, 30);
+  assert.equal(chunk1.has_more_pages, true);
+  assert.equal(chunk1.next_start_page, 11);
+  assert.equal(chunk1.extraction_method, 'pdfjs_dist_chunked');
+  assert.deepEqual(chunk1.page_range_processed, { start: 1, end: 10 });
+
+  const chunk2 = await extractAndAnalyzeDocumentBytes({
+    filename: 'dossier-30p.pdf',
+    mimeType: 'application/pdf',
+    bytes,
+    startPage: chunk1.next_start_page,
+    maxPagesPerChunk: 10,
+    previousText: chunk1.raw_text_excerpt,
+  });
+  assert.equal(chunk2.has_more_pages, true);
+  assert.equal(chunk2.next_start_page, 21);
+  assert.deepEqual(chunk2.page_range_processed, { start: 11, end: 20 });
+
+  const chunk3 = await extractAndAnalyzeDocumentBytes({
+    filename: 'dossier-30p.pdf',
+    mimeType: 'application/pdf',
+    bytes,
+    startPage: chunk2.next_start_page,
+    maxPagesPerChunk: 10,
+    previousText: chunk2.raw_text_excerpt,
+  });
+  assert.equal(chunk3.has_more_pages, false);
+  assert.equal(chunk3.next_start_page, null);
+  assert.equal(chunk3.extraction_method, 'pdfjs_dist');
+  assert.deepEqual(chunk3.page_range_processed, { start: 21, end: 30 });
+  assert.match(chunk3.raw_text_excerpt, /FINAL-30/);
+  assert.equal(chunk3.extraction_status, 'pending_review');
 });
 
 test('automatic OpenAI OCR fallback triggers when Gemini fails and records ocr_provider', async () => {
