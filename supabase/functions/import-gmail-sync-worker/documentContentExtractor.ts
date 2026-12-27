@@ -285,9 +285,15 @@ function extractStructuredFieldsByType(docType: string, text: string): Record<st
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
-  let bin = '';
-  for (let i = 0; i < bytes.byteLength; i += 1) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
+  // Chunked encoding avoids allocating millions of intermediate strings
+  // inside memory-constrained Supabase Edge Functions (prevents HTTP 546 OOM).
+  const CHUNK_SIZE = 0x8000; // 32 KB
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += CHUNK_SIZE) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.byteLength));
+    parts.push(String.fromCharCode(...slice));
+  }
+  return btoa(parts.join(''));
 }
 
 async function runOpenAiOcrFallback(params: {

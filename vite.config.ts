@@ -24,6 +24,10 @@ export default defineConfig(({ mode }) => {
       exclude: ['lucide-react'],
     },
     build: {
+      // Lower peak memory usage in constrained CI / Bolt build sandboxes
+      // without changing any runtime application behavior.
+      sourcemap: false,
+      reportCompressedSize: false,
       rollupOptions: {
         output: {
           manualChunks(id) {
@@ -36,6 +40,15 @@ export default defineConfig(({ mode }) => {
             }
             if (id.includes('/lucide-react/')) {
               return 'vendor-icons';
+            }
+            if (id.includes('/exceljs/') || id.includes('/xlsx/')) {
+              return 'vendor-excel';
+            }
+            if (id.includes('/jspdf/') || id.includes('/pdf-lib/') || id.includes('/pdfjs-dist/') || id.includes('/html2canvas/')) {
+              return 'vendor-pdf';
+            }
+            if (id.includes('/recharts/') || id.includes('/d3-')) {
+              return 'vendor-charts';
             }
           },
         },
