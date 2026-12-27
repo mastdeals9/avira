@@ -259,6 +259,12 @@ button {
     white-space: nowrap;
   }
 
+  .finance-ui table tbody td button {
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
   .finance-ui button.finance-icon-button {
     width: 38px;
     padding-left: 0 !important;
@@ -281,6 +287,36 @@ button {
 
   .finance-ui table tbody td {
     min-height: 44px;
+  }
+
+  @media (min-width: 1024px) {
+    .finance-ui button:not(.no-compact) {
+      min-height: 30px;
+    }
+
+    .finance-ui button.finance-icon-button {
+      width: 30px;
+    }
+
+    .finance-ui input:not([type='checkbox']):not([type='radio']):not([type='file']),
+    .finance-ui select {
+      min-height: 32px;
+    }
+
+    .finance-ui table thead th {
+      min-height: 30px;
+      padding-top: 5px;
+      padding-bottom: 5px;
+      font-size: 12px;
+    }
+
+    .finance-ui table tbody td {
+      min-height: 29px;
+      padding-top: 4px;
+      padding-bottom: 4px;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
   }
 
   .finance-ui .finance-badge {

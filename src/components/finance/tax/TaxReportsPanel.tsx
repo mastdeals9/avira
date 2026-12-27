@@ -448,25 +448,29 @@ export function TaxReportsPanel() {
   const [reportId, setReportId] = useState<ReportId>('ppn_payable');
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const activeReport = useMemo(() => REPORTS.find(r => r.id === reportId)!, [reportId]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setLoadError(null);
     fetchReport(reportId, dateRange.startDate, dateRange.endDate)
       .then(data => {
         if (!cancelled) setRows(data);
       })
-      .catch(err => {
+      .catch((err: any) => {
         if (!cancelled) {
           console.error(err);
           setRows([]);
+          setLoadError(err?.message || 'Failed to load tax report. Please retry.');
         }
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [reportId, dateRange.startDate, dateRange.endDate]);
+  }, [reportId, dateRange.startDate, dateRange.endDate, reloadKey]);
 
   const columns = useMemo(() => {
     if (rows.length === 0) return [];
@@ -541,20 +545,33 @@ export function TaxReportsPanel() {
         <div className="flex items-center gap-1.5">
           <button
             onClick={exportExcel}
-            disabled={rows.length === 0}
+            disabled={loading || !!loadError || rows.length === 0}
             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border rounded-md hover:bg-gray-50 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" /> Excel
           </button>
           <button
             onClick={exportPdf}
-            disabled={rows.length === 0}
+            disabled={loading || !!loadError || rows.length === 0}
             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border rounded-md hover:bg-gray-50 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" /> PDF
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="bg-red-50 border border-red-200 rounded-lg px-3 py-2 flex items-center justify-between gap-3 text-xs text-red-800">
+          <span><strong>Unable to load tax report:</strong> {loadError}</span>
+          <button
+            type="button"
+            onClick={() => setReloadKey((k) => k + 1)}
+            className="px-2.5 py-1 rounded bg-red-600 text-white font-medium hover:bg-red-700 shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-[240px_1fr] gap-2">
         <SectionCard className="overflow-hidden p-0">

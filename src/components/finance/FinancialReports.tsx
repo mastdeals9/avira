@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { Download, ChevronDown, ChevronRight, Printer } from 'lucide-react';
 import { useFinance } from '../../contexts/FinanceContext';
@@ -36,6 +36,9 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
   const { dateRange } = useFinance();
   const [reportType, setReportType] = useState<ReportType>(initialReport);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
   const [companyName, setCompanyName] = useState('PT. Shubham Anzen Pharma Jaya');
   const [usdRate, setUsdRate] = useState<number>(16000);
   const [usdRateInput, setUsdRateInput] = useState<string>('16000');
@@ -98,7 +101,9 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
   };
 
   const loadReport = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    setLoadError(null);
     try {
       const [periodRes, openingRes] = await Promise.all([
         supabase.rpc('get_trial_balance', {
@@ -149,10 +154,18 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
           });
         }
       }
-    } catch (err) {
+      if (seq !== loadSeqRef.current) return;
+      setLastRefreshedAt(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }));
+    } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       console.error('Error loading financial report:', err);
+      setOpeningTB([]);
+      setPeriodTB([]);
+      setBalanceSheetData([]);
+      setDetailedPnL(null);
+      setLoadError(err?.message || 'Failed to load financial report. Please retry.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 
@@ -234,6 +247,7 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
         </button>
         <button
           onClick={reportType === 'trial_balance' ? exportTrialBalance : reportType === 'pnl' ? exportPnL : exportBalanceSheet}
+          disabled={loading || !!loadError}
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 rounded text-white"
         >
           <Download className="w-3.5 h-3.5" /> Excel
@@ -293,6 +307,23 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
 
   return (
     <div className="space-y-0 print:space-y-0">
+      {loadError && (
+        <div className="mb-2 bg-red-50 border border-red-200 rounded-lg px-3 py-2 flex items-center justify-between gap-3 text-xs text-red-800 print:hidden">
+          <span><strong>Unable to load financial report:</strong> {loadError}</span>
+          <button
+            type="button"
+            onClick={loadReport}
+            className="px-2.5 py-1 rounded bg-red-600 text-white font-medium hover:bg-red-700 shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {lastRefreshedAt && !loadError && (
+        <div className="text-[10px] text-slate-400 text-right px-2 pb-1 print:hidden">
+          Updated {lastRefreshedAt}
+        </div>
+      )}
       {/* ═══════════════════════════════════════════════════════════════════
           TRIAL BALANCE (Tally-Style 8 Columns)
       ═══════════════════════════════════════════════════════════════════ */}

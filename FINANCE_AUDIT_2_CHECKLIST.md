@@ -31,12 +31,14 @@
   - Removed `maximum-scale=1.0, user-scalable=no` from [index.html](index.html).
 - [x] **12. Production Migration History Reconciled:**
   - Already applied in production (do NOT reapply): `20261227152604`, `20261227153015`, `20261227172138`.
+- [x] **2 (cont.). `FinancialReports.tsx` & `TaxReportsPanel.tsx` Error/Retry Hardening:**
+  - Added `loadSeqRef` stale-response guard, visible `loadError` + Retry banner, `lastRefreshedAt` timestamp, and disabled Print/Excel/PDF exports when `loading || !!loadError`.
+- [x] **7. Finance-Scoped Compact Desktop CSS (`src/index.css`):**
+  - Removed `38px` minimum height on inline table buttons (`.finance-ui table tbody td button { min-height: 0 }`) and added `@media (min-width: 1024px)` compact targets (`button: 30px`, `input/select: 32px`, `th: 30px / 12px`, `td: 29px / 13px` with `tabular-nums`). Preserves mobile touch targets and print styles.
 
 ## Remaining Open / Owner-Decision / Blocked
-- [ ] **Section 2 (partial):** `FinancialReports.tsx` & `TaxReportsPanel.tsx` Retry/stale-response polish.
 - [ ] **Section 3:** Comparative P&L / Balance Sheet variance columns & `BS_LONGTERM_GROUPS` loan classification review (requires Kunal approval on repayment terms).
 - [ ] **Section 6:** Tax Compliance metadata (`filed_at` timestamps, `document_attached` flags, `NTPN` verification — never fabricate!).
-- [ ] **Section 7:** Global Finance-scoped compact CSS pass (row height `29–32px`, disabling `1440px` table padding enlargement) across `Trial Balance`, `P&L`, `Balance Sheet`.
 - [ ] **Section 8:** Mobile summary/expandable views for `Trial Balance`, `Account Ledger`, `Journal Register`, `FX`, `Tax Reports`, `CA Reports`.
 - [ ] **Pending Production Migration (separate approval):** `20261227180000_fix_trial_balance_view_exclude_cancelled.sql`.
 - [ ] **Paused:** Historical bank/AP/COGS reconciliation.
