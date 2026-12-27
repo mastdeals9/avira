@@ -485,6 +485,16 @@ export async function extractAndAnalyzeDocumentBytes(params: {
     if (errors.length > 0) extractionError = errors.join(' | ');
   }
 
+  // Postgres jsonb rejects unpaired UTF-16 surrogates ("unsupported Unicode
+  // escape sequence"). AI OCR output can contain them; drop lone surrogates
+  // while keeping valid surrogate pairs intact.
+  finalText = finalText.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    ''
+  );
+  // Postgres also rejects the escaped NUL byte (\u0000) in jsonb.
+  finalText = finalText.replace(/\u0000/g, '');
+
   // Classify strictly from ACTUAL extracted contents (never filename-only verification)
   const fields = classifyAndExtractDocument('', finalText, params.mimeType);
   const extra = extractDatesAndManufacturer(finalText);

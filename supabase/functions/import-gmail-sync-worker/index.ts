@@ -370,7 +370,11 @@ Deno.serve(async (req: Request) => {
         const failedOcr = Boolean(extracted.extraction_error) && extracted.raw_text_excerpt.trim().length < 20;
         if (failedOcr) failedCount += 1;
 
-        const { error: updErr } = await supabase
+        // Retry once with a JSON-sanitized payload if Postgres rejects the
+        // serialization (unpaired surrogates / NUL from AI OCR output).
+        let sanitizedExtracted: typeof extracted = extracted;
+        let updErr: { message: string } | null = null;
+        const updRes = await supabase
           .from('import_attachment_extractions')
           .update({
             detected_document_type: extracted.document_type,
@@ -379,6 +383,27 @@ Deno.serve(async (req: Request) => {
             extraction_status: failedOcr ? 'failed' : 'pending_review',
           })
           .eq('id', extRow.id);
+        updErr = updRes.error;
+        if (updErr && /Unicode escape|unicode/i.test(updErr.message)) {
+          // Serialized JSON contains characters Postgres jsonb rejects
+          // (unpaired surrogates, \u0000). Strip them from the serialized
+          // form and retry once.
+          const safeJson = JSON.stringify(extracted)
+            .replace(/\\u0000/g, '')
+            .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+          const cleanFields = JSON.parse(safeJson);
+          const retryRes = await supabase
+            .from('import_attachment_extractions')
+            .update({
+              detected_document_type: cleanFields.document_type,
+              extracted_fields: cleanFields,
+              confidence: cleanFields.confidence,
+              extraction_status: failedOcr ? 'failed' : 'pending_review',
+            })
+            .eq('id', extRow.id);
+          updErr = retryRes.error;
+          sanitizedExtracted = cleanFields;
+        }
         if (updErr) {
           failedCount += 1;
           results.push({ id: extRow.id, ok: false, filename: extRow.original_filename, error: updErr.message });
@@ -389,7 +414,7 @@ Deno.serve(async (req: Request) => {
         await supabase.from('import_gmail_message_attachments')
           .update({
             status: failedOcr ? 'failed' : 'saved',
-            last_error: failedOcr ? extracted.extraction_error : null,
+            last_error: failedOcr ? sanitizedExtracted.extraction_error : null,
           })
           .eq('extraction_id', extRow.id);
 
@@ -397,13 +422,13 @@ Deno.serve(async (req: Request) => {
           id: extRow.id,
           ok: !failedOcr,
           filename: extRow.original_filename,
-          document_type: extracted.document_type,
-          extraction_method: extracted.extraction_method,
-          ocr_provider: extracted.ocr_provider,
-          ocr_model_used: extracted.ocr_model_used,
-          confidence: extracted.confidence,
-          extraction_error: extracted.extraction_error,
-          retry_eligible: extracted.retry_eligible,
+          document_type: sanitizedExtracted.document_type,
+          extraction_method: sanitizedExtracted.extraction_method,
+          ocr_provider: sanitizedExtracted.ocr_provider,
+          ocr_model_used: sanitizedExtracted.ocr_model_used,
+          confidence: sanitizedExtracted.confidence,
+          extraction_error: sanitizedExtracted.extraction_error,
+          retry_eligible: sanitizedExtracted.retry_eligible,
         });
       }
 
