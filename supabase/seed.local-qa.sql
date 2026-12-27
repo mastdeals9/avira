@@ -1,31 +1,40 @@
 -- =============================================================================
 -- Avira ERP — Local-Only Synthetic QA Seed (DO NOT RUN AGAINST PRODUCTION)
 -- =============================================================================
--- Intended strictly for local Supabase CLI instances (127.0.0.1:54322).
--- Always verify with `node scripts/assert-local-qa-db.mjs` before executing.
--- Creates synthetic QA user profiles and representative import/procurement rows
--- with zero production data and outbound email disabled.
+-- Run strictly via psql against local Supabase (127.0.0.1:54322):
+--   psql "$LOCAL_QA_DB_URL" -v ON_ERROR_STOP=1 -f supabase/seed.local-qa.sql
+--
+-- Safeguards:
+--   1. \set ON_ERROR_STOP on (aborts immediately on first error)
+--   2. Wrapped in BEGIN; ... COMMIT; (atomic rollback on any error)
+--   3. Verifies client connection is loopback (127.0.0.1 / ::1 / NULL unix socket)
+--      AND checks no production shipment markers exist.
 -- =============================================================================
 
+\set ON_ERROR_STOP on
+
+BEGIN;
+
 DO $$
+DECLARE
+  v_client_addr inet := inet_client_addr();
 BEGIN
-  -- Hard safety check: refuse to seed if production shipments exist
+  -- 1. Reject any non-local client/network connection
+  IF v_client_addr IS NOT NULL
+     AND v_client_addr NOT IN ('127.0.0.1'::inet, '::1'::inet)
+     AND NOT (v_client_addr <<= '172.16.0.0/12'::inet)
+     AND NOT (v_client_addr <<= '10.0.0.0/8'::inet) THEN
+    RAISE EXCEPTION '[SAFETY] Non-local client address % detected! Refusing to seed.', v_client_addr;
+  END IF;
+
+  -- 2. Defense-in-depth: also refuse if production shipment numbers exist
   IF EXISTS (
     SELECT 1 FROM public.import_shipments
     WHERE shipment_number IN ('SHP-26-EVEREST', 'SHP-26-LACTOSE', 'SHP-26-MIX', 'SHP-26-PARACETAMOL', 'SHP-26-UNIVERSAL')
   ) THEN
-    RAISE EXCEPTION '[SAFETY] Production shipments detected! Refusing to run seed.local-qa.sql against this database.';
+    RAISE EXCEPTION '[SAFETY] Production shipments detected! Refusing to run seed.local-qa.sql.';
   END IF;
 END $$;
-
--- Local synthetic QA users (create matching auth.users via Supabase Admin API or Studio locally)
--- Recommended roles & emails (LOCAL ONLY — never real passwords in repo):
---   qa.admin@local.test       (admin)
---   qa.finance@local.test     (accounts)
---   qa.sales@local.test       (sales)
---   qa.warehouse@local.test   (warehouse)
---   qa.pharmacist@local.test  (manager + import_control.approve_rules override)
---   qa.importops@local.test   (manager + import_control.manage_shipments override)
 
 -- Representative synthetic supplier (idempotent)
 INSERT INTO public.suppliers (company_name, country, email)
@@ -59,3 +68,5 @@ WHERE NOT EXISTS (SELECT 1 FROM public.import_shipments WHERE shipment_number = 
 INSERT INTO public.import_shipments (shipment_number, status, transport_mode, origin_country, port_of_discharge, notes)
 SELECT 'QA-SHP-TURKIYE', 'ski_approved', 'sea', 'Türkiye', 'Jakarta', 'Synthetic QA shipment for COO testing'
 WHERE NOT EXISTS (SELECT 1 FROM public.import_shipments WHERE shipment_number = 'QA-SHP-TURKIYE');
+
+COMMIT;

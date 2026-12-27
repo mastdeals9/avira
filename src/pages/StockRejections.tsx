@@ -9,7 +9,7 @@ import { Modal } from '../components/Modal';
 import { StockRejectionView } from '../components/StockRejectionView';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/finance/FloatingField';
 import { SapRow } from '../components/finance/SapLayout';
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { uploadOptimizedFile } from '../services/storage/uploadOptimizationService';
 
 interface StockRejection {
@@ -73,7 +73,7 @@ export default function StockRejections() {
   const [formData, setFormData] = useState({
     product_id: '',
     batch_id: '',
-    rejection_date: new Date().toISOString().split('T')[0],
+    rejection_date: getLocalDateString(),
     quantity_rejected: 0,
     rejection_reason: 'quality_failed',
     rejection_details: '',
@@ -391,7 +391,7 @@ export default function StockRejections() {
     setFormData({
       product_id: '',
       batch_id: '',
-      rejection_date: new Date().toISOString().split('T')[0],
+      rejection_date: getLocalDateString(),
       quantity_rejected: 0,
       rejection_reason: 'quality_failed',
       rejection_details: '',

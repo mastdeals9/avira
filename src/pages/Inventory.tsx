@@ -9,7 +9,7 @@ import { Plus, TrendingUp, TrendingDown, RefreshCw, RotateCcw, AlertTriangle, Pa
 import { showToast } from '../components/ToastNotification';
 import MaterialReturns from './MaterialReturns';
 import StockRejections from './StockRejections';
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { MoneyInput } from '../components/MoneyInput';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/finance/FloatingField';
 import { SapRow } from '../components/finance/SapLayout';
@@ -116,12 +116,12 @@ export function Inventory() {
     quantity: 0,
     reference_number: '',
     notes: '',
-    transaction_date: new Date().toISOString().split('T')[0],
+    transaction_date: getLocalDateString(),
   });
 
   const [returnFormData, setReturnFormData] = useState({
     customer_id: '',
-    return_date: new Date().toISOString().split('T')[0],
+    return_date: getLocalDateString(),
     return_type: 'quality_issue',
     return_reason: '',
     notes: '',
@@ -130,7 +130,7 @@ export function Inventory() {
   const [rejectionFormData, setRejectionFormData] = useState({
     product_id: '',
     batch_id: '',
-    rejection_date: new Date().toISOString().split('T')[0],
+    rejection_date: getLocalDateString(),
     quantity_rejected: 0,
     rejection_reason: 'quality_failed',
     rejection_details: '',
@@ -347,11 +347,11 @@ export function Inventory() {
       quantity: 0,
       reference_number: '',
       notes: '',
-      transaction_date: new Date().toISOString().split('T')[0],
+      transaction_date: getLocalDateString(),
     });
     setReturnFormData({
       customer_id: '',
-      return_date: new Date().toISOString().split('T')[0],
+      return_date: getLocalDateString(),
       return_type: 'quality_issue',
       return_reason: '',
       notes: '',
@@ -359,7 +359,7 @@ export function Inventory() {
     setRejectionFormData({
       product_id: '',
       batch_id: '',
-      rejection_date: new Date().toISOString().split('T')[0],
+      rejection_date: getLocalDateString(),
       quantity_rejected: 0,
       rejection_reason: 'quality_failed',
       rejection_details: '',

@@ -11,7 +11,7 @@ import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/financ
 import { SapRow } from '../components/finance/SapLayout';
 import { showToast } from '../components/ToastNotification';
 
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { canSeeInventoryCosting } from '../utils/permissions';
 import type { BrokerItem } from '../utils/taxCalculations';
 import {
@@ -179,7 +179,7 @@ export default function ImportContainers() {
   const [formData, setFormData] = useState({
     container_ref: '',
     supplier_id: '',
-    import_date: new Date().toISOString().split('T')[0],
+    import_date: getLocalDateString(),
     import_invoice_value: 0,
     currency: 'USD',
     exchange_rate: 15000,
@@ -549,7 +549,7 @@ export default function ImportContainers() {
     setFormData({
       container_ref: '',
       supplier_id: '',
-      import_date: new Date().toISOString().split('T')[0],
+      import_date: getLocalDateString(),
       import_invoice_value: 0,
       currency: 'USD',
       exchange_rate: 15000,

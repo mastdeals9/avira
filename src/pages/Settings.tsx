@@ -12,7 +12,7 @@ import { EmailTemplates } from '../components/settings/EmailTemplates';
 import { ExtractData } from '../components/settings/ExtractData';
 import { SuppliersManager } from '../components/settings/SuppliersManager';
 import { AboutSystem } from '../components/settings/AboutSystem';
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { MoneyInput } from '../components/MoneyInput';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/finance/FloatingField';
 import { SapRow } from '../components/finance/SapLayout';
@@ -114,7 +114,7 @@ export function Settings() {
     notes: string;
   };
   const emptyProfileForm = (): ProfileFormData => ({
-    effective_from: new Date().toISOString().split('T')[0],
+    effective_from: getLocalDateString(),
     company_name: '',
     company_legal_name: '',
     company_address: '',
@@ -385,7 +385,7 @@ export function Settings() {
       alert('This Company Profile is referenced by business documents and cannot be deleted.\n\nHistorical company identities must remain permanently available.');
       return;
     }
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalDateString();
     const isActiveProfile = cp.effective_from <= today && cp.id === (companyProfiles.find(p => p.effective_from <= today)?.id);
     if (isActiveProfile) {
       alert('The active Company Profile cannot be deleted while it is in effect.');
@@ -1017,7 +1017,7 @@ export function Settings() {
                     </thead>
                     <tbody>
                       {companyProfiles.map((cp, idx) => {
-                        const today = new Date().toISOString().split('T')[0];
+                        const today = getLocalDateString();
                         const isActive = cp.effective_from <= today && idx === companyProfiles.findIndex(p => p.effective_from <= today);
                         const isFuture = cp.effective_from > today;
                         const refCount = profileRefCounts[cp.id] || 0;
