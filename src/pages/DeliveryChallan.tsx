@@ -1794,17 +1794,57 @@ export function DeliveryChallan() {
         </div>
 
         <>
-        <div className="bg-white rounded-xl border border-slate-200 shadow-xs px-3.5 py-2 min-h-[64px] flex flex-col justify-between max-w-xs">
-          <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">{t('deliveryChallan.totalChallans')}</span>
-          <div className="text-base font-bold text-gray-900 mt-0.5">{stats.total}</div>
-        </div>
+        {(() => {
+          const sp = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+          const urlFilter = (sp.get('filter') || '').toLowerCase();
+          const urlStatus = (sp.get('status') || '').toLowerCase();
+          const displayedChallans = challans.filter((c) => {
+            if (urlStatus === 'pending_approval' && c.approval_status !== 'pending_approval') return false;
+            if (urlFilter === 'unbilled') {
+              if (c.approval_status === 'cancelled' || c.approval_status === 'rejected') return false;
+              const invStatus = (c as any).invoicing_status;
+              if (invStatus === 'fully_invoiced') return false;
+            }
+            return true;
+          });
+          const activeLabel =
+            urlStatus === 'pending_approval'
+              ? 'Pending Approval'
+              : urlFilter === 'unbilled'
+                ? 'Unbilled / Waiting for Invoice'
+                : '';
+          return (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="bg-white rounded-xl border border-slate-200 shadow-xs px-3.5 py-2 min-h-[64px] flex flex-col justify-between max-w-xs">
+                  <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">{t('deliveryChallan.totalChallans')}</span>
+                  <div className="text-base font-bold text-gray-900 mt-0.5">{activeLabel ? `${displayedChallans.length} / ${stats.total}` : stats.total}</div>
+                </div>
+                {activeLabel && (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-purple-100 text-purple-900 border border-purple-200 text-xs font-medium">
+                    <span>Filter: {activeLabel}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.history.replaceState({}, '', window.location.pathname);
+                        window.dispatchEvent(new PopStateEvent('popstate'));
+                        setChallans((prev) => [...prev]);
+                      }}
+                      className="text-purple-700 hover:text-purple-950 font-bold ml-1"
+                      aria-label="Clear filter"
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+              </div>
 
-        <DataTable
-          columns={columns}
-          data={challans}
-          loading={loading}
-          compact
-          tableClassName="w-full min-w-[1050px]"
+              <DataTable
+                columns={columns}
+                data={displayedChallans}
+                loading={loading}
+                compact
+                tableClassName="w-full min-w-[1050px]"
           actions={(challan) => (
             <div className="flex items-center gap-2">
               <button
@@ -1887,6 +1927,9 @@ export function DeliveryChallan() {
             </div>
           )}
         />
+            </>
+          );
+        })()}
 
         <Modal
           isOpen={modalOpen}

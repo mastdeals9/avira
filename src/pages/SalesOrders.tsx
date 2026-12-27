@@ -1293,7 +1293,7 @@ export default function SalesOrders() {
         ) : (
           <>
             <div className="hidden md:block overflow-x-auto">
-              <table className="w-full min-w-[1200px]">
+              <table className="w-full text-xs">
               <thead className="bg-gray-50">
                 <tr>
                   {sortableHeader('so_number', 'SO Number')}
@@ -1302,7 +1302,7 @@ export default function SalesOrders() {
                   {sortableHeader('date', 'SO Date')}
                   <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase">Delivery Date</th>
                   {sortableHeader('amount', 'Amount', 'px-4 py-2 text-left')}
-                  <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase min-w-[150px]">Linked Docs</th>
+                  <th className="px-2 py-1.5 text-left text-[11px] font-medium text-gray-500 uppercase min-w-[115px]">Linked Docs</th>
                   {sortableHeader('status', 'Order Status', 'px-3 py-2 text-center')}
                   <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>
                 </tr>
@@ -1363,7 +1363,7 @@ export default function SalesOrders() {
                         {getDeliveryDueBadge(order)}
                       </td>
                       <td className="px-4 py-2 whitespace-nowrap text-xs font-medium text-gray-900">{formatCurrency(order.total_amount, order.currency || 'IDR')}</td>
-                      <td className="px-3 py-2 min-w-[150px]">
+                      <td className="px-2 py-1.5 min-w-[115px]">
                         <LinkedDocsCell
                           sos={[]}
                           dcs={(soLinkedChallans.get(order.id) || []).map((dc) => ({ id: dc.id, number: dc.challan_number, type: 'dc' as const }))}

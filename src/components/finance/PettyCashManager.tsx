@@ -207,6 +207,13 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [expenseForFilter, setExpenseForFilter] = useState<string>('all');
   const [paidByFilter, setPaidByFilter] = useState<string>('all');
+  const [approvalFilter, setApprovalFilter] = useState<'all' | 'pending_approval' | 'approved'>(() => {
+    if (typeof window === 'undefined') return 'all';
+    const f = (new URLSearchParams(window.location.search).get('filter') || '').toLowerCase();
+    if (f === 'pending' || f === 'pending_approval') return 'pending_approval';
+    if (f === 'approved') return 'approved';
+    return 'all';
+  });
   const [searchQuery, setSearchQuery] = useState('');
 
   const { dateRange } = useFinance();
@@ -1280,6 +1287,10 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
 
   const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
   const filteredTransactions = sortedTransactions.filter(tx => {
+    if (approvalFilter !== 'all' && tx.approval_status !== approvalFilter) {
+      return false;
+    }
+
     if (filterType !== 'all' && tx.transaction_type === 'expense') {
       const category = expenseCategories.find(c => c.value === tx.expense_category);
       if (!category || category.type !== filterType) return false;

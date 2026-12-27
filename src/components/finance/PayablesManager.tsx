@@ -127,7 +127,12 @@ export function PayablesManager({ canManage }: PayablesManagerProps) {
   const { profile } = useAuth();
   const { dateRange } = useFinance();
   const { categories: expenseCategories } = useExpenseCategories();
-  const [viewMode, setViewMode] = useState<ViewMode>('expense_bills');
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    if (typeof window === 'undefined') return 'expense_bills';
+    const f = (new URLSearchParams(window.location.search).get('filter') || '').toLowerCase();
+    if (f === 'outstanding' || f === 'bills' || f === 'purchase_invoices') return 'bills';
+    return 'expense_bills';
+  });
   const [bills, setBills] = useState<VendorBill[]>([]);
   const [payments, setPayments] = useState<VendorPayment[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);

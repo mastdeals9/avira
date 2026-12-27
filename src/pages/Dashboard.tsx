@@ -4,6 +4,7 @@ import { Layout } from '../components/Layout';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useNavigation } from '../contexts/NavigationContext';
+import { useFinance } from '../contexts/FinanceContext';
 import { supabase } from '../lib/supabase';
 const TodaysActionsDashboard = lazy(() => import('../components/commandCenter/TodaysActionsDashboard').then(m => ({ default: m.TodaysActionsDashboard })));
 const RevenueChart = lazy(() => import('../components/dashboard/RevenueChart').then(m => ({ default: m.RevenueChart })));
@@ -46,6 +47,7 @@ export function Dashboard() {
   const { t } = useLanguage();
   const { profile } = useAuth();
   const { setCurrentPage } = useNavigation();
+  const { dateRange } = useFinance();
   const navigate = useNavigate();
   const [stats, setStats] = useState<DashboardStats>({
     totalProducts: 0,
@@ -89,7 +91,7 @@ export function Dashboard() {
         window.clearTimeout(secondaryTimerRef.current);
       }
     };
-  }, []);
+  }, [dateRange.endDate]);
 
   useErpSyncListener(
     ['sales_orders', 'inventory', 'sales_invoices', 'delivery_challans', 'expenses', 'dashboard'],
@@ -108,6 +110,7 @@ export function Dashboard() {
         `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const now = new Date();
       const todayStr = toLocalDateStr(now);
+      const asOfDate = dateRange.endDate || todayStr;
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
       const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
       const startOfMonthStr = toLocalDateStr(startOfMonth);
@@ -165,8 +168,9 @@ export function Dashboard() {
           .eq('approval_status', 'pending_approval'),
         supabase
           .from('sales_invoices')
-          .select('id, total_amount, paid_amount, document_status, due_date, payment_status')
-          .in('payment_status', ['pending', 'partial']),
+          .select('id, total_amount, paid_amount, document_status, due_date, payment_status, invoice_date')
+          .in('payment_status', ['pending', 'partial'])
+          .lte('invoice_date', asOfDate),
         supabase
           .from('batches')
           .select('id', { count: 'exact', head: true })
@@ -197,7 +201,7 @@ export function Dashboard() {
       });
       const pendingInvoicesCount = eligibleOpenInvoices.length;
       const overdueEligible = eligibleOpenInvoices.filter(
-        (inv) => Boolean(inv.due_date && inv.due_date < todayStr)
+        (inv) => Boolean(inv.due_date && inv.due_date < asOfDate)
       );
       const overdueInvoicesCount = overdueEligible.length;
       const overdueAmount = overdueEligible.reduce(

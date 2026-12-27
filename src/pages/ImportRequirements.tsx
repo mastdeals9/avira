@@ -41,7 +41,15 @@ export default function ImportRequirements() {
   const [loading, setLoading] = useState(true);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('product_summary');
-  const [statusFilter, setStatusFilter] = useState<string>('active');
+  const [statusFilter, setStatusFilter] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'active';
+    const sp = new URLSearchParams(window.location.search);
+    const f = (sp.get('filter') || '').toLowerCase();
+    const s = (sp.get('status') || '').toLowerCase();
+    if (f === 'open') return 'pending';
+    if (s) return s;
+    return 'active';
+  });
   const [priorityFilter, setPriorityFilter] = useState<string>('all');
   const [productSearch, setProductSearch] = useState<string>('');
   const [customerFilter, setCustomerFilter] = useState<string>('');

@@ -425,6 +425,16 @@ export function BankReconciliationEnhanced({
       | 'suggested'
       | 'unmatched';
   });
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const f = (new URLSearchParams(window.location.search).get('filter') || '').toLowerCase();
+      if (f === 'all' || f === 'matched' || f === 'partially_reconciled' || f === 'suggested' || f === 'unmatched') {
+        setActiveFilter(f);
+      }
+    };
+    window.addEventListener('popstate', syncFromUrl);
+    return () => window.removeEventListener('popstate', syncFromUrl);
+  }, []);
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(
     null
   );

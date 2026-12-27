@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
 import { getLocalDateString } from '../../utils/dateFormat';
+import { useFinance } from '../../contexts/FinanceContext';
 import { formatCurrency } from '../../utils/currency';
 import {
   Wallet,
@@ -63,6 +64,7 @@ const EXCLUDED_DOC_STATUSES = new Set(['cancelled', 'draft', 'void', 'voided', '
 
 export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = ({ sharedData }) => {
   const navigate = useNavigate();
+  const { dateRange } = useFinance();
   const [data, setData] = useState<AttentionData | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -70,6 +72,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
   const loadData = async (forceRefresh = false) => {
     try {
       const todayStr = getLocalDateString();
+      const asOfDate = dateRange.endDate || todayStr;
       const ninetyDaysFromNow = new Date();
       ninetyDaysFromNow.setDate(ninetyDaysFromNow.getDate() + 90);
       const ninetyDaysStr = ninetyDaysFromNow.toISOString().split('T')[0];
@@ -98,9 +101,10 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
           ? Promise.resolve({ data: null })
           : supabase
               .from('sales_invoices')
-              .select('id, total_amount, paid_amount, document_status, payment_status, due_date')
+              .select('id, total_amount, paid_amount, document_status, payment_status, due_date, invoice_date')
               .in('payment_status', ['pending', 'partial'])
-              .lt('due_date', todayStr),
+              .lte('invoice_date', asOfDate)
+              .lt('due_date', asOfDate),
         supabase
           .from('purchase_invoices')
           .select('id, currency, balance_amount, total_amount, paid_amount, status')
@@ -277,7 +281,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
 
   useEffect(() => {
     loadData();
-  }, [sharedData]);
+  }, [sharedData, dateRange.endDate]);
 
   const handleRefresh = () => {
     setRefreshing(true);

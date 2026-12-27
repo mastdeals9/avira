@@ -838,7 +838,13 @@ export function ExpenseManager({
     'all'
   );
   const [approvalFilter, setApprovalFilter] = useState<'all' | 'approved' | 'pending_approval'>(
-    'all'
+    () => {
+      if (typeof window === 'undefined') return 'all';
+      const f = (new URLSearchParams(window.location.search).get('filter') || '').toLowerCase();
+      if (f === 'pending' || f === 'pending_approval') return 'pending_approval';
+      if (f === 'approved') return 'approved';
+      return 'all';
+    }
   );
   const [lifecycleFilter, setLifecycleFilter] = useState<'operational' | 'cancelled'>(
     'operational'
