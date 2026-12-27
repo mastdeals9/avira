@@ -892,13 +892,16 @@ export function CRM() {
       if (pendingFormData) {
         handleFormSubmit(pendingFormData);
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error updating CRM contact:', error);
-      alert(
-        isDuplicateCrmContactError(error)
+      const errMsg = error instanceof Error ? error.message : String(error);
+      showToast({
+        type: 'error',
+        title: 'Update failed',
+        message: isDuplicateCrmContactError(error as { message?: string })
           ? 'A CRM customer with this name already exists.'
-          : error?.message || t('errors.failedToUpdateCustomer')
-      );
+          : errMsg || t('errors.failedToUpdateCustomer'),
+      });
     }
   };
 

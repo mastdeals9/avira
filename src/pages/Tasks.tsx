@@ -290,11 +290,11 @@ export function Tasks() {
         .eq('id', taskId);
 
       if (error) throw error;
-      showToast({ type: 'success', title: 'Task deleted' });
+      showToast({ type: 'success', title: 'Deleted', message: 'Task deleted.' });
       loadTasks();
     } catch (error) {
       console.error('Error deleting task:', error);
-      showToast({ type: 'error', title: 'Failed to delete task' });
+      showToast({ type: 'error', title: 'Delete failed', message: 'Failed to delete task.' });
     }
   };
 

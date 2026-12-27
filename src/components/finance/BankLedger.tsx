@@ -450,7 +450,7 @@ export default function BankLedger({ selectedBank: propSelectedBank }: BankLedge
 
       if (error) throw error;
 
-      showToast({ type: 'success', title: 'Opening balance updated' });
+      showToast({ type: 'success', title: 'Updated', message: 'Opening balance updated.' });
       setShowOpeningBalanceModal(false);
       await loadBanks();
       await loadLedgerEntries();

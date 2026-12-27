@@ -316,7 +316,7 @@ export function AgeingReport() {
 
       if (error) throw error;
 
-      showToast({ type: 'success', title: 'Task created' });
+      showToast({ type: 'success', title: 'Created', message: 'Follow-up task created.' });
       setTaskModal(null);
       setTaskTitle('');
     } catch (err) {
