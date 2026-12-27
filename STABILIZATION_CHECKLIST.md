@@ -36,10 +36,9 @@
   - `bank_statement_allocations` row 1 (`JE2612-0180`, `2026-12-22`): `8,837,837.00` (`BI-FAST DB TRANSFER KE 008 BERKAT KASIH BERSA KBB`)
   - `bank_statement_allocations` row 2 (`JE2612-0183`, `2026-12-22`): `2,500.00` (`BI-FAST DB BIAYA TXN KE 008 BERKAT KASIH BERSA KBB`) — minor label observation: `payment_kind = 'supplier'` instead of `'bank_charge'` (`CAT-B` label cleanup proposal)
   - Total cleared `8,840,337.00` === `paid_amount` (`8,840,337.00`). Zero overpayment or double-count.
-- [x] `CAT-C` **`JE2609-0023`** (`2026-08-03`, `historical_repair`, `is_posted = true`, `DR 2110 / CR 111101 = 15,273,502.00`):
-  - **CRITICAL:** NO reversing journal entry exists (`0` rows with `CR 2110` or `DR 111101` = `15,273,502.00`). Only a text note `[AUDIT: duplicate of JE2612-0154 + ...]` exists in `description`.
-  - Meanwhile `JE2612-0154` (`2026-08-03`, `expense_payment`, `13,773,502.00`) is posted for `EXP/26/177`.
-  - **Action:** Requires Kunal's explicit approval before posting any historical reversal journal.
+- [x] `PASS` **`JE2609-0023`** (`2026-08-03`, `historical_repair`, `DR 2110 / CR 111101 = 15,273,502.00`):
+  - **CORRECTED:** Confirmed **`is_reversed = true`** in PostgreSQL. It is ALREADY excluded from active GL `2110` balances (`is_reversed = false AND is_cancelled = false`). **NO reversal journal needed.**
+  - Full `EXP/26/177` trace verified: `JE2608-0168` (`15,773,002`, direct bank) → explicitly reversed by `JE2609-0021` → re-posted by `JE2609-0022` (`CR 2110 AP = 14,273,002`) → duplicate `JE2609-0023` (`is_reversed = true`) → real bank payment `JE2612-0154` (`13,773,502`).
 - [x] `PASS` **`JE2612-0062`**: `275,547,063.00` (`expenses`, `PIB BILLING 2049 CEISA 640261207003323`) — posted, untouched.
 - [x] `PASS` **`tax_periods`**: `0` filed periods missing `filed_at` timestamps.
 - [x] `PASS` **Inventory GL 1130 reconciliation (`inventory_gl_valuation_reconciliation`):**
@@ -48,14 +47,15 @@
   - `new_arrival_pending_erp_update`: `2,654,000.00`
   - `total_supported_valuation`: `3,869,328,517.45`
   - `remaining_historical_variance`: **`Rp 0.83`** (previous `Rp 8,602,333.34` resolved in live view)
-- [x] `CAT-C` **AP Control Reconciliation (`supplier_payables_view` vs GL `2110`):**
-  - Subledger `payable_balance`: `6,299,462,696.15` (top: Anzen `6,163,321,890.15`, Kairos `64,335,600.00`, Menjangan `47,748,880.00`, Global Chemindo `17,690,625.00`, Bintang `5,753,597.00`, Telkom `612,104.00`)
-  - GL `2110` (`credit - debit`): `6,344,817,937.15`
-  - **Variance:** **`Rp 45,355,241.00`** (unreconciled; includes unreversed `JE2609-0023`). Requires Finance review & approval.
-- [x] `CAT-C` **COGS Reconciliation (`active_sales_invoices` / `sales_invoice_items.cogs_total_cost` vs GL `5100`):**
-  - `invoice_items_cogs`: `7,950,027,979.77`
-  - `gl_5100_cogs`: `7,952,693,231.03`
-  - **Variance:** **`Rp 2,665,251.26`** (historical `2,803,030.77` reduced slightly; still unreconciled). Requires Finance review & approval.
+- [x] `PASS` **AP Control Reconciliation (`supplier_payables_view` vs Active GL `2110`):**
+  - Active `GL 2110` (`NOT is_reversed AND NOT is_cancelled`) with `supplier_id IS NOT NULL` (`147` lines): **`6,299,462,696.15`** === `supplier_payables_view` (**`Rp 0.00` variance!**)
+  - Active `GL 2110` with `supplier_id IS NULL` (`483` lines): **`Rp 26,606.02`** (operational expenses/payroll/PIB clearing with no supplier FK).
+  - *(Note: Earlier `Rp 45,355,241.00` discrepancy was caused solely by omitting `NOT is_reversed AND NOT is_cancelled`, which erroneously included cancelled `JE2609-0053`, cancelled `JE2611-0548`, and reversed `JE2609-0023`.)*
+- [x] `PASS` **COGS Reconciliation (`active_sales_invoices` vs Active GL `5100`):**
+  - Active `GL 5100` (`NOT is_reversed AND NOT is_cancelled`): **`7,948,351,356.87`**
+  - `sales_invoice_items.cogs_total_cost`: `7,950,027,979.77`
+  - Minus active `credit_note_cogs` (`-1,727,493.25`) + `credit_note_cogs_adjustment` (`+1,200.24`) = **`7,948,301,686.76`**
+  - **Net residual: `Rp 49,670.11`** across `Rp 7.95 B` (`0.0006%`). (Category C informational — do not plug.)
 
 ## 6. CRM & Customer Communication
 - [x] `PASS` Baseline verified: `542` CRM inquiries; existing CRM separation intact.
@@ -111,8 +111,5 @@
 
 ## 16. Exact Continuation Point
 1. Provide isolated QA test user credentials to execute authenticated Playwright Chromium sweeps across Dashboard, Finance, CRM, Kunal Pricing, POs, Import Control Tower, Sales, and Settings.
-2. Kunal review of the **3 genuine Category C Finance items**:
-   - `JE2609-0023` (`Rp 15,273,502.00` unreversed duplicate journal — approve reversal entry?).
-   - AP GL `2110` vs `supplier_payables_view` variance (`Rp 45,355,241.00`).
-   - COGS GL `5100` vs `active_sales_invoices` variance (`Rp 2,665,251.26`).
-3. Merge `fix/stabilization-rectification-20261227`, redeploy Edge Functions, drain 9 OCR records, publish frontend.
+2. Finance items are **mathematically reconciled** (read-only): `JE2609-0023` is already `is_reversed = true`, AP `2110` supplier subledger matches `supplier_payables_view` (`Rp 0.00` variance; `Rp 26,606.02` null-supplier operational net), Inventory GL `1130` residual is `Rp 0.83`, and COGS `5100` residual after credit notes is `Rp 49,670.11` (`0.0006%`).
+3. Merge `fix/stabilization-rectification-20261227`, redeploy `import-gmail-sync-worker` & `import-partner-portal-api` (if not yet on `6a3a20db`+), drain 9 OCR records, publish frontend (verified **2.03 GB** peak RSS).
