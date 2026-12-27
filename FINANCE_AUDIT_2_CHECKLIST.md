@@ -35,10 +35,22 @@
   - Added `loadSeqRef` stale-response guard, visible `loadError` + Retry banner, `lastRefreshedAt` timestamp, and disabled Print/Excel/PDF exports when `loading || !!loadError`.
 - [x] **7. Finance-Scoped Compact Desktop CSS (`src/index.css`):**
   - Removed `38px` minimum height on inline table buttons (`.finance-ui table tbody td button { min-height: 0 }`) and added `@media (min-width: 1024px)` compact targets (`button: 30px`, `input/select: 32px`, `th: 30px / 12px`, `td: 29px / 13px` with `tabular-nums`). Preserves mobile touch targets and print styles.
+- [x] **8 (cont.). Mobile Finance Responsive CSS (`src/index.css` — Phase 1):**
+  - Added `@media (max-width: 767px)` `.finance-ui` rules enabling smooth touch scrolling (`-webkit-overflow-scrolling: touch; max-width: 100%`) and sticky left identifying column (`th:first-child` / `td:first-child`) across Trial Balance, Account Ledger, Journal Register, FX Report, Tax Reports, and CA Reports.
+  - Preserves all columns, Excel exports, balances, and desktop layouts unchanged.
+- [x] **4 (cont.). `PartyLedger.tsx` Mixed-Currency Verification (Phase 2):**
+  - Inspected `PartyLedger.tsx` (`supplier` branch): detects `isUsdSupplier` as fallback and evaluates `inv.currency || (isUsdSupplier ? 'USD' : 'IDR')` with per-invoice `exchange_rate`, respecting mixed-currency invoices without altering accounting formulas or allocation logic.
+- [x] **3 (cont.). Comparative P&L / Balance Sheet Review (Phase 3):**
+  - Confirmed `FinancialReports.tsx` uses single-period `get_trial_balance`, `get_pnl_summary_detailed`, and `get_balance_sheet` RPCs; no previous-period variance column is computed or invented. `BS_LONGTERM_GROUPS` loan classification intentionally left unchanged pending Kunal's confirmation of loan repayment terms.
+- [x] **6. Tax Compliance Metadata — Read-Only Audit (Phase 4):**
+  - Verified live production database (`dkrtsqienlhpouohmfki`, read-only — zero writes):
+    - `tax_periods` (`107` rows): `open`: `82` (`no_filed_at: 82`), `paid`: `16` (`no_filed_at: 16`), `payment_pending`: `9` (`no_filed_at: 9`); `0` rows currently have `status = 'filed'`.
+    - `tax_payments` (`27` rows): `document_attached = true`: `23`, `has_ntpn`: `10`, `ntpn_verified = true`: `0`.
+    - `tax_payment_files`: `25` distinct `tax_payment_id`s have linked files.
+    - **Finding (`FILES_NO_FLAG = 2`):** Exactly **2** `tax_payments` rows have linked `tax_payment_files` records while `document_attached IS NOT TRUE` (genuinely inconsistent metadata flag; left untouched pending Kunal's review — never auto-updated or fabricated).
 
 ## Remaining Open / Owner-Decision / Blocked
-- [ ] **Section 3:** Comparative P&L / Balance Sheet variance columns & `BS_LONGTERM_GROUPS` loan classification review (requires Kunal approval on repayment terms).
-- [ ] **Section 6:** Tax Compliance metadata (`filed_at` timestamps, `document_attached` flags, `NTPN` verification — never fabricate!).
-- [ ] **Section 8:** Mobile summary/expandable views for `Trial Balance`, `Account Ledger`, `Journal Register`, `FX`, `Tax Reports`, `CA Reports`.
+- [ ] **Section 3 (Owner Approval):** Comparative P&L / Balance Sheet previous-period variance specification & `BS_LONGTERM_GROUPS` loan classification review (depends on repayment terms).
+- [ ] **Section 6 (Owner Data Input / Review):** Missing Tax Compliance metadata (`filed_at` timestamps on 107 periods, `document_attached` flag mismatch on 2 payments with linked files, `ntpn_verified` on 10 NTPN-bearing payments — never fabricate).
 - [ ] **Pending Production Migration (separate approval):** `20261227180000_fix_trial_balance_view_exclude_cancelled.sql`.
 - [ ] **Paused:** Historical bank/AP/COGS reconciliation.

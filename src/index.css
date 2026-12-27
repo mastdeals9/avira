@@ -319,6 +319,27 @@ button {
     }
   }
 
+  @media (max-width: 767px) {
+    .finance-ui .overflow-x-auto {
+      -webkit-overflow-scrolling: touch;
+      max-width: 100%;
+    }
+
+    .finance-ui table thead th:first-child,
+    .finance-ui table tbody td:first-child {
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      background-color: #ffffff;
+      box-shadow: 1px 0 0 0 #e2e8f0;
+    }
+
+    .finance-ui table thead th:first-child {
+      z-index: 2;
+      background-color: #f8fafc;
+    }
+  }
+
   .finance-ui .finance-badge {
     min-height: 24px;
     white-space: nowrap;
