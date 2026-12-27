@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { StockMovementsModal } from '../components/StockMovementsModal';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -41,6 +42,8 @@ interface StockBatchDetail {
 export function Stock() {
   const { t, language } = useLanguage();
   const { setCurrentPage } = useNavigation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeFilter = searchParams.get('filter') || '';
   const [stockSummary, setStockSummary] = useState<StockSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedProductId, setExpandedProductId] = useState<string | null>(null);
@@ -179,6 +182,15 @@ export function Stock() {
 
   const filteredData = (() => {
     let result = [...stockSummary];
+    if (activeFilter === 'low_stock') {
+      result = result.filter(item =>
+        (item.min_stock_level ?? 0) > 0 && item.available_quantity < (item.min_stock_level ?? 0)
+      );
+    } else if (activeFilter === 'near_expiry') {
+      result = result.filter(item =>
+        item.nearest_expiry_date && isNearExpiry(item.nearest_expiry_date)
+      );
+    }
     if (searchTerm) {
       const term = searchTerm.toLowerCase();
       result = result.filter(item =>
@@ -249,8 +261,8 @@ export function Stock() {
         </div>
 
         <div className="bg-white rounded-lg shadow-sm border">
-          <div className="p-2 border-b">
-            <div className="relative">
+          <div className="p-2 border-b flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[200px]">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
               <input name="search_term" aria-label="Search products..."
                 type="text"
@@ -260,6 +272,25 @@ export function Stock() {
                 className="w-full pl-8 pr-3 py-1.5 text-sm border border-gray-300 rounded-md focus:ring-1 focus:ring-blue-500 focus:border-blue-500 outline-none"
               />
             </div>
+            {activeFilter && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-200 text-xs font-medium">
+                <span>
+                  {activeFilter === 'low_stock' ? 'Low Stock Only' : activeFilter === 'near_expiry' ? 'Near Expiry' : activeFilter} ({filteredData.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = new URLSearchParams(searchParams);
+                    next.delete('filter');
+                    setSearchParams(next, { replace: true });
+                  }}
+                  className="text-amber-700 hover:text-amber-950 font-bold ml-0.5"
+                  aria-label="Clear filter"
+                >
+                  ×
+                </button>
+              </div>
+            )}
           </div>
 
           {loading ? (

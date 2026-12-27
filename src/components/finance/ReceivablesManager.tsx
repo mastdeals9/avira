@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
 import { DataTable } from '../DataTable';
 import { FinanceModal as Modal } from './FinanceModal';
@@ -7,7 +8,7 @@ import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from './FloatingField';
 import { SapRow } from './SapLayout';
 import { TrendingUp, RefreshCw, BarChart2, CheckCircle } from 'lucide-react';
 import { useNavigation } from '../../contexts/NavigationContext';
-import { formatDate } from '../../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../../utils/dateFormat';
 import { useSupabaseRealtimeChannel } from '../../hooks/useSupabaseRealtimeChannel';
 import { useErpSyncListener, emitErpSync } from '../../utils/erpSyncBus';
 import { useFinance } from '../../contexts/FinanceContext';
@@ -56,6 +57,16 @@ const firstRelation = <T,>(value: T | T[] | null | undefined): T | null =>
 export function ReceivablesManager({ canManage }: { canManage: boolean }) {
   const { setCurrentPage } = useNavigation();
   const { dateRange } = useFinance();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlFilter = (searchParams.get('filter') || 'outstanding').toLowerCase();
+  const arFilter: 'outstanding' | 'overdue' | 'partial' =
+    urlFilter === 'overdue' ? 'overdue' : urlFilter === 'partial' ? 'partial' : 'outstanding';
+  const setArFilter = (next: 'outstanding' | 'overdue' | 'partial') => {
+    const sp = new URLSearchParams(searchParams);
+    if (next === 'outstanding') sp.delete('filter');
+    else sp.set('filter', next);
+    setSearchParams(sp, { replace: true });
+  };
   const [view, setView] = useState<'invoices' | 'payments' | 'ageing'>('invoices');
   const [invoices, setInvoices] = useState<SalesInvoice[]>([]);
   const [payments, setPayments] = useState<ReceiptVoucher[]>([]);
@@ -763,34 +774,92 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
         <button onClick={exportReceivables} disabled={ageingRows.length === 0} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-50">Export Excel</button>
       </div>
 
-      {/* Help Banner */}
-      {view === 'invoices' && invoices.length > 0 && (
-        <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 flex items-start gap-3">
-          <div className="bg-blue-100 rounded-full p-2">
-            <TrendingUp className="w-5 h-5 text-blue-600" />
+      {/* Filter Pills (URL-synced) + Filtered Total */}
+      {view === 'invoices' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(() => {
+              const todayIso = getLocalDateString();
+              const overdueCnt = invoices.filter((i) => i.due_date && i.due_date < todayIso).length;
+              const partialCnt = invoices.filter((i) => i.payment_status === 'partial').length;
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setArFilter('outstanding')}
+                    className={`px-2 py-1 rounded font-medium transition ${arFilter === 'outstanding' ? 'bg-blue-600 text-white' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}`}
+                  >
+                    All Outstanding ({invoices.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setArFilter('overdue')}
+                    className={`px-2 py-1 rounded font-medium transition ${arFilter === 'overdue' ? 'bg-rose-600 text-white' : 'bg-white text-rose-700 border border-rose-200 hover:bg-rose-50'}`}
+                  >
+                    Overdue ({overdueCnt})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setArFilter('partial')}
+                    className={`px-2 py-1 rounded font-medium transition ${arFilter === 'partial' ? 'bg-amber-600 text-white' : 'bg-white text-amber-700 border border-amber-200 hover:bg-amber-50'}`}
+                  >
+                    Partial ({partialCnt})
+                  </button>
+                  {arFilter !== 'outstanding' && (
+                    <button
+                      type="button"
+                      onClick={() => setArFilter('outstanding')}
+                      className="px-2 py-1 text-slate-500 hover:text-slate-900 underline"
+                    >
+                      Clear Filter
+                    </button>
+                  )}
+                </>
+              );
+            })()}
           </div>
-          <div>
-            <p className="font-medium text-blue-900">Recording Customer Payments</p>
-            <p className="text-sm text-blue-700 mt-1">
-              Click the green <span className="font-semibold">"Record Payment"</span> button next to any invoice to record payment received from customers.
-              The invoice status will automatically change from "pending" to "paid" once full payment is allocated.
-            </p>
-          </div>
+          {(() => {
+            const todayIso = getLocalDateString();
+            const list = invoices.filter((i) => {
+              if (arFilter === 'overdue') return Boolean(i.due_date && i.due_date < todayIso);
+              if (arFilter === 'partial') return i.payment_status === 'partial';
+              return true;
+            });
+            const sum = list.reduce(
+              (acc, inv) => acc + Math.max(0, Number(inv.total_amount || 0) - Number(inv.paid_amount || 0)),
+              0
+            );
+            return (
+              <span className="font-mono font-semibold text-slate-800">
+                {list.length} inv · Rp {sum.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            );
+          })()}
         </div>
       )}
 
       {view === 'invoices' ? (
-        <>
-          {invoices.length === 0 && !loading ? (
-            <div className="text-center py-12 text-gray-500">
-              <TrendingUp className="w-16 h-16 mx-auto mb-4 text-gray-400" />
-              <p className="text-lg font-medium">All Caught Up!</p>
-              <p className="text-sm mt-2">No outstanding invoices - all payments received!</p>
+        (() => {
+          const todayIso = getLocalDateString();
+          const displayedInvoices = invoices.filter((i) => {
+            if (arFilter === 'overdue') return Boolean(i.due_date && i.due_date < todayIso);
+            if (arFilter === 'partial') return i.payment_status === 'partial';
+            return true;
+          });
+          return displayedInvoices.length === 0 && !loading ? (
+            <div className="text-center py-10 text-gray-500">
+              <TrendingUp className="w-12 h-12 mx-auto mb-3 text-gray-400" />
+              <p className="text-base font-medium">
+                {arFilter === 'overdue' ? 'No overdue invoices' : arFilter === 'partial' ? 'No partially paid invoices' : 'All Caught Up!'}
+              </p>
+              <p className="text-xs mt-1">
+                {arFilter !== 'outstanding' ? 'Try clearing the filter to view all outstanding invoices.' : 'No outstanding invoices - all payments received!'}
+              </p>
             </div>
           ) : (
             <DataTable
               columns={invoiceColumns}
-              data={invoices}
+              data={displayedInvoices}
               loading={loading}
               actions={canManage ? (invoice) => {
                 const paid = invoice.paid_amount || 0;
@@ -823,8 +892,8 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
                 );
               } : undefined}
             />
-          )}
-        </>
+          );
+        })()
       ) : view === 'payments' ? (
         <DataTable
           columns={paymentColumns}

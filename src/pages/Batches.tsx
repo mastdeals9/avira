@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { Modal } from '../components/Modal';
 import { FileUpload } from '../components/FileUpload';
@@ -1191,9 +1192,28 @@ export function Batches() {
             </div>
           ) : (() => {
             const q = batchSearch.trim().toLowerCase().replace(/\s+/g, ' ');
+            const urlFilter = new URLSearchParams(window.location.search).get('filter') || '';
+            const todayIso = getLocalDateString();
+            const addDaysIso = (days: number) => {
+              const d = new Date(`${todayIso}T00:00:00`);
+              d.setDate(d.getDate() + days);
+              return getLocalDateString(d);
+            };
+            const in30Iso = addDaysIso(30);
+            const in90Iso = addDaysIso(90);
             const filtered = batches.filter(batch => {
               const isArchived = !batch.is_active;
               if (!showArchived && isArchived) return false;
+              if (urlFilter === 'expiring_30') {
+                if (!batch.is_active || Number(batch.current_stock || 0) <= 0 || !batch.expiry_date) return false;
+                if (batch.expiry_date < todayIso || batch.expiry_date > in30Iso) return false;
+              } else if (urlFilter === 'expiring_90') {
+                if (!batch.is_active || Number(batch.current_stock || 0) <= 0 || !batch.expiry_date) return false;
+                if (batch.expiry_date < todayIso || batch.expiry_date > in90Iso) return false;
+              } else if (urlFilter === 'expired') {
+                if (!batch.is_active || Number(batch.current_stock || 0) <= 0 || !batch.expiry_date) return false;
+                if (batch.expiry_date >= todayIso) return false;
+              }
               if (!q) return true;
 
               const batchNo = (batch.batch_number || '').toLowerCase();

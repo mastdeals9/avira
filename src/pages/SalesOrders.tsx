@@ -1,4 +1,5 @@
 import { useState, useEffect, type ComponentProps } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import { useNavigation } from '../contexts/NavigationContext';
@@ -129,7 +130,22 @@ export default function SalesOrders() {
   const [filteredOrders, setFilteredOrders] = useState<SalesOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialUrlStatus = searchParams.get('status') || '';
+  const initialUrlFilter = searchParams.get('filter') || '';
+  const [statusFilter, setStatusFilter] = useState(
+    initialUrlStatus === 'pending_approval'
+      ? 'pending'
+      : initialUrlFilter === 'delivery_alerts'
+        ? 'overdue'
+        : 'all'
+  );
+  useEffect(() => {
+    const st = searchParams.get('status') || '';
+    const fl = searchParams.get('filter') || '';
+    if (st === 'pending_approval') setStatusFilter('pending');
+    else if (fl === 'delivery_alerts') setStatusFilter('overdue');
+  }, [searchParams]);
   const [mobileExpandedKpis, setMobileExpandedKpis] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingOrder, setEditingOrder] = useState<SalesOrder | null>(null);
