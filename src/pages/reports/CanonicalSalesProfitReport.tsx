@@ -1455,8 +1455,9 @@ export function CanonicalSalesProfitReport({ embeddedInReports = false }: { embe
                 onClick={() => {
                   const ym = m.month_start.slice(0, 7);
                   const [y, mon] = ym.split('-').map(Number);
-                  const start = new Date(y, mon - 1, 1).toISOString().split('T')[0];
-                  const end = new Date(y, mon, 0).toISOString().split('T')[0];
+                  const start = `${y}-${String(mon).padStart(2, '0')}-01`;
+                  const lastDay = new Date(y, mon, 0).getDate();
+                  const end = `${y}-${String(mon).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
                   setStartDate(start);
                   setEndDate(end);
                   setDatePreset('custom');

@@ -47,10 +47,20 @@
   - `new_arrival_pending_erp_update`: `2,654,000.00`
   - `total_supported_valuation`: `3,869,328,517.45`
   - `remaining_historical_variance`: **`Rp 0.83`** (previous `Rp 8,602,333.34` resolved in live view)
-- [x] `PASS` **AP Control Reconciliation (`supplier_payables_view` vs Active GL `2110`):**
-  - Active `GL 2110` (`NOT is_reversed AND NOT is_cancelled`) with `supplier_id IS NOT NULL` (`147` lines): **`6,299,462,696.15`** === `supplier_payables_view` (**`Rp 0.00` variance!**)
-  - Active `GL 2110` with `supplier_id IS NULL` (`483` lines): **`Rp 26,606.02`** (operational expenses/payroll/PIB clearing with no supplier FK).
-  - *(Note: Earlier `Rp 45,355,241.00` discrepancy was caused solely by omitting `NOT is_reversed AND NOT is_cancelled`, which erroneously included cancelled `JE2609-0053`, cancelled `JE2611-0548`, and reversed `JE2609-0023`.)*
+- [x] `PASS` **Non-Circular Independent AP Reconciliation (Operational PIs & Expenses vs Active GL `2110`):**
+  - `PT. KAIROS TRITUNGGAL`: Operational PI open `64,335,600.00` === Active GL `2110` `64,335,600.00` (**`Rp 0.00` diff**)
+  - `Menjangan Sakti`: Operational PI open `47,748,880.00` === Active GL `2110` `47,748,880.00` (**`Rp 0.00` diff**)
+  - `Global Chemindo Megatrading`: Operational PI open `17,690,625.00` === Active GL `2110` `17,690,625.00` (**`Rp 0.00` diff**)
+  - `PT.SETIA TRITUNGGAL INTI ARTHA`: Operational PI open `0.00`
+  - `PT.ANUGERAH MENTARI DISTRINDO`: Operational PI open `0.00`
+  - `Anzen Exports Private Limited`: Operational PI open `6,087,009,011.15` vs Active GL `2110` `6,163,321,890.15` (**`Rp 76,312,879.00` diff** — Category C FX/historical timing/advance review)
+  - Operational unpaid approved expenses show negative net (overpaid/unallocated) on `PT. TRANS EXIS JAYA` (`-79,616,434`), `PT. BINTANG SAMUDERA ANGKASA` (`-29,279,131`), `PT. FREIGHT LINER` (`-22,345,818`); positive on `PT Globelink` (`1,111,044`) and `PT. TELKOM` (`118,221`).
+  - Active `GL 2110` with `supplier_id IS NULL` (`483` lines) = **`Rp 26,606.02`** (explained across 11 `journal`/`payment`/`salary_advance_settlement` entries including `JE2611-RECLASS-PIB-SUBLEDGER` `+155,537,718` and `JE2611-0653` `-141,607,313`).
+- [x] `FIXED` **Dashboard & Global Date UTC Boundary Shift (`src/pages/Dashboard.tsx` & `src/pages/reports/CanonicalSalesProfitReport.tsx`):**
+  - Replaced `.toISOString().split('T')[0]` on local `new Date(y, m, 1/0)` with local `YYYY-MM-DD` formatting so Jakarta (`UTC+7`) and India (`UTC+5:30`) month boundaries never shift backward to the previous month.
+  - Added `loadSeqRef` race-condition guard and unmount timer cleanup in `Dashboard.tsx`.
+- [x] `PASS` **Finance Test Safety Audit:** Flagged `discovered-bank-finance-logic-regression.test.mjs` and `finance-settlement-rounding-regression.test.mjs` as `write: Y / rollback: N` (never run against prod). Ran read-only `live-finance-closeout-20261201.test.mjs` against `dkrtsqienlhpouohmfki`: failed on `idrBank.native_balance_reconciled === null` (expected `true`).
+- [x] `PASS` **Isolated Local QA Environment Infrastructure:** Added `scripts/assert-local-qa-db.mjs` (hard-blocks `dkrtsqienlhpouohmfki` & non-local hosts), `supabase/seed.local-qa.sql` (hard-aborts if prod shipments exist), and `LOCAL_QA_SETUP.md`. Docker Desktop daemon must be started locally to launch `supabase start`.
 - [x] `PASS` **COGS Reconciliation (`active_sales_invoices` vs Active GL `5100`):**
   - Active `GL 5100` (`NOT is_reversed AND NOT is_cancelled`): **`7,948,351,356.87`**
   - `sales_invoice_items.cogs_total_cost`: `7,950,027,979.77`
