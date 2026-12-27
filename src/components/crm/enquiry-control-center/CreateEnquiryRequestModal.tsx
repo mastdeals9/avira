@@ -128,7 +128,7 @@ export const CreateEnquiryRequestModal: React.FC<CreateEnquiryRequestModalProps>
       title={`Add Customer Requirement: ${inquiryNumber}`}
       size="md"
     >
-      <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+      <form onSubmit={handleSubmit} className="space-y-2.5 text-xs">
         <SapRow>
           <FloatingField label="Category" required filled={!!category} span={6}>
             <select name="category" aria-label="Category"

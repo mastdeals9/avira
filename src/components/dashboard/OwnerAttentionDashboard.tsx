@@ -107,10 +107,10 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
               .lt('due_date', asOfDate),
         supabase
           .from('purchase_invoices')
-          .select('id, currency, balance_amount, total_amount, paid_amount, status')
+          .select('id, currency, balance_amount, total_amount, paid_amount, status, invoice_date')
+          .in('status', ['unpaid', 'pending', 'partial'])
           .gt('balance_amount', 0)
-          .neq('status', 'paid')
-          .neq('status', 'cancelled'),
+          .lte('invoice_date', asOfDate),
         Promise.all([
           supabase
             .from('batches')

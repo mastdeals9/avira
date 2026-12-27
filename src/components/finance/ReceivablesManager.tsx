@@ -831,7 +831,7 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
             );
             return (
               <span className="font-mono font-semibold text-slate-800">
-                As of {formatDate(asOfDate)} · {list.length} inv · Rp {sum.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {asOfDate < getLocalDateString() ? `Current open (issued ≤ ${formatDate(asOfDate)})` : `As of ${formatDate(asOfDate)}`} · {list.length} inv · Rp {sum.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             );
           })()}

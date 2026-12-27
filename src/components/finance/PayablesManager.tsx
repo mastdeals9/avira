@@ -130,7 +130,8 @@ export function PayablesManager({ canManage }: PayablesManagerProps) {
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     if (typeof window === 'undefined') return 'expense_bills';
     const f = (new URLSearchParams(window.location.search).get('filter') || '').toLowerCase();
-    if (f === 'outstanding' || f === 'bills' || f === 'purchase_invoices') return 'bills';
+    if (f === 'legacy' || f === 'vendor_bills') return 'bills';
+    if (f === 'payments') return 'payments';
     return 'expense_bills';
   });
   const [bills, setBills] = useState<VendorBill[]>([]);
