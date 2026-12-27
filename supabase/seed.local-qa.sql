@@ -23,7 +23,8 @@ BEGIN
   IF v_client_addr IS NOT NULL
      AND v_client_addr NOT IN ('127.0.0.1'::inet, '::1'::inet)
      AND NOT (v_client_addr <<= '172.16.0.0/12'::inet)
-     AND NOT (v_client_addr <<= '10.0.0.0/8'::inet) THEN
+     AND NOT (v_client_addr <<= '10.0.0.0/8'::inet)
+     AND NOT (v_client_addr <<= '192.168.65.0/24'::inet) THEN
     RAISE EXCEPTION '[SAFETY] Non-local client address % detected! Refusing to seed.', v_client_addr;
   END IF;
 

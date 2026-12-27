@@ -47,3 +47,4 @@ scratch/
 docs/backups/*.sql
 *.sql.gz
 
+.local-qa/

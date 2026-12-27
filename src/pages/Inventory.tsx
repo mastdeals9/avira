@@ -172,12 +172,7 @@ export function Inventory() {
   const loadTransactions = async () => {
     const { data, error } = await supabase
       .from('inventory_v1_effective_ledger')
-      .select(`
-        *,
-        products(product_name, product_code),
-        batches(batch_number),
-        user_profiles(full_name)
-      `)
+      .select('*')
       .order('transaction_date', { ascending: false })
       .order('created_at', { ascending: false });
 
