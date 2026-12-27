@@ -88,24 +88,28 @@ export function AgeingReport() {
         .from('sales_invoices')
         .select('*, customers(company_name, email, phone)')
         .in('payment_status', ['pending', 'partial'])
+        .lte('invoice_date', asOfDate)
         .order('due_date');
 
       if (error) throw error;
 
       const activePostedInvoices = (invoices || []).filter((inv: any) => {
-        if (inv.document_status === 'cancelled' || inv.document_status === 'draft') return false;
+        const docStatus = String(inv.document_status || 'posted').toLowerCase();
+        if (['cancelled', 'draft', 'void', 'voided', 'reversed'].includes(docStatus)) return false;
         if (inv.is_draft) return false;
         if (inv.notes?.includes('[CANCELLED') || inv.notes?.toLowerCase().startsWith('cancelled')) return false;
         return true;
       });
 
-      const invoicesWithBalances = await Promise.all(
+      const invoicesWithBalances = (await Promise.all(
         activePostedInvoices.map(async (inv) => {
-          const { data: paidData } = await supabase
+          const { data: paidData, error: paidError } = await supabase
             .rpc('get_invoice_paid_amount', { p_invoice_id: inv.id });
+          if (paidError) throw paidError;
 
-          const paidAmount = paidData || 0;
-          const balance = inv.total_amount - paidAmount;
+          const paidAmount = Number(paidData) || 0;
+          const balance = Math.max(0, Number(inv.total_amount || 0) - paidAmount);
+          if (balance <= 0) return null;
 
           const dueDate = new Date(inv.due_date);
           const today = new Date(asOfDate);
@@ -126,7 +130,7 @@ export function AgeingReport() {
             days_overdue: daysOverdue
           };
         })
-      );
+      )).filter((row): row is NonNullable<typeof row> => row !== null);
 
       const customerMap = new Map<string, CustomerAgeing>();
 

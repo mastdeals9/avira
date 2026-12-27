@@ -240,14 +240,20 @@ export default function PartyLedger() {
       const { data: invoices } = await dateRange(
         supabase
           .from('sales_invoices')
-          .select('id, invoice_date, invoice_number, total_amount, payment_status, notes')
+          .select('id, invoice_date, invoice_number, total_amount, payment_status, document_status, is_draft, notes')
           .eq('customer_id', selectedParty),
         'invoice_date',
       ).order('invoice_date');
 
       if (invoices) {
         invoices
-          .filter(inv => !inv.notes?.includes('[CANCELLED') && !inv.notes?.toLowerCase().startsWith('cancelled'))
+          .filter(inv => {
+            const ds = String((inv as any).document_status || 'posted').toLowerCase();
+            if (['cancelled', 'draft', 'void', 'voided', 'reversed'].includes(ds)) return false;
+            if ((inv as any).is_draft) return false;
+            if (inv.notes?.includes('[CANCELLED') || inv.notes?.toLowerCase().startsWith('cancelled')) return false;
+            return true;
+          })
           .forEach(inv => {
             entries.push({
               id: inv.id,

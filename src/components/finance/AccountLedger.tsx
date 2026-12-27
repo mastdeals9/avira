@@ -94,34 +94,43 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
     }
   };
 
+  const isDebitNormal = selectedAccount
+    ? selectedAccount.normal_balance === 'debit' ||
+      (!selectedAccount.normal_balance && (selectedAccount.account_type === 'asset' || selectedAccount.account_type === 'expense'))
+    : true;
+
   const loadLedger = async () => {
     if (!selectedAccount) return;
 
     try {
       setLoading(true);
 
-      const isDebitNormal = selectedAccount.normal_balance === 'debit' ||
-        (!selectedAccount.normal_balance && (selectedAccount.account_type === 'asset' || selectedAccount.account_type === 'expense'));
-
       // Account Ledger is the General Ledger: it always reads posted journal
       // lines. Bank statements remain available in Bank Ledger/Reconciliation
       // as external evidence and must not replace the accounting books here.
       setDisplayCurrency('IDR');
 
-      // Get opening balance (all transactions before start date)
-      const { data: openingData, error: openingError } = await supabase
-        .from('journal_entry_lines')
-        .select('debit, credit, journal_entries!inner(entry_date, is_posted, is_reversed, is_cancelled)')
-        .eq('account_id', selectedAccount.id)
-        .eq('journal_entries.is_posted', true)
-        .eq('journal_entries.is_reversed', false)
-        .eq('journal_entries.is_cancelled', false)
-        .lt('journal_entries.entry_date', dateRange.startDate);
+      // Get ALL opening balance lines (paginated to prevent silent 1,000-row truncation)
+      const PAGE_SIZE = 1000;
+      const openingData: any[] = [];
+      for (let from = 0; ; from += PAGE_SIZE) {
+        const { data: pageRows, error: openingError } = await supabase
+          .from('journal_entry_lines')
+          .select('debit, credit, journal_entries!inner(entry_date, is_posted, is_reversed, is_cancelled)')
+          .eq('account_id', selectedAccount.id)
+          .eq('journal_entries.is_posted', true)
+          .eq('journal_entries.is_reversed', false)
+          .eq('journal_entries.is_cancelled', false)
+          .lt('journal_entries.entry_date', dateRange.startDate)
+          .range(from, from + PAGE_SIZE - 1);
 
-      if (openingError) throw openingError;
+        if (openingError) throw openingError;
+        if (pageRows && pageRows.length > 0) openingData.push(...pageRows);
+        if (!pageRows || pageRows.length < PAGE_SIZE) break;
+      }
 
       let opening = 0;
-      openingData?.forEach((line: any) => {
+      openingData.forEach((line: any) => {
         if (isDebitNormal) {
           opening += line.debit - line.credit;
         } else {
@@ -131,36 +140,42 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
 
       setOpeningBalance(opening);
 
-      // Get transactions in date range
-      const { data, error } = await supabase
-        .from('journal_entry_lines')
-        .select(`
-          *,
-          journal_entries!inner(
-            id,
-            entry_number,
-            entry_date,
-            source_module,
-            reference_number,
-            is_posted,
-            is_reversed,
-            is_cancelled
-          )
-        `)
-        .eq('account_id', selectedAccount.id)
-        .eq('journal_entries.is_posted', true)
-        .eq('journal_entries.is_reversed', false)
-        .eq('journal_entries.is_cancelled', false)
-        .gte('journal_entries.entry_date', dateRange.startDate)
-        .lte('journal_entries.entry_date', dateRange.endDate)
-        .order('line_number');
+      // Get ALL transactions in date range (paginated to prevent silent 1,000-row truncation)
+      const data: any[] = [];
+      for (let from = 0; ; from += PAGE_SIZE) {
+        const { data: pageRows, error } = await supabase
+          .from('journal_entry_lines')
+          .select(`
+            *,
+            journal_entries!inner(
+              id,
+              entry_number,
+              entry_date,
+              source_module,
+              reference_number,
+              is_posted,
+              is_reversed,
+              is_cancelled
+            )
+          `)
+          .eq('account_id', selectedAccount.id)
+          .eq('journal_entries.is_posted', true)
+          .eq('journal_entries.is_reversed', false)
+          .eq('journal_entries.is_cancelled', false)
+          .gte('journal_entries.entry_date', dateRange.startDate)
+          .lte('journal_entries.entry_date', dateRange.endDate)
+          .order('line_number')
+          .range(from, from + PAGE_SIZE - 1);
 
-      if (error) {
-        console.error('Error loading ledger:', error);
-        throw error;
+        if (error) {
+          console.error('Error loading ledger:', error);
+          throw error;
+        }
+        if (pageRows && pageRows.length > 0) data.push(...pageRows);
+        if (!pageRows || pageRows.length < PAGE_SIZE) break;
       }
 
-      const sortedData = (data || []).sort((a: any, b: any) => {
+      const sortedData = data.sort((a: any, b: any) => {
         const dateA = new Date(a.journal_entries.entry_date).getTime();
         const dateB = new Date(b.journal_entries.entry_date).getTime();
         if (dateA !== dateB) return dateA - dateB;
@@ -507,9 +522,11 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
             {/* Opening Balance */}
             <div className="flex justify-between items-center py-2 border-t border-b font-medium bg-gray-50 px-3">
               <span>Opening Balance:</span>
-              <span className={openingBalance >= 0 ? 'text-green-600' : 'text-red-600'}>
-                {formatCurrency(Math.abs(openingBalance), displayCurrency)}
-                {openingBalance < 0 && ' (Cr)'}
+              <span className={openingBalance >= 0 ? 'text-green-700 font-mono' : 'text-red-700 font-mono'}>
+                {formatCurrency(Math.abs(openingBalance), displayCurrency)}{' '}
+                <span className="text-[11px] font-semibold text-gray-700">
+                  {openingBalance === 0 ? '' : (openingBalance >= 0 ? (isDebitNormal ? 'Dr' : 'Cr') : (isDebitNormal ? 'Cr' : 'Dr'))}
+                </span>
               </span>
             </div>
 
@@ -555,10 +572,15 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
                       <td className="px-1.5 py-1 text-right whitespace-nowrap text-green-600">
                         {line.credit > 0 ? formatCurrency(line.credit, displayCurrency) : ''}
                       </td>
-                      <td className="px-1.5 py-1 text-right whitespace-nowrap font-medium">
-                        <span className={line.balance >= 0 ? 'text-green-600' : 'text-red-600'}>
+                      <td className="px-1.5 py-1 text-right whitespace-nowrap font-medium font-mono">
+                        <span className={line.balance >= 0 ? 'text-green-700' : 'text-red-700'}>
                           {formatCurrency(Math.abs(line.balance), displayCurrency)}
                         </span>
+                        {line.balance !== 0 && (
+                          <span className="ml-1 text-[10px] font-semibold text-gray-600">
+                            {line.balance >= 0 ? (isDebitNormal ? 'Dr' : 'Cr') : (isDebitNormal ? 'Cr' : 'Dr')}
+                          </span>
+                        )}
                       </td>
                       <td className="px-1.5 py-1 text-gray-600 text-xs max-w-xs truncate">
                         {line.description || line.reference_number || '-'}
@@ -579,11 +601,15 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
                   </tr>
                   <tr>
                     <td colSpan={6} className="px-1.5 py-1 text-right">Closing Balance:</td>
-                    <td className="px-1.5 py-1 text-right">
+                    <td className="px-1.5 py-1 text-right font-mono">
                       <span className={closingBalance >= 0 ? 'text-green-700' : 'text-red-700'}>
                         {formatCurrency(Math.abs(closingBalance), displayCurrency)}
-                        {closingBalance < 0 && ' (Cr)'}
                       </span>
+                      {closingBalance !== 0 && (
+                        <span className="ml-1 text-[11px] font-semibold text-gray-700">
+                          {closingBalance >= 0 ? (isDebitNormal ? 'Dr' : 'Cr') : (isDebitNormal ? 'Cr' : 'Dr')}
+                        </span>
+                      )}
                     </td>
                     <td></td>
                   </tr>
