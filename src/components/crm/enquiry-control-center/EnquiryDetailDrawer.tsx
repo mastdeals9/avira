@@ -832,7 +832,7 @@ export const EnquiryDetailDrawer: React.FC<EnquiryDetailDrawerProps> = ({
               // Open default mailto as fallback or integration hook
               const subjectEnc = encodeURIComponent(draft.subject || '');
               const bodyEnc = encodeURIComponent(draft.body || '');
-              window.open(`mailto:${draft.to}?subject=${subjectEnc}&body=${bodyEnc}`, '_blank');
+              window.open(`mailto:${draft.to}?subject=${subjectEnc}&body=${bodyEnc}`, '_blank', 'noopener,noreferrer');
             }}
           />
         )}

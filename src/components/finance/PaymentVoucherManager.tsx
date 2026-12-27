@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../../lib/supabase';
+import { getLocalDateString } from '../../utils/dateFormat';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { Search, ArrowUpCircle, Printer, Lock, RotateCcw, CheckCircle, X, ExternalLink, Info, Link2, ChevronDown, AlertCircle } from 'lucide-react';
@@ -385,7 +386,7 @@ export function PaymentVoucherManager({
   const [isCashOnHandActive, setIsCashOnHandActive] = useState<boolean>(false);
 
   const [formData, setFormData] = useState({
-    voucher_date: new Date().toISOString().split('T')[0],
+    voucher_date: getLocalDateString(),
     party_type: 'supplier' as PartyType,
     payee_type: 'supplier' as 'supplier' | 'staff',
     supplier_id: '',
@@ -1046,7 +1047,7 @@ export function PaymentVoucherManager({
 
   const loadOutstandingExpenseBillsForPayee = async (supplierId: string | null, staffId: string | null) => {
     try {
-      const today = new Date().toISOString().split('T')[0];
+      const today = getLocalDateString();
       const { data } = await supabase.rpc('get_outstanding_expense_bills', { p_as_of_date: today });
       const filtered = (data || []).filter((b: OutstandingExpenseBillForPV) =>
         staffId ? b.staff_id === staffId
@@ -1168,7 +1169,7 @@ export function PaymentVoucherManager({
 
   const resetForm = () => {
     setFormData({
-      voucher_date: new Date().toISOString().split('T')[0],
+      voucher_date: getLocalDateString(),
       party_type: 'supplier',
       payee_type: 'supplier',
       supplier_id: '',

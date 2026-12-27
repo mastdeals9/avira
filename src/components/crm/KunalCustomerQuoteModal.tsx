@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { supabase } from '../../lib/supabase';
+import { getLocalDateString } from '../../utils/dateFormat';
 import { X, Send, Loader, Paperclip, Plus } from 'lucide-react';
 import { AttachFromDocumentBankModal } from '../documents/AttachFromDocumentBankModal';
 import { linkUniversalDocument } from '../../services/documents/universalDocumentBankService';
@@ -205,7 +206,7 @@ export function KunalCustomerQuoteModal({ isOpen, onClose, inquiry, option, opti
       const [coResult, docResult, inqResult] = await Promise.all([
         supabase.from('company_profiles')
           .select('company_name, company_address, company_phone, company_email, company_tax_id, company_logo_url, pbf_license, cdob_certificate')
-          .lte('effective_from', new Date().toISOString().split('T')[0])
+          .lte('effective_from', getLocalDateString())
           .order('effective_from', { ascending: false })
           .limit(1)
           .maybeSingle(),

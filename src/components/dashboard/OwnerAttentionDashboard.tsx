@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { supabase } from '../../lib/supabase';
+import { getLocalDateString } from '../../utils/dateFormat';
 import { useNavigation } from '../../contexts/NavigationContext';
 import { formatCurrency } from '../../utils/currency';
 import {
@@ -60,7 +61,7 @@ export const OwnerAttentionDashboard: React.FC<OwnerAttentionDashboardProps> = (
 
   const loadData = async (forceRefresh = false) => {
     try {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = getLocalDateString();
       const ninetyDaysFromNow = new Date();
       ninetyDaysFromNow.setDate(ninetyDaysFromNow.getDate() + 90);
       const ninetyDaysStr = ninetyDaysFromNow.toISOString().split('T')[0];

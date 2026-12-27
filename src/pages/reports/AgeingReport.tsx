@@ -286,7 +286,7 @@ export function AgeingReport() {
     const phone = customer.customer_phone.replace(/\D/g, '');
     const formattedPhone = phone.startsWith('0') ? `62${phone.slice(1)}` : phone.startsWith('62') ? phone : `62${phone}`;
     const url = `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`;
-    window.open(url, '_blank');
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   const openTaskModal = (customer: CustomerAgeing) => {

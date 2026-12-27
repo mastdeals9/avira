@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
+import { getLocalDateString } from '../utils/dateFormat';
 import { FALLBACK_COMPANY } from '../types/company';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -130,7 +131,7 @@ export function Layout({ children }: LayoutProps) {
     supabase
       .from('company_profiles')
       .select('company_name')
-      .lte('effective_from', new Date().toISOString().split('T')[0])
+      .lte('effective_from', getLocalDateString())
       .order('effective_from', { ascending: false })
       .limit(1)
       .maybeSingle()

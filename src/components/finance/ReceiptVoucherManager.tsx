@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { supabase } from '../../lib/supabase';
+import { getLocalDateString } from '../../utils/dateFormat';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { Search, ArrowDownCircle, Printer, Lock, RotateCcw, CheckCircle, Download, Link2, FileText, Banknote, ChevronDown } from 'lucide-react';
@@ -255,7 +256,7 @@ export function ReceiptVoucherManager({
   };
 
   const [formData, setFormData] = useState({
-    voucher_date: new Date().toISOString().split('T')[0],
+    voucher_date: getLocalDateString(),
     party_type: 'customer' as PartyType,
     customer_id: '',
     supplier_id: '',
@@ -1094,7 +1095,7 @@ export function ReceiptVoucherManager({
 
   const resetForm = () => {
     setFormData({
-      voucher_date: new Date().toISOString().split('T')[0],
+      voucher_date: getLocalDateString(),
       party_type: 'customer',
       customer_id: '',
       supplier_id: '',

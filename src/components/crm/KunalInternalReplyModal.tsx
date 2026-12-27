@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { supabase } from '../../lib/supabase';
+import { getLocalDateString } from '../../utils/dateFormat';
 import { X, Send, Loader } from 'lucide-react';
 import { showToast } from '../ToastNotification';
 import { ModalCloseButton } from '../ModalCloseButton';
@@ -158,7 +159,7 @@ export function KunalInternalReplyModal({ isOpen, onClose, inquiry, draft, sourc
         supabase.from('app_settings').select('internal_price_reply_to, internal_price_reply_cc').maybeSingle(),
         supabase.from('company_profiles')
           .select('company_name, company_address, company_phone, company_email, company_tax_id, company_logo_url, pbf_license, cdob_certificate')
-          .lte('effective_from', new Date().toISOString().split('T')[0])
+          .lte('effective_from', getLocalDateString())
           .order('effective_from', { ascending: false })
           .limit(1)
           .maybeSingle(),
