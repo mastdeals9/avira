@@ -939,8 +939,15 @@ export function PayablesManager({ canManage }: PayablesManagerProps) {
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-x-auto">
           {!loading && outstandingPurchaseInvoices.length > 0 && (
             <div className="border-b border-gray-200">
-              <div className="px-3 py-2 bg-blue-50 text-xs font-semibold text-blue-800">
-                Purchase Invoices outstanding as of {dateRange.endDate}
+              <div className="px-3 py-2 bg-blue-50 text-xs font-semibold text-blue-800 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Purchase Invoices outstanding as of {dateRange.endDate} ({outstandingPurchaseInvoices.length}) — matches Dashboard A/P Due
+                </span>
+                {outstandingExpenseBills.length > 0 && (
+                  <span className="text-[11px] font-medium text-purple-800 bg-purple-100 px-2 py-0.5 rounded-full">
+                    +{outstandingExpenseBills.length} expense bill(s) shown separately below
+                  </span>
+                )}
               </div>
               <table className="min-w-full text-sm">
                 <thead className="bg-gray-50 border-b border-gray-200">
