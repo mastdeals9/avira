@@ -11,7 +11,7 @@ import { SearchableSelect } from '../components/SearchableSelect';
 import { MoneyInput } from '../components/MoneyInput';
 import { showToast } from '../components/ToastNotification';
 import { showConfirm } from '../components/ConfirmDialog';
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { useNavigation } from '../contexts/NavigationContext';
 import { FinanceActionButton } from '../components/finance/FinanceUI';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/finance/FloatingField';
@@ -167,7 +167,7 @@ export default function PurchaseOrders() {
   // Form state
   const [formData, setFormData] = useState({
     supplier_id: '',
-    po_date: new Date().toISOString().split('T')[0],
+    po_date: getLocalDateString(),
     expected_delivery_date: '',
     delivery_address: '',
     currency: 'IDR',
@@ -336,7 +336,7 @@ export default function PurchaseOrders() {
         setEditingPO(null);
         setFormData({
           supplier_id: '',
-          po_date: new Date().toISOString().split('T')[0],
+          po_date: getLocalDateString(),
           expected_delivery_date: earliestDate,
           delivery_address: '',
           currency: 'USD',
@@ -494,7 +494,7 @@ export default function PurchaseOrders() {
     setEditingPO(null);
     setFormData({
       supplier_id: '',
-      po_date: new Date().toISOString().split('T')[0],
+      po_date: getLocalDateString(),
       expected_delivery_date: '',
       delivery_address: '',
       currency: 'IDR',

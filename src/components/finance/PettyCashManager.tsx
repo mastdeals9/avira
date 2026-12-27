@@ -13,7 +13,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { showToast } from '../ToastNotification';
 import { showConfirm } from '../ConfirmDialog';
-import { formatDate } from '../../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../../utils/dateFormat';
 import { openDocumentUrlSafely, resolveStorageUrlCached } from '../../utils/signedUrlCache';
 import { useSupabaseRealtimeChannel } from '../../hooks/useSupabaseRealtimeChannel';
 import { BankTransactionLinkField } from './BankTransactionLinkField';
@@ -218,7 +218,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
   const [paidByManualMode, setPaidByManualMode] = useState(false);
   const [formData, setFormData] = useState({
     transaction_type: 'expense' as 'withdraw' | 'expense',
-    transaction_date: new Date().toISOString().split('T')[0],
+    transaction_date: getLocalDateString(),
     amount: 0,
     description: '',
     expense_category: '',
@@ -677,7 +677,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
     const defaultBookId = pettyCashBooks.length === 1 ? pettyCashBooks[0].id : '';
     setFormData({
       transaction_type: 'expense',
-      transaction_date: new Date().toISOString().split('T')[0],
+      transaction_date: getLocalDateString(),
       amount: 0,
       description: '',
       expense_category: '',

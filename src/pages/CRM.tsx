@@ -6,6 +6,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useNavigation } from '../contexts/NavigationContext';
 import { supabase } from '../lib/supabase';
+import { getLocalDateString } from '../utils/dateFormat';
 import { showToast } from '../components/ToastNotification';
 import { findBestDuplicateInquiryMatch } from '../utils/inquiryDuplicateEngine';
 import { isInternalGroupEmail } from '../utils/duplicateQuoteDetection';
@@ -656,7 +657,7 @@ export function CRM() {
                 delivery_date_expected: item.delivery_date_expected || item.delivery_date || item.deliveryDate || restFormData.delivery_date_expected || restFormData.delivery_date || null,
                 delivery_terms: item.delivery_terms || item.deliveryTerms || restFormData.delivery_terms || null,
                 remarks: mergedRemarks,
-                inquiry_date: new Date().toISOString().split('T')[0],
+                inquiry_date: getLocalDateString(),
                 assigned_to: user.id,
                 created_by: user.id,
                 purchase_price: item.purchase_price !== '' && item.purchase_price != null && !isNaN(parseFloat(item.purchase_price)) ? parseFloat(item.purchase_price) : null,
@@ -692,7 +693,7 @@ export function CRM() {
               requested_make: restFormData.requested_make || restFormData.supplier_name || null,
               source_email_id: sourceEmailId,
               specification: formData.specification || null,
-              inquiry_date: new Date().toISOString().split('T')[0],
+              inquiry_date: getLocalDateString(),
               assigned_to: user.id,
               created_by: user.id,
               purchase_price: formData.purchase_price !== '' && formData.purchase_price != null && !isNaN(parseFloat(formData.purchase_price)) ? parseFloat(formData.purchase_price) : null,
