@@ -290,26 +290,49 @@ export function ImportShipmentsPanel({
     try {
       const [shRes, itRes, rqRes, acRes, piRes] = await Promise.all([
         supabase.from('import_shipments').select('*').order('created_at', { ascending: false }),
-        supabase.from('import_shipment_items').select('shipment_id, products(product_name), product_sources(supplier_name, grade)'),
+        supabase.from('import_shipment_items').select('shipment_id, product_id, products(product_name), product_sources(supplier_name, grade)'),
         supabase.from('import_shipment_requirements').select('shipment_id, fulfillment_status, effective_status'),
         supabase.from('import_pending_actions').select('shipment_id, status, title'),
         supabase.from('purchase_invoices').select('id, invoice_number').order('invoice_date', { ascending: false }).limit(50),
       ]);
       if (shRes.error) throw shRes.error;
-      setShipments((shRes.data || []) as ShipmentRow[]);
       setPiOptions((piRes.data || []) as Array<{ id: string; invoice_number: string }>);
 
-      const itemMap: Record<string, string[]> = {};
-      for (const r of (itRes.data || []) as Array<{
+      const rawListItems = (itRes.data || []) as Array<{
         shipment_id: string;
+        product_id?: string | null;
         products?: { product_name?: string } | Array<{ product_name?: string }> | null;
         product_sources?: { supplier_name?: string | null; grade?: string | null } | Array<{ supplier_name?: string | null; grade?: string | null }> | null;
-      }>) {
+      }>;
+
+      const labelFallbackByProd = new Map<string, { product_name: string; product_code: string }>();
+      const needsListFallback = rawListItems.some((r) => {
+        const prod = Array.isArray(r.products) ? r.products[0] : r.products;
+        return Boolean(r.product_id && !prod?.product_name);
+      });
+      if (needsListFallback) {
+        const lblRes = await supabase.rpc('get_import_shipment_product_labels', { p_shipment_id: null });
+        if (!lblRes.error && Array.isArray(lblRes.data)) {
+          for (const row of lblRes.data as Array<{ product_id: string; product_name: string; product_code: string }>) {
+            if (row.product_id && row.product_name) {
+              labelFallbackByProd.set(row.product_id, {
+                product_name: row.product_name,
+                product_code: row.product_code || '',
+              });
+            }
+          }
+        }
+      }
+      setShipments((shRes.data || []) as ShipmentRow[]);
+
+      const itemMap: Record<string, string[]> = {};
+      for (const r of rawListItems) {
         const prod = Array.isArray(r.products) ? r.products[0] : r.products;
         const src = Array.isArray(r.product_sources) ? r.product_sources[0] : r.product_sources;
-        if (prod?.product_name) {
+        const resolvedName = prod?.product_name || (r.product_id ? labelFallbackByProd.get(r.product_id)?.product_name : undefined);
+        if (resolvedName) {
           const shortMfg = src?.supplier_name ? src.supplier_name.split(' ')[0] : '';
-          const label = shortMfg ? `${prod.product_name} · ${shortMfg}` : prod.product_name;
+          const label = shortMfg ? `${resolvedName} · ${shortMfg}` : resolvedName;
           itemMap[r.shipment_id] = itemMap[r.shipment_id] || [];
           if (!itemMap[r.shipment_id].includes(label)) itemMap[r.shipment_id].push(label);
         }
@@ -434,7 +457,30 @@ export function ImportShipmentsPanel({
 
       if (seq !== loadDetailSeqRef.current) return;
       const loadedReqs = (rqRes.data || []) as ShipmentRequirementRow[];
-      setItems((itRes.data || []) as ShipmentItemRow[]);
+      let loadedItems = (itRes.data || []) as ShipmentItemRow[];
+      if (loadedItems.some((it) => Boolean(it.product_id && !it.products?.product_name))) {
+        const lblRes = await supabase.rpc('get_import_shipment_product_labels', {
+          p_shipment_id: shipment.id,
+        });
+        if (!lblRes.error && Array.isArray(lblRes.data)) {
+          const byId = new Map<string, { product_name: string; product_code: string }>();
+          for (const row of lblRes.data as Array<{ product_id: string; product_name: string; product_code: string }>) {
+            if (row.product_id && row.product_name) {
+              byId.set(row.product_id, {
+                product_name: row.product_name,
+                product_code: row.product_code || '',
+              });
+            }
+          }
+          loadedItems = loadedItems.map((it) => {
+            if (it.products?.product_name || !it.product_id) return it;
+            const label = byId.get(it.product_id);
+            return label ? { ...it, products: label } : it;
+          });
+        }
+      }
+      if (seq !== loadDetailSeqRef.current) return;
+      setItems(loadedItems);
       setRequirements(loadedReqs);
       setPendingActions((actRes.data || []) as PendingActionRow[]);
       setCommunications((commRes.data || []) as CommunicationRow[]);
