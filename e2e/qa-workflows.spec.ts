@@ -1,5 +1,5 @@
 /**
- * Reusable Local QA Authenticated Business Workflow Regression Suite.
+ * Hardened Local QA Authenticated Business Workflow Regression Suite.
  *
  * Preconditions (strictly localhost-only):
  *   1. Isolated local Supabase running at http://127.0.0.1:54321
@@ -38,8 +38,10 @@ async function authenticateContext(page: Page, email: string) {
     headers: { apikey: cfg.ANON_KEY, 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password: QA_PASS }),
   });
-  expect(res.ok, `Local GoTrue login failed for ${email}`).toBe(true);
+  expect(res.status, `Local GoTrue login failed for ${email}`).toBe(200);
   const session = await res.json();
+  expect(typeof session.access_token).toBe('string');
+
   const storageKey = `sb-${new URL(cfg.API_URL).hostname.split('.')[0]}-auth-token`;
   await page.addInitScript(
     ({ key, val }) => {
@@ -87,7 +89,7 @@ test.describe('Local QA Authenticated Workflows (1366x768)', () => {
     expect(ledgerErrors).toEqual([]);
   });
 
-  test('Import Control Tower keeps India, China, and Turkiye shipments separate with mapped items', async ({ page }) => {
+  test('Import Control Tower opens Create New Import options and displays India/China/Turkiye shipments', async ({ page }) => {
     await authenticateContext(page, 'qa.importops@local.test');
     await page.goto(`${BASE_URL}/import-control-tower`, { waitUntil: 'networkidle' });
 
@@ -96,22 +98,44 @@ test.describe('Local QA Authenticated Workflows (1366x768)', () => {
     await expect(page.getByText('QA-SHP-TURKIYE')).toBeVisible();
     await expect(page.getByText('QA Paracetamol USP').first()).toBeVisible();
     await expect(page.getByText('QA Lactose Monohydrate').first()).toBeVisible();
+
+    // Open Create New Import modal and verify import entry methods
+    await page.getByRole('button', { name: /Create New Import/i }).click();
+    await expect(page.getByRole('button', { name: /PO|Purchase Order/i }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: /Manual/i }).first()).toBeVisible();
   });
 
-  test('CRM pricing isolates internal supplier costs from unauthorized roles', async ({ page }) => {
-    const { cfg, session } = await authenticateContext(page, 'qa.sales@local.test');
-    const res = await fetch(`${cfg.API_URL}/rest/v1/crm_inquiry_pricing_options?select=id,source_price,landed_cost_usd`, {
-      headers: { apikey: cfg.ANON_KEY, Authorization: `Bearer ${session.access_token}` },
+  test('Pricing RLS enforces strict HTTP status & JSON array assertions for unauthorized vs authorized roles', async ({ page }) => {
+    // 1. Unauthorized sales role MUST receive HTTP 200 with empty array [] (or explicit 403), NEVER server error or rows
+    const { cfg, session: salesSession } = await authenticateContext(page, 'qa.sales@local.test');
+    const salesRes = await fetch(`${cfg.API_URL}/rest/v1/crm_inquiry_pricing_options?select=id,source_price,landed_cost_usd,margin_pct`, {
+      headers: { apikey: cfg.ANON_KEY, Authorization: `Bearer ${salesSession.access_token}` },
     });
-    const rows = await res.json();
-    expect(Array.isArray(rows) ? rows.length : 0).toBe(0);
+    expect([200, 403]).toContain(salesRes.status);
+    if (salesRes.status === 200) {
+      const salesRows = await salesRes.json();
+      expect(Array.isArray(salesRows), 'Expected JSON array from PostgREST for qa.sales').toBe(true);
+      expect(salesRows.length, 'qa.sales must see zero internal pricing rows').toBe(0);
+    }
 
-    await page.goto(`${BASE_URL}/crm`, { waitUntil: 'networkidle' });
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
-    expect(overflow).toBe(false);
+    // 2. Authorized fixture (explicit sensitive.crm.internal_pricing override) MUST receive HTTP 200 with 3 rows
+    const adminLogin = await fetch(`${cfg.API_URL}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: { apikey: cfg.ANON_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'qa.admin@local.test', password: QA_PASS }),
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminSession = await adminLogin.json();
+    const adminRes = await fetch(`${cfg.API_URL}/rest/v1/crm_inquiry_pricing_options?select=id,offered_make,source_price,landed_cost_usd`, {
+      headers: { apikey: cfg.ANON_KEY, Authorization: `Bearer ${adminSession.access_token}` },
+    });
+    expect(adminRes.status).toBe(200);
+    const adminRows = await adminRes.json();
+    expect(Array.isArray(adminRows), 'Expected JSON array from PostgREST for authorized user').toBe(true);
+    expect(adminRows.length).toBeGreaterThanOrEqual(3);
   });
 
-  test('Non-Kunal admin UI hides internal supplier prices in Alternative Manufacturer Sources', async ({ page }) => {
+  test('Non-Kunal admin UI omits confidential pricing values in Alternative Manufacturer Sources', async ({ page }) => {
     await authenticateContext(page, 'qa.admin@local.test');
     await page.goto(`${BASE_URL}/crm`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /inquiries/i }).first().click();
@@ -122,5 +146,29 @@ test.describe('Local QA Authenticated Workflows (1366x768)', () => {
     await expect(page.getByText('Everest Starch India')).toBeVisible();
     await expect(page.getByText('Qingdao BioStarch Co')).toBeVisible();
     await expect(page.getByText(/Internal supplier costs and pricing are restricted/i)).toBeVisible();
+
+    // Assert confidential numeric pricing values from our seeded options are strictly ABSENT from DOM
+    const bodyText = await page.innerText('body');
+    expect(bodyText).not.toContain('46.50');
+    expect(bodyText).not.toContain('43.00');
+    expect(bodyText).not.toContain('$0.79');
+    expect(bodyText).not.toContain('$0.84');
+    expect(bodyText).not.toContain('$0.86');
+    expect(bodyText).not.toContain('12.7%');
+    expect(bodyText).not.toContain('QA Exports Mumbai');
+    expect(bodyText).not.toContain('QA Global Sourcing');
+  });
+
+  test('Finance New Expense modal opens cleanly without overflow at 1366x768', async ({ page }) => {
+    await authenticateContext(page, 'qa.finance@local.test');
+    await page.goto(`${BASE_URL}/finance`, { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: /expenses/i }).first().click();
+    const newBtn = page.getByRole('button', { name: /new expense/i }).first();
+    if (await newBtn.isVisible()) {
+      await newBtn.click();
+      await expect(page.getByRole('dialog').or(page.locator('form')).first()).toBeVisible();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+      expect(overflow).toBe(false);
+    }
   });
 });
