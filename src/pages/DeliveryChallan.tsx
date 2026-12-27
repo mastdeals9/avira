@@ -14,7 +14,7 @@ import { supabase } from '../lib/supabase';
 import { Plus, Trash2, Eye, Pencil as Edit, FileText, CheckCircle, XCircle, Lock, RotateCcw, AlertTriangle, ExternalLink } from 'lucide-react';
 import { showToast } from '../components/ToastNotification';
 import { showConfirm } from '../components/ConfirmDialog';
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { fetchLinkedDocumentsBundle, LinkedDocRef } from '../utils/linkedDocuments';
 import { LinkedDocsCell } from '../components/LinkedDocsCell';
 import { loadInvoiceDisplayItems } from '../utils/invoiceItemDisplay';
@@ -170,7 +170,7 @@ export function DeliveryChallan() {
     challan_number: '',
     customer_id: '',
     sales_order_id: '',
-    challan_date: new Date().toISOString().split('T')[0],
+    challan_date: getLocalDateString(),
     delivery_address: '',
     vehicle_number: '',
     driver_name: '',
@@ -1608,7 +1608,7 @@ export function DeliveryChallan() {
       challan_number: '',
       customer_id: '',
       sales_order_id: '',
-      challan_date: new Date().toISOString().split('T')[0],
+      challan_date: getLocalDateString(),
       delivery_address: '',
       vehicle_number: '',
       driver_name: '',

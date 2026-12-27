@@ -15,7 +15,7 @@ import { supabase } from '../lib/supabase';
 import { Plus, Pencil as Edit, Trash2, Eye, FileX, Lock, Ban, Archive } from 'lucide-react';
 import { showToast } from '../components/ToastNotification';
 import { showConfirm } from '../components/ConfirmDialog';
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { fetchLinkedDocumentsBundle, LinkedDocRef } from '../utils/linkedDocuments';
 import { LinkedDocsCell } from '../components/LinkedDocsCell';
 import { MoneyInput } from '../components/MoneyInput';
@@ -263,7 +263,7 @@ export function Sales() {
   const [formData, setFormData] = useState({
     invoice_number: '',
     customer_id: '',
-    invoice_date: new Date().toISOString().split('T')[0],
+    invoice_date: getLocalDateString(),
     payment_terms: '30',
     discount: 0,
     stamp_duty_amount: 0,
@@ -1355,7 +1355,7 @@ export function Sales() {
     setFormData({
       invoice_number: nextInvoiceNumber,
       customer_id: data.customerId,
-      invoice_date: new Date().toISOString().split('T')[0],
+      invoice_date: getLocalDateString(),
       payment_terms: '30',
       discount: 0,
       stamp_duty_amount: 0,
@@ -2059,7 +2059,7 @@ export function Sales() {
     if (!confirmed) return;
 
     try {
-      const cancelDate = new Date().toISOString().split('T')[0];
+      const cancelDate = getLocalDateString();
       const cancelUser = profile?.full_name || profile?.email || 'Admin';
       const reasonTag = `[CANCELLED on ${cancelDate} by ${cancelUser}]`;
 
@@ -2312,7 +2312,7 @@ export function Sales() {
     setFormData({
       invoice_number: '',
       customer_id: '',
-      invoice_date: new Date().toISOString().split('T')[0],
+      invoice_date: getLocalDateString(),
       payment_terms: '30',
       discount: 0,
       stamp_duty_amount: 0,

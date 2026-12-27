@@ -12,11 +12,13 @@ import { EmailTemplates } from '../components/settings/EmailTemplates';
 import { ExtractData } from '../components/settings/ExtractData';
 import { SuppliersManager } from '../components/settings/SuppliersManager';
 import { AboutSystem } from '../components/settings/AboutSystem';
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { MoneyInput } from '../components/MoneyInput';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/finance/FloatingField';
 import { SapRow } from '../components/finance/SapLayout';
 import { uploadOptimizedFile } from '../services/storage/uploadOptimizationService';
+import { showToast } from '../components/ToastNotification';
+import { showConfirm } from '../components/ConfirmDialog';
 
 interface AppSettings {
   id: string;
@@ -114,7 +116,7 @@ export function Settings() {
     notes: string;
   };
   const emptyProfileForm = (): ProfileFormData => ({
-    effective_from: new Date().toISOString().split('T')[0],
+    effective_from: getLocalDateString(),
     company_name: '',
     company_legal_name: '',
     company_address: '',
@@ -296,8 +298,9 @@ export function Settings() {
       );
       if (error) throw error;
       return path;
-    } catch (err: any) {
-      alert(`Failed to upload ${kind}: ${err.message || JSON.stringify(err)}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : JSON.stringify(err);
+      showToast({ type: 'error', title: `Failed to upload ${kind}`, message: msg });
       return null;
     } finally {
       setUploadingAsset(null);
@@ -314,9 +317,10 @@ export function Settings() {
       if (error) throw error;
       setShowNewProfileForm(false);
       setNewProfileData(emptyProfileForm());
+      showToast({ type: 'success', title: 'Saved', message: 'Company Profile saved.' });
       await loadCompanyProfiles();
-    } catch (err: any) {
-      alert(err.message || 'Failed to save company profile');
+    } catch (err: unknown) {
+      showToast({ type: 'error', title: 'Save failed', message: err instanceof Error ? err.message : 'Failed to save company profile' });
     } finally {
       setSavingProfile(false);
     }
@@ -326,11 +330,15 @@ export function Settings() {
     if (!settings) return;
     // Confirm before turning production protections off. Silent no-confirm
     // when switching back to Production Mode.
-    if (next && !window.confirm(
-      'Enable Setup Mode?\n\n' +
-      'Historical Company Profile protections will be temporarily disabled while the ERP is being configured. Admins will be able to edit referenced profiles, change logos/stamps/NPWP, and delete profiles that documents already point at.\n\n' +
-      'Switch back to Production Mode before going live.'
-    )) return;
+    if (next) {
+      const ok = await showConfirm({
+        title: 'Enable Setup Mode?',
+        message: 'Historical Company Profile protections will be temporarily disabled while the ERP is being configured. Switch back to Production Mode before going live.',
+        confirmLabel: 'Enable Setup Mode',
+        variant: 'warning',
+      });
+      if (!ok) return;
+    }
 
     setTogglingSetupMode(true);
     try {
@@ -340,8 +348,9 @@ export function Settings() {
         .eq('id', settings.id);
       if (error) throw error;
       setSetupMode(next);
-    } catch (err: any) {
-      alert(err.message || 'Failed to toggle Setup Mode');
+      showToast({ type: 'success', title: 'Mode updated', message: next ? 'Setup Mode enabled.' : 'Production Mode enabled.' });
+    } catch (err: unknown) {
+      showToast({ type: 'error', title: 'Update failed', message: err instanceof Error ? err.message : 'Failed to toggle Setup Mode' });
     } finally {
       setTogglingSetupMode(false);
     }
@@ -370,10 +379,11 @@ export function Settings() {
         .eq('id', editingProfile.id);
       if (error) throw error;
       cancelEditProfile();
+      showToast({ type: 'success', title: 'Updated', message: 'Company Profile updated.' });
       await loadCompanyProfiles();
-    } catch (err: any) {
-      const msg = String(err?.message || err);
-      alert(msg.startsWith('PROFILE_REFERENCED:') ? msg.replace(/^PROFILE_REFERENCED:\s*/, '') : msg);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast({ type: 'error', title: 'Update failed', message: msg.startsWith('PROFILE_REFERENCED:') ? msg.replace(/^PROFILE_REFERENCED:\s*/, '') : msg });
     } finally {
       setSavingProfile(false);
     }
@@ -382,25 +392,31 @@ export function Settings() {
   const deleteProfile = async (cp: CompanyProfileRow) => {
     const refCount = profileRefCounts[cp.id] || 0;
     if (refCount > 0) {
-      alert('This Company Profile is referenced by business documents and cannot be deleted.\n\nHistorical company identities must remain permanently available.');
+      showToast({ type: 'warning', title: 'Cannot delete profile', message: 'This Company Profile is referenced by business documents and must remain permanently available.' });
       return;
     }
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalDateString();
     const isActiveProfile = cp.effective_from <= today && cp.id === (companyProfiles.find(p => p.effective_from <= today)?.id);
     if (isActiveProfile) {
-      alert('The active Company Profile cannot be deleted while it is in effect.');
+      showToast({ type: 'warning', title: 'Cannot delete active profile', message: 'The active Company Profile cannot be deleted while it is in effect.' });
       return;
     }
-    const ok = window.confirm(`Delete this Company Profile?\n\n"${cp.company_name}" (effective ${cp.effective_from})\n\nThis action cannot be undone.`);
+    const ok = await showConfirm({
+      title: 'Delete Company Profile?',
+      message: `"${cp.company_name}" (effective ${cp.effective_from}) — this action cannot be undone.`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    });
     if (!ok) return;
     setDeletingProfileId(cp.id);
     try {
       const { error } = await supabase.rpc('delete_company_profile', { p_id: cp.id });
       if (error) throw error;
+      showToast({ type: 'success', title: 'Deleted', message: 'Company Profile deleted.' });
       await loadCompanyProfiles();
-    } catch (err: any) {
-      const msg = String(err?.message || err);
-      alert(msg.startsWith('PROFILE_REFERENCED:') ? msg.replace(/^PROFILE_REFERENCED:\s*/, '') : msg);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast({ type: 'error', title: 'Delete failed', message: msg.startsWith('PROFILE_REFERENCED:') ? msg.replace(/^PROFILE_REFERENCED:\s*/, '') : msg });
     } finally {
       setDeletingProfileId(null);
     }
@@ -461,11 +477,11 @@ export function Settings() {
         invoice_prefix: formData.invoice_prefix,
         invoice_start_number: formData.invoice_start_number,
       });
-      alert('Settings saved successfully!');
+      showToast({ type: 'success', title: 'Saved', message: 'Settings saved successfully!' });
       loadSettings();
     } catch (error) {
       console.error('Error saving settings:', error);
-      alert('Failed to save settings. Please try again.');
+      showToast({ type: 'error', title: 'Save failed', message: 'Failed to save settings. Please try again.' });
     } finally {
       setSaving(false);
     }
@@ -480,11 +496,11 @@ export function Settings() {
         financial_year_end: formData.financial_year_end,
         current_financial_year: formData.current_financial_year,
       });
-      alert('Settings saved successfully!');
+      showToast({ type: 'success', title: 'Saved', message: 'Settings saved successfully!' });
       loadSettings();
     } catch (error) {
       console.error('Error saving settings:', error);
-      alert('Failed to save settings. Please try again.');
+      showToast({ type: 'error', title: 'Save failed', message: 'Failed to save settings. Please try again.' });
     } finally {
       setSaving(false);
     }
@@ -513,11 +529,11 @@ export function Settings() {
           formData.bulk_email_worker_secret || settings?.bulk_email_worker_secret || undefined,
         default_language: formData.default_language,
       });
-      alert('Settings saved successfully!');
+      showToast({ type: 'success', title: 'Saved', message: 'Settings saved successfully!' });
       loadSettings();
     } catch (error) {
       console.error('Error saving settings:', error);
-      alert('Failed to save settings. Please try again.');
+      showToast({ type: 'error', title: 'Save failed', message: 'Failed to save settings. Please try again.' });
     } finally {
       setSaving(false);
     }
@@ -539,12 +555,12 @@ export function Settings() {
       const blob = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `backup-${getLocalDateString()}.json`;
       a.click();
       URL.revokeObjectURL(a.href);
     } catch (error) {
       console.error('Backup error:', error);
-      alert('Failed to download backup. Please try again.');
+      showToast({ type: 'error', title: 'Backup failed', message: 'Failed to download backup. Please try again.' });
     }
   };
 
@@ -1017,7 +1033,7 @@ export function Settings() {
                     </thead>
                     <tbody>
                       {companyProfiles.map((cp, idx) => {
-                        const today = new Date().toISOString().split('T')[0];
+                        const today = getLocalDateString();
                         const isActive = cp.effective_from <= today && idx === companyProfiles.findIndex(p => p.effective_from <= today);
                         const isFuture = cp.effective_from > today;
                         const refCount = profileRefCounts[cp.id] || 0;

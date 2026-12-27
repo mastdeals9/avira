@@ -25,7 +25,11 @@
     "verify:finance-navigation": "node scripts/verify-finance-navigation.mjs",
     "verify:money-input": "node --experimental-strip-types scripts/verify-indonesian-money-input.mjs",
     "verify:money-input-coverage": "node scripts/verify-money-input-coverage.mjs",
-    "reconcile:inventory": "node scripts/inventory-stock-reconciliation.mjs"
+    "reconcile:inventory": "node scripts/inventory-stock-reconciliation.mjs",
+    "qa:assert-local": "node scripts/assert-local-qa-db.mjs",
+    "qa:seed-local": "node scripts/assert-local-qa-db.mjs && psql \"$LOCAL_QA_DB_URL\" -v ON_ERROR_STOP=1 -f supabase/seed.local-qa.sql",
+    "qa:test-local": "node scripts/assert-local-qa-db.mjs && npm run test",
+    "qa:e2e-local": "node scripts/assert-local-qa-db.mjs && npx playwright test"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.4",

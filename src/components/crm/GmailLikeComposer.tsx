@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import type ReactQuillType from 'react-quill-new';
 import { supabase } from '../../lib/supabase';
+import { getLocalDateString } from '../../utils/dateFormat';
 import { isInternalGroupEmail } from '../../utils/duplicateQuoteDetection';
 import { Send, Paperclip, X, ChevronDown, ChevronRight, Loader, Minimize2, Maximize2, AlertCircle, FileText, Check, ExternalLink, Mail } from 'lucide-react';
 const ReactQuill = lazy(async () => {
@@ -407,7 +408,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
     supabase
       .from('company_profiles')
       .select('company_name, company_address, company_phone, company_email, company_tax_id, company_logo_url, pbf_license, cdob_certificate')
-      .lte('effective_from', new Date().toISOString().split('T')[0])
+      .lte('effective_from', getLocalDateString())
       .order('effective_from', { ascending: false })
       .limit(1)
       .maybeSingle()
@@ -1796,7 +1797,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
             if (mode === 'price') {
               if (hasExternalRecipient && isQuotedItem && !isPendingInPrice) {
                 updateData.price_quoted = true;
-                updateData.price_quoted_date = new Date().toISOString().split('T')[0];
+                updateData.price_quoted_date = getLocalDateString();
                 updateData.status = 'price_quoted';
                 const curPipeline = ((inq as any).pipeline_status || 'new').toLowerCase();
                 if (!['won', 'lost', 'follow_up', 'on_hold'].includes(curPipeline)) {
@@ -1817,7 +1818,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
               updateData.reminder_count = ((inq as any).reminder_count ?? 0) + 1;
             } else if (mode === 'coa') {
               updateData.coa_sent = true;
-              updateData.coa_sent_date = new Date().toISOString().split('T')[0];
+              updateData.coa_sent_date = getLocalDateString();
               updateData.coa_sent_at = quoteSentAt;
             } else if (mode === 'india') {
               const isFirstSend = !inq.source_status || inq.source_status === 'not_sent';
@@ -1844,7 +1845,7 @@ export function GmailLikeComposer({ isOpen, onClose, onSentSuccess, inquiry, inq
             }
             if (ctx.shouldMarkCoaSent) {
               updateData.coa_sent = true;
-              updateData.coa_sent_date = new Date().toISOString().split('T')[0];
+              updateData.coa_sent_date = getLocalDateString();
               updateData.coa_sent_at = quoteSentAt;
             }
             if (Object.keys(updateData).length > 0) {

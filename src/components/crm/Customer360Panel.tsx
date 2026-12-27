@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../../lib/supabase';
+import { getLocalDateString } from '../../utils/dateFormat';
 import { useAuth } from '../../contexts/AuthContext';
 import { showToast } from '../ToastNotification';
 import { normalizeE164 } from '../../utils/phoneValidation';
@@ -74,14 +75,14 @@ export function Customer360Panel({
   const [callRequirements, setCallRequirements] = useState('');
   const [callCompetitorPrice, setCallCompetitorPrice] = useState('');
   const [callNextAction, setCallNextAction] = useState('');
-  const [callFollowupDate, setCallFollowupDate] = useState(new Date().toISOString().split('T')[0]);
+  const [callFollowupDate, setCallFollowupDate] = useState(getLocalDateString());
 
   const [noteContent, setNoteContent] = useState('');
   const [followupTitle, setFollowupTitle] = useState('');
-  const [followupDate, setFollowupDate] = useState(new Date().toISOString().split('T')[0]);
+  const [followupDate, setFollowupDate] = useState(getLocalDateString());
 
   const [meetingTitle, setMeetingTitle] = useState('');
-  const [meetingDate, setMeetingDate] = useState(new Date().toISOString().split('T')[0]);
+  const [meetingDate, setMeetingDate] = useState(getLocalDateString());
   const [meetingTime, setMeetingTime] = useState('13:30');
   const [meetingAgenda, setMeetingAgenda] = useState('');
 

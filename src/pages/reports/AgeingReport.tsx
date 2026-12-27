@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { getLocalDateString } from '../../utils/dateFormat';
 import { supabase } from '../../lib/supabase';
 import { FALLBACK_COMPANY } from '../../types/company';
 import { FileDown, ChevronDown, ChevronUp, AlertTriangle, Mail, CheckSquare, X, Send, Loader, MessageCircle } from 'lucide-react';
@@ -7,6 +8,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useFinance } from '../../contexts/FinanceContext';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../../components/finance/FloatingField';
 import { SapRow } from '../../components/finance/SapLayout';
+import { showToast } from '../../components/ToastNotification';
 
 interface InvoiceDetail {
   id: string;
@@ -71,7 +73,7 @@ export function AgeingReport() {
     supabase
       .from('company_profiles')
       .select('company_name')
-      .lte('effective_from', new Date().toISOString().split('T')[0])
+      .lte('effective_from', getLocalDateString())
       .order('effective_from', { ascending: false })
       .limit(1)
       .maybeSingle()
@@ -232,7 +234,7 @@ export function AgeingReport() {
 
     const customerEmail = reminderModal.customer.customer_email;
     if (!customerEmail) {
-      alert('This customer has no email address on file. Please update the customer record first.');
+      showToast({ type: 'warning', title: 'Missing email', message: 'This customer has no email address on file. Please update the customer record first.' });
       return;
     }
 
@@ -257,13 +259,13 @@ export function AgeingReport() {
         throw new Error(result.result.error as string);
       }
 
-      alert(`Reminder sent successfully from ${result?.result?.sender ?? 'your Gmail account'}.`);
+      showToast({ type: 'success', title: 'Reminder sent', message: `Sent from ${result?.result?.sender ?? 'your Gmail account'}.` });
       setReminderModal(null);
       setReminderNote('');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unknown error';
       console.error('Failed to send reminder:', msg);
-      alert(`Failed to send reminder: ${msg}\n\nMake sure your Gmail account is connected in CRM → Gmail Settings.`);
+      showToast({ type: 'error', title: 'Failed to send reminder', message: `${msg} — check CRM → Gmail Settings.` });
     } finally {
       setReminderSending(false);
     }
@@ -271,7 +273,7 @@ export function AgeingReport() {
 
   const handleWhatsAppReminder = (customer: CustomerAgeing) => {
     if (!customer.customer_phone) {
-      alert('This customer has no phone number on file. Please update the customer record first.');
+      showToast({ type: 'warning', title: 'Missing phone', message: 'This customer has no phone number on file. Please update the customer record first.' });
       return;
     }
 
@@ -285,14 +287,14 @@ export function AgeingReport() {
     const phone = customer.customer_phone.replace(/\D/g, '');
     const formattedPhone = phone.startsWith('0') ? `62${phone.slice(1)}` : phone.startsWith('62') ? phone : `62${phone}`;
     const url = `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`;
-    window.open(url, '_blank');
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   const openTaskModal = (customer: CustomerAgeing) => {
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
     setTaskTitle(`Follow up payment – ${customer.customer_name} (Rp ${customer.total_outstanding.toLocaleString('id-ID')} outstanding)`);
-    setTaskDeadline(tomorrow.toISOString().split('T')[0]);
+    setTaskDeadline(getLocalDateString(tomorrow));
     setTaskPriority(customer.oldest_overdue_days > 60 ? 'high' : 'medium');
     setTaskModal({ customer });
   };
@@ -314,11 +316,12 @@ export function AgeingReport() {
 
       if (error) throw error;
 
+      showToast({ type: 'success', title: 'Created', message: 'Follow-up task created.' });
       setTaskModal(null);
       setTaskTitle('');
     } catch (err) {
       console.error('Failed to create task:', err);
-      alert('Failed to create task. Please try again.');
+      showToast({ type: 'error', title: 'Failed to create task', message: 'Please try again.' });
     } finally {
       setTaskSaving(false);
     }

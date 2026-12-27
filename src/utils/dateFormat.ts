@@ -4,6 +4,18 @@
  */
 
 /**
+ * Return local calendar date as YYYY-MM-DD without UTC conversion.
+ * Prevents off-by-one "yesterday" defaults between 00:00 and 06:59 WIB
+ * (Jakarta UTC+7) or 00:00 and 05:29 IST (India UTC+5:30).
+ */
+export function getLocalDateString(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
  * Format a date string or Date object to DD/MM/YYYY format
  * @param date - Date string, Date object, or null/undefined
  * @param includeTime - Whether to include time in format (DD/MM/YYYY HH:mm)

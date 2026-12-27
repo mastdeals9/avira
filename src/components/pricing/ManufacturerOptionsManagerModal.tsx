@@ -44,6 +44,7 @@ export interface CanonicalManufacturerOption {
   is_selected: boolean;
   include_in_customer_quote: boolean;
   is_accepted: boolean;
+  document_status?: string;
   specification: string;
   moq: string;
   packing: string;
@@ -195,7 +196,7 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
         supabase
           .from('crm_inquiry_pricing_options')
           .select(
-            'id, inquiry_id, source_type, offered_make, supplier, source_price, source_currency, landed_cost_usd, suggested_quote_usd, selling_price, selling_currency, margin_pct, is_selected, include_in_customer_quote, is_accepted, specification, moq, packing, lead_time, remark'
+            'id, inquiry_id, source_type, offered_make, supplier, source_price, source_currency, landed_cost_usd, suggested_quote_usd, selling_price, selling_currency, margin_pct, is_selected, include_in_customer_quote, is_accepted, document_status, specification, moq, packing, lead_time, remark'
           )
           .eq('inquiry_id', inquiryId)
           .order('is_selected', { ascending: false })
@@ -233,6 +234,7 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
           is_selected: Boolean(d.is_selected),
           include_in_customer_quote: d.include_in_customer_quote !== false,
           is_accepted: Boolean(d.is_accepted),
+          document_status: d.document_status || 'pending',
           specification: d.specification || '',
           moq: d.moq || '',
           packing: d.packing || '',
@@ -607,6 +609,147 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
               </div>
             </div>
           )}
+
+          {canAccessPricing && options.length >= 2 && (() => {
+            const pricedLanded = options
+              .map((o) => (o.landed_cost_usd != null && o.landed_cost_usd > 0 ? o.landed_cost_usd : Infinity));
+            const minLanded = Math.min(...pricedLanded);
+            return (
+              <div className="border border-slate-200 rounded-lg overflow-hidden bg-white">
+                <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-700 uppercase tracking-wide">
+                    Side-by-Side Offer Comparison ({options.length})
+                  </span>
+                  <span className="text-[10px] text-slate-500">Internal only · read-only summary</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[11px] leading-tight">
+                    <thead className="bg-slate-50/60 border-b border-slate-200 text-slate-500">
+                      <tr>
+                        <th className="px-2 py-1.5 text-left font-medium">Opt</th>
+                        <th className="px-2 py-1.5 text-left font-medium">Manufacturer / Supplier</th>
+                        <th className="px-2 py-1.5 text-left font-medium">Grade / Spec</th>
+                        <th className="px-2 py-1.5 text-left font-medium">Packing · MOQ · Lead</th>
+                        <th className="px-2 py-1.5 text-right font-medium">Source (Internal)</th>
+                        <th className="px-2 py-1.5 text-right font-medium">Landed ($/kg)</th>
+                        <th className="px-2 py-1.5 text-right font-medium">Sell · Margin</th>
+                        <th className="px-2 py-1.5 text-left font-medium">COA</th>
+                        <th className="px-2 py-1.5 text-left font-medium">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {options.map((opt, idx) => {
+                        const letter = String.fromCharCode(65 + idx);
+                        const isLowest = Number.isFinite(minLanded) && opt.landed_cost_usd === minLanded;
+                        const mfrName = opt.offered_make || '—';
+                        const supName = (opt.supplier || opt.legacySupplier || '').trim();
+                        const showSeparateSupplier = supName && supName.toLowerCase() !== mfrName.toLowerCase();
+                        const docState = (opt.document_status || 'pending').toLowerCase();
+                        return (
+                          <tr
+                            key={`cmp-${opt.id}`}
+                            className={
+                              opt.is_accepted
+                                ? 'bg-emerald-50/50'
+                                : opt.is_selected
+                                  ? 'bg-blue-50/50'
+                                  : 'hover:bg-slate-50/60'
+                            }
+                          >
+                            <td className="px-2 py-1.5 font-semibold text-slate-800 whitespace-nowrap">
+                              {letter}
+                              <div className="text-[9px] font-normal text-slate-400 uppercase">{opt.source_type}</div>
+                            </td>
+                            <td className="px-2 py-1.5 text-slate-800 min-w-[140px]">
+                              <div className="font-medium truncate max-w-[180px]" title={mfrName}>
+                                {mfrName}
+                              </div>
+                              {showSeparateSupplier && (
+                                <div className="text-[10px] text-slate-500 truncate max-w-[180px]" title={supName}>
+                                  Sup: {supName}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-2 py-1.5 text-slate-700 max-w-[140px]">
+                              <div className="truncate" title={opt.specification || ''}>{opt.specification || '—'}</div>
+                            </td>
+                            <td className="px-2 py-1.5 text-slate-600 whitespace-nowrap">
+                              <div>{opt.packing || '—'}</div>
+                              <div className="text-[10px] text-slate-400">
+                                {opt.moq ? `MOQ ${opt.moq}` : '—'} · {opt.lead_time || '—'}
+                              </div>
+                            </td>
+                            <td className="px-2 py-1.5 text-right font-mono text-slate-700 whitespace-nowrap">
+                              {opt.source_price != null ? `${opt.source_currency} ${opt.source_price}` : '—'}
+                            </td>
+                            <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
+                              {opt.landed_cost_usd != null ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <span className={isLowest ? 'font-semibold text-emerald-700' : 'text-slate-800'}>
+                                    ${opt.landed_cost_usd.toFixed(2)}/kg
+                                  </span>
+                                  {isLowest && (
+                                    <span className="px-1 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-semibold">
+                                      Lowest
+                                    </span>
+                                  )}
+                                </span>
+                              ) : '—'}
+                            </td>
+                            <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
+                              <div className="text-slate-800">
+                                {opt.selling_price != null ? `${opt.selling_currency} ${opt.selling_price}` : '—'}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {opt.margin_pct != null ? `${opt.margin_pct.toFixed(1)}%` : '—'}
+                                {opt.include_in_customer_quote && (
+                                  <span className="ml-1 px-1 rounded bg-sky-100 text-sky-800 text-[9px] font-sans font-medium">
+                                    Quote
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-2 py-1.5 whitespace-nowrap">
+                              {docState === 'verified' || docState === 'approved' ? (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-medium">
+                                  COA Verified
+                                </span>
+                              ) : docState === 'received' || docState === 'available' ? (
+                                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-medium">
+                                  COA Ready
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-medium">
+                                  Pending
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-2 py-1.5 whitespace-nowrap">
+                              <div className="flex flex-col gap-0.5">
+                                {opt.is_accepted && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                                    Approved
+                                  </span>
+                                )}
+                                {opt.is_selected && (
+                                  <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-semibold">
+                                    Selected
+                                  </span>
+                                )}
+                                {!opt.is_accepted && !opt.is_selected && (
+                                  <span className="text-slate-400">Draft</span>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-gray-700">

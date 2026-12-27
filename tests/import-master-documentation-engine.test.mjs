@@ -5,6 +5,7 @@ import {
   resolveOriginDocument,
   buildConsolidatedImportChecklist,
 } from '../src/utils/importRegulatoryRules.ts';
+import { formatShortDocLabel } from '../src/utils/importDocumentChecklist.ts';
 
 test('universal defaults always include 3 shipment-level + 2 product-level mandatory docs', () => {
   const ship = UNIVERSAL_IMPORT_DOCUMENTS.filter((d) => d.document_scope === 'shipment').map((d) => d.document_type).sort();
@@ -80,4 +81,18 @@ test('regression: India Corn Starch gets 5 universal + FORM A1 with no duplicate
   assert.equal(list.length, 6);
   const shipDocs = list.filter((x) => x.document_scope === 'shipment').map((x) => x.document_type).sort();
   assert.deepEqual(shipDocs, ['COMMERCIAL INVOICE', 'FINAL BL', 'FORM A1', 'PACKING LIST']);
+});
+
+test('regression: formatShortDocLabel keeps origin certs and BL stages strictly distinct', () => {
+  assert.equal(formatShortDocLabel('FORM A1'), 'Form A1');
+  assert.equal(formatShortDocLabel('FORM E'), 'Form E');
+  assert.equal(formatShortDocLabel('COO'), 'COO');
+  assert.equal(formatShortDocLabel('CERTIFICATE OF ORIGIN'), 'COO');
+  assert.equal(formatShortDocLabel('BL INSTRUCTIONS'), 'BL Instructions');
+  assert.equal(formatShortDocLabel('DRAFT BL'), 'Draft BL');
+  assert.equal(formatShortDocLabel('FINAL BL'), 'Final BL');
+  assert.equal(formatShortDocLabel('SEA WAYBILL'), 'Sea Waybill');
+  assert.equal(formatShortDocLabel('TELEX RELEASE'), 'Telex Release');
+  assert.equal(formatShortDocLabel('FREE SALE CERTIFICATE'), 'FSC');
+  assert.equal(formatShortDocLabel('PHYTOSANITARY'), 'Phyto');
 });

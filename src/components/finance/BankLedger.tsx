@@ -8,6 +8,7 @@ import { useErpSyncListener } from '../../utils/erpSyncBus';
 import { getSignedUrlCached } from '../../utils/signedUrlCache';
 import { formatCurrency } from '../../utils/currency';
 import { fetchInBatches } from '../../utils/batchQuery';
+import { showToast } from '../ToastNotification';
 // bankLedgerExport (ExcelJS) is loaded lazily only when exporting
 
 interface BankAccount {
@@ -449,11 +450,13 @@ export default function BankLedger({ selectedBank: propSelectedBank }: BankLedge
 
       if (error) throw error;
 
+      showToast({ type: 'success', title: 'Updated', message: 'Opening balance updated.' });
       setShowOpeningBalanceModal(false);
       await loadBanks();
       await loadLedgerEntries();
-    } catch (err: any) {
-      alert('Failed to update opening balance: ' + err.message);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast({ type: 'error', title: 'Update failed', message: `Failed to update opening balance: ${msg}` });
     }
   };
 

@@ -13,6 +13,8 @@ import { TaskDetailModal } from '../components/tasks/TaskDetailModal';
 import { TaskFormModal } from '../components/tasks/TaskFormModal';
 import { SystemTaskService } from '../services/SystemTaskService';
 import { formatDate } from '../utils/dateFormat';
+import { showConfirm } from '../components/ConfirmDialog';
+import { showToast } from '../components/ToastNotification';
 
 interface Task {
   id: string;
@@ -273,7 +275,13 @@ export function Tasks() {
   };
 
   const handleDeleteTask = async (taskId: string) => {
-    if (!confirm('Are you sure you want to delete this task?')) return;
+    const ok = await showConfirm({
+      title: 'Delete Task',
+      message: 'Are you sure you want to delete this task?',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+    });
+    if (!ok) return;
 
     try {
       const { error } = await supabase
@@ -282,10 +290,11 @@ export function Tasks() {
         .eq('id', taskId);
 
       if (error) throw error;
+      showToast({ type: 'success', title: 'Deleted', message: 'Task deleted.' });
       loadTasks();
     } catch (error) {
       console.error('Error deleting task:', error);
-      alert('Failed to delete task');
+      showToast({ type: 'error', title: 'Delete failed', message: 'Failed to delete task.' });
     }
   };
 

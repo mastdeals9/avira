@@ -10,7 +10,7 @@ import { supabase } from '../lib/supabase';
 import { Plus, Pencil as Edit, Trash2, AlertTriangle, Package, DollarSign, FileText, ExternalLink, Search, ChevronDown, ChevronRight, Archive, Eye, EyeOff, ExternalLink as LinkIcon } from 'lucide-react';
 import { showToast } from '../components/ToastNotification';
 import { showConfirm } from '../components/ConfirmDialog';
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { MoneyInput } from '../components/MoneyInput';
 import { FloatingField, FLOAT_INPUT } from '../components/finance/FloatingField';
 import { SapRow } from '../components/finance/SapLayout';
@@ -293,7 +293,7 @@ export function Batches() {
       product_id: row.product_id,
       make_id: row.make_id || (makes?.length === 1 ? makes[0].id : ''),
       import_container_id: row.import_container_id || '',
-      import_date: new Date().toISOString().split('T')[0],
+      import_date: getLocalDateString(),
       import_quantity: row.pending,
       packaging_details: packagingDetails,
       import_price_usd: row.currency === 'USD' ? row.unit_price : 0,

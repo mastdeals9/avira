@@ -7,7 +7,7 @@ import { MoneyInput } from '../MoneyInput';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from './FloatingField';
 import { SapRow } from './SapLayout';
 import { Plus, Pencil as Edit, Trash2, FileText, DollarSign, Calendar, AlertCircle } from 'lucide-react';
-import { formatDate } from '../../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../../utils/dateFormat';
 import { useExpenseCategories } from './useExpenseCategories';
 import { useFinance } from '../../contexts/FinanceContext';
 import { useErpSyncListener } from '../../utils/erpSyncBus';
@@ -146,7 +146,7 @@ export function PayablesManager({ canManage }: PayablesManagerProps) {
     bill_number: '',
     vendor_name: '',
     vendor_id: '',
-    bill_date: new Date().toISOString().split('T')[0],
+    bill_date: getLocalDateString(),
     due_date: '',
     amount: 0,
     tax_amount: 0,
@@ -155,7 +155,7 @@ export function PayablesManager({ canManage }: PayablesManagerProps) {
   });
   const [paymentFormData, setPaymentFormData] = useState({
     bill_id: '',
-    payment_date: new Date().toISOString().split('T')[0],
+    payment_date: getLocalDateString(),
     amount: 0,
     payment_method: 'bank_transfer',
     bank_account_id: '',
@@ -526,7 +526,7 @@ export function PayablesManager({ canManage }: PayablesManagerProps) {
       bill_number: '',
       vendor_name: '',
       vendor_id: '',
-      bill_date: new Date().toISOString().split('T')[0],
+      bill_date: getLocalDateString(),
       due_date: '',
       amount: 0,
       tax_amount: 0,
@@ -539,7 +539,7 @@ export function PayablesManager({ canManage }: PayablesManagerProps) {
     setEditingPayment(null);
     setPaymentFormData({
       bill_id: '',
-      payment_date: new Date().toISOString().split('T')[0],
+      payment_date: getLocalDateString(),
       amount: 0,
       payment_method: 'bank_transfer',
       bank_account_id: '',

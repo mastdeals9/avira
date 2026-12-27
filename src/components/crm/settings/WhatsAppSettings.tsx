@@ -495,7 +495,7 @@ export function WhatsAppSettings() {
                 <button
                   onClick={() => {
                     const proxyUrl = import.meta.env.VITE_WHATSAPP_PROXY_URL || '/api/whatsapp';
-                    window.open(`${proxyUrl}/api/session/qr`, '_blank');
+                    window.open(`${proxyUrl}/api/session/qr`, '_blank', 'noopener,noreferrer');
                   }}
                   className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 transition flex items-center gap-1 shadow-sm"
                   title="Open QR in dedicated tab for easy scanning"

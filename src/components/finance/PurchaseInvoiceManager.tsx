@@ -12,7 +12,7 @@ import { FinanceActionButton, FinanceBadge } from './FinanceUI';
 import { SearchableSelect } from '../SearchableSelect';
 import { FileUpload } from '../FileUpload';
 import { showToast } from '../ToastNotification';
-import { formatDate } from '../../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../../utils/dateFormat';
 import { downloadStorageDocument, openStorageDocument, resolveStorageUrlCached } from '../../utils/signedUrlCache';
 import { formatCurrency } from '../../utils/currency';
 import { useFinance } from '../../contexts/FinanceContext';
@@ -220,7 +220,7 @@ export function PurchaseInvoiceManager({ canManage, canApprove, onPayInvoice, in
   const [formData, setFormData] = useState({
     invoice_number: '',
     supplier_id: '',
-    invoice_date: new Date().toISOString().split('T')[0],
+    invoice_date: getLocalDateString(),
     due_date: '',
     currency: 'IDR',
     exchange_rate: 1,
@@ -297,7 +297,7 @@ export function PurchaseInvoiceManager({ canManage, canApprove, onPayInvoice, in
       ...prev,
       invoice_number: '',
       supplier_id: po.supplier_id || '',
-      invoice_date: new Date().toISOString().split('T')[0],
+      invoice_date: getLocalDateString(),
       due_date: '',
       currency: po.currency || 'IDR',
       exchange_rate: Number(po.exchange_rate) || 1,
@@ -1304,7 +1304,7 @@ export function PurchaseInvoiceManager({ canManage, canApprove, onPayInvoice, in
     setFormData({
       invoice_number: '',
       supplier_id: '',
-      invoice_date: new Date().toISOString().split('T')[0],
+      invoice_date: getLocalDateString(),
       due_date: '',
       currency: 'IDR',
       exchange_rate: 1,

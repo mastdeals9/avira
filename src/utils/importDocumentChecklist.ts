@@ -81,10 +81,73 @@ export function isShipmentLevelDocType(docType: string | null | undefined): bool
   return SHIPMENT_LEVEL_CHECKLIST.some((def) => matchesChecklistDefinition(docType, def));
 }
 
+/**
+ * Exact canonical display labels for distinct import document types.
+ * Never collapses distinct origin certificates (Form A1 / Form E / COO)
+ * or distinct BL stages (BL Instructions / Draft BL / Final BL / Sea Waybill / Telex Release).
+ */
+const CANONICAL_DOC_LABELS: Record<string, string> = {
+  'COMMERCIAL INVOICE': 'Invoice',
+  'INVOICE': 'Invoice',
+  'CI': 'Invoice',
+  'PROFORMA INVOICE': 'Proforma Invoice',
+  'PACKING LIST': 'Packing List',
+  'PL': 'Packing List',
+  'FINAL BL': 'Final BL',
+  'BILL OF LADING': 'Final BL',
+  'BL': 'BL',
+  'DRAFT BL': 'Draft BL',
+  'BL INSTRUCTIONS': 'BL Instructions',
+  'SEA WAYBILL': 'Sea Waybill',
+  'SWB': 'Sea Waybill',
+  'AWB': 'AWB',
+  'TELEX RELEASE': 'Telex Release',
+  'FORM A1': 'Form A1',
+  'FORM AI': 'Form A1',
+  'ORIGINAL FORM A1': 'Form A1',
+  'FORM E': 'Form E',
+  'COO': 'COO',
+  'CERTIFICATE OF ORIGIN': 'COO',
+  'COA': 'COA',
+  'COA / PSCOA': 'COA / PSCOA',
+  'PSCOA': 'PSCOA',
+  'CERTIFICATE OF ANALYSIS': 'COA',
+  'MSDS': 'MSDS',
+  'SDS': 'MSDS',
+  'SAFETY DATA SHEET': 'MSDS',
+  'GMP': 'GMP',
+  'GMP ANNEX': 'GMP Annex',
+  'WHO GMP': 'WHO-GMP',
+  'HEALTH CERTIFICATE': 'Health',
+  'HEALTH CERT': 'Health',
+  'SKI APPROVAL': 'SKI',
+  'SKI APPLICATION': 'SKI Application',
+  'SKI': 'SKI',
+  'HALAL': 'Halal',
+  'HALAL CERTIFICATE': 'Halal',
+  'ISO': 'ISO',
+  'ISO CERTIFICATE': 'ISO',
+  'FREE SALE CERTIFICATE': 'FSC',
+  'FSC': 'FSC',
+  'PHYTOSANITARY': 'Phyto',
+  'PHYTOSANITARY CERTIFICATE': 'Phyto',
+  'PRODUCT LABEL': 'Product Label',
+  'LABEL': 'Product Label',
+  'PACKAGING LABEL': 'Product Label',
+  'INSURANCE': 'Insurance',
+  'CPP': 'CPP',
+  'PIB': 'PIB',
+};
+
 export function formatShortDocLabel(docType: string | null | undefined): string {
-  const found = ALL_12_DOCUMENTS.find((d) => matchesChecklistDefinition(docType, d));
-  if (found) return found.shortLabel || found.label;
-  return (docType || 'Doc')
+  const norm = (docType || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!norm) return 'Doc';
+  if (CANONICAL_DOC_LABELS[norm]) return CANONICAL_DOC_LABELS[norm];
+  const found = ALL_12_DOCUMENTS.find((d) => matchesChecklistDefinition(norm, d));
+  if (found && found.key !== 'BL' && found.key !== 'FORM_A1') {
+    return found.shortLabel || found.label;
+  }
+  return norm
     .replace(/_/g, ' ')
     .toLowerCase()
     .replace(/\b\w/g, (c) => c.toUpperCase());

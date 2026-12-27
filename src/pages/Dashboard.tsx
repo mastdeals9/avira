@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ElementType } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ElementType } from 'react';
 import { Layout } from '../components/Layout';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -77,9 +77,16 @@ export function Dashboard() {
   const [mobileChartsOpen, setMobileChartsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const secondaryTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     loadDashboardData();
+    return () => {
+      if (secondaryTimerRef.current !== null) {
+        window.clearTimeout(secondaryTimerRef.current);
+      }
+    };
   }, []);
 
   useErpSyncListener(
@@ -92,17 +99,20 @@ export function Dashboard() {
   const loadDashboardData = async () => {
     // Sales role has its own dedicated dashboard; skip all generic queries.
     if (profile?.role === 'sales' || profile?.role === 'warehouse') { setLoading(false); return; }
+    const seq = ++loadSeqRef.current;
     try {
       setError(null);
+      const toLocalDateStr = (d: Date) =>
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const now = new Date();
-      const todayStr = now.toISOString().split('T')[0];
+      const todayStr = toLocalDateStr(now);
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
-      const startOfMonthStr = startOfMonth.toISOString().split('T')[0];
-      const endOfMonthStr = endOfMonth.toISOString().split('T')[0];
-      const in30Days = new Date();
+      const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      const startOfMonthStr = toLocalDateStr(startOfMonth);
+      const endOfMonthStr = toLocalDateStr(endOfMonth);
+      const in30Days = new Date(now);
       in30Days.setDate(in30Days.getDate() + 30);
-      const in30DaysStr = in30Days.toISOString().split('T')[0];
+      const in30DaysStr = toLocalDateStr(in30Days);
 
       const [
         productsResult,
@@ -183,6 +193,7 @@ export function Dashboard() {
       );
       const deliveryAlertSummary = summarizeDeliveryAlerts(deliveryAlerts);
 
+      if (seq !== loadSeqRef.current) return;
       setStats({
         totalProducts: productsResult.count || 0,
         lowStockItems: lowStockCount,
@@ -213,10 +224,16 @@ export function Dashboard() {
       });
       setRawDeliveryAlerts(deliveryAlerts);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError('Failed to load dashboard data. Please try again.');
     } finally {
-      setLoading(false);
-      setTimeout(() => setShowSecondary(true), 50);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        if (secondaryTimerRef.current !== null) {
+          window.clearTimeout(secondaryTimerRef.current);
+        }
+        secondaryTimerRef.current = window.setTimeout(() => setShowSecondary(true), 50);
+      }
     }
   };
 

@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { showToast } from '../components/ToastNotification';
 import { showConfirm } from '../components/ConfirmDialog';
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { MoneyInput } from '../components/MoneyInput';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/finance/FloatingField';
 import { SapRow } from '../components/finance/SapLayout';
@@ -210,13 +210,13 @@ export function CreditNotes() {
   const [refundModalOpen, setRefundModalOpen] = useState(false);
   const [targetCreditNoteForRefund, setTargetCreditNoteForRefund] = useState<CreditNote | null>(null);
   const [refundAmount, setRefundAmount] = useState(0);
-  const [refundDate, setRefundDate] = useState(new Date().toISOString().split('T')[0]);
+  const [refundDate, setRefundDate] = useState(getLocalDateString());
   const [refundingCredit, setRefundingCredit] = useState(false);
 
   const [notaReturModalOpen, setNotaReturModalOpen] = useState(false);
   const [targetCreditNoteForNotaRetur, setTargetCreditNoteForNotaRetur] = useState<CreditNote | null>(null);
   const [nomorNotaRetur, setNomorNotaRetur] = useState('');
-  const [tanggalNotaRetur, setTanggalNotaRetur] = useState(new Date().toISOString().split('T')[0]);
+  const [tanggalNotaRetur, setTanggalNotaRetur] = useState(getLocalDateString());
   const [generatingNotaRetur, setGeneratingNotaRetur] = useState(false);
 
   // Realtime updates for credit notes and material returns
@@ -250,7 +250,7 @@ export function CreditNotes() {
 
   const [formData, setFormData] = useState({
     credit_note_number: '',
-    credit_note_date: new Date().toISOString().split('T')[0],
+    credit_note_date: getLocalDateString(),
     customer_id: '',
     original_invoice_id: '',
     original_invoice_number: '',
@@ -1102,7 +1102,7 @@ export function CreditNotes() {
   const handleOpenRefundModal = (cn: CreditNote) => {
     setTargetCreditNoteForRefund(cn);
     setRefundAmount(Number(cn.customer_credit_balance || 0));
-    setRefundDate(new Date().toISOString().split('T')[0]);
+    setRefundDate(getLocalDateString());
     setRefundModalOpen(true);
   };
 
@@ -1140,7 +1140,7 @@ export function CreditNotes() {
   const handleOpenNotaReturModal = (cn: CreditNote) => {
     setTargetCreditNoteForNotaRetur(cn);
     setNomorNotaRetur(cn.nota_retur?.nota_retur_number || '');
-    setTanggalNotaRetur(cn.nota_retur?.return_date || cn.credit_note_date || new Date().toISOString().split('T')[0]);
+    setTanggalNotaRetur(cn.nota_retur?.return_date || cn.credit_note_date || getLocalDateString());
     setNotaReturModalOpen(true);
   };
 
@@ -1185,7 +1185,7 @@ export function CreditNotes() {
     setEditingCreditNoteId(null);
     setFormData({
       credit_note_number: '',
-      credit_note_date: new Date().toISOString().split('T')[0],
+      credit_note_date: getLocalDateString(),
       customer_id: '',
       original_invoice_id: '',
       original_invoice_number: '',

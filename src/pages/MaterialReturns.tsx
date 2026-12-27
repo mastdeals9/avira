@@ -11,7 +11,7 @@ import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { DataTable } from '../components/DataTable';
 import { MaterialReturnView } from '../components/MaterialReturnView';
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/finance/FloatingField';
 import { SapRow } from '../components/finance/SapLayout';
 import { useErpSyncListener, emitErpSync } from '../utils/erpSyncBus';
@@ -123,7 +123,7 @@ export default function MaterialReturns() {
     customer_id: '',
     original_dc_id: '',
     original_invoice_id: '',
-    return_date: new Date().toISOString().split('T')[0],
+    return_date: getLocalDateString(),
     return_type: 'quality_issue',
     return_reason: '',
     notes: '',
@@ -635,7 +635,7 @@ export default function MaterialReturns() {
       customer_id: '',
       original_dc_id: '',
       original_invoice_id: '',
-      return_date: new Date().toISOString().split('T')[0],
+      return_date: getLocalDateString(),
       return_type: 'quality_issue',
       return_reason: '',
       notes: '',

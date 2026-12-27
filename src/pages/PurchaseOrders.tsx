@@ -11,7 +11,7 @@ import { SearchableSelect } from '../components/SearchableSelect';
 import { MoneyInput } from '../components/MoneyInput';
 import { showToast } from '../components/ToastNotification';
 import { showConfirm } from '../components/ConfirmDialog';
-import { formatDate } from '../utils/dateFormat';
+import { formatDate, getLocalDateString } from '../utils/dateFormat';
 import { useNavigation } from '../contexts/NavigationContext';
 import { FinanceActionButton } from '../components/finance/FinanceUI';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../components/finance/FloatingField';
@@ -167,7 +167,7 @@ export default function PurchaseOrders() {
   // Form state
   const [formData, setFormData] = useState({
     supplier_id: '',
-    po_date: new Date().toISOString().split('T')[0],
+    po_date: getLocalDateString(),
     expected_delivery_date: '',
     delivery_address: '',
     currency: 'IDR',
@@ -336,7 +336,7 @@ export default function PurchaseOrders() {
         setEditingPO(null);
         setFormData({
           supplier_id: '',
-          po_date: new Date().toISOString().split('T')[0],
+          po_date: getLocalDateString(),
           expected_delivery_date: earliestDate,
           delivery_address: '',
           currency: 'USD',
@@ -494,7 +494,7 @@ export default function PurchaseOrders() {
     setEditingPO(null);
     setFormData({
       supplier_id: '',
-      po_date: new Date().toISOString().split('T')[0],
+      po_date: getLocalDateString(),
       expected_delivery_date: '',
       delivery_address: '',
       currency: 'IDR',
@@ -1094,12 +1094,28 @@ export default function PurchaseOrders() {
                       <div className="text-[11px] text-gray-600 bg-slate-50 rounded p-2 border border-slate-100">
                         {po.purchase_order_items && po.purchase_order_items.length > 0 ? (
                           <div className="space-y-0.5">
-                            {po.purchase_order_items.slice(0, isExpanded ? undefined : 2).map((item, idx) => (
-                              <div key={idx} className="flex items-center justify-between gap-2">
-                                <span className="truncate font-medium text-gray-700">{item.products?.product_name || item.description}</span>
-                                <span className="shrink-0 text-gray-500">×{item.quantity}</span>
-                              </div>
-                            ))}
+                            {po.purchase_order_items.slice(0, isExpanded ? undefined : 2).map((item, idx) => {
+                              const qty = Number(item.quantity || 0);
+                              const rec = Number(item.quantity_received || 0);
+                              const pend = item.quantity_pending != null ? Number(item.quantity_pending) : Math.max(0, qty - rec);
+                              return (
+                                <div key={idx} className="flex items-center justify-between gap-2">
+                                  <span className="truncate font-medium text-gray-700">{item.products?.product_name || item.description}</span>
+                                  <span className="shrink-0 text-gray-500 tabular-nums">
+                                    ×{qty}
+                                    {rec > 0 && (
+                                      <span className="ml-1 text-[10px] text-emerald-700">({rec} rcv</span>
+                                    )}
+                                    {rec > 0 && pend > 0 && (
+                                      <span className="text-[10px] text-amber-700"> · {pend} pend)</span>
+                                    )}
+                                    {rec > 0 && pend === 0 && (
+                                      <span className="text-[10px] text-emerald-700">)</span>
+                                    )}
+                                  </span>
+                                </div>
+                              );
+                            })}
                             {!isExpanded && po.purchase_order_items.length > 2 && (
                               <span className="text-[10px] text-blue-600 font-medium">
                                 +{po.purchase_order_items.length - 2} more items
@@ -1180,19 +1196,35 @@ export default function PurchaseOrders() {
                     {po.suppliers?.company_name}
                   </td>
                   <td className="px-2 py-1.5 text-xs text-gray-600">
-                    <div className="flex flex-col gap-1 max-w-xs">
+                    <div className="flex flex-col gap-1 min-w-[220px] max-w-md">
                       {po.purchase_order_items && po.purchase_order_items.length > 0 ? (
                         <>
-                          {po.purchase_order_items.slice(0, 2).map((item, idx) => (
-                            <div key={idx} className="flex items-center gap-1 text-xs">
-                              <Package className="w-3 h-3 text-blue-500 flex-shrink-0" />
-                              <span className="truncate">
-                                <span className="block">{item.products?.product_name || item.description}</span>
-                                <span className="block text-[10px] text-gray-500">Make: {item.product_sources?.supplier_name || 'Not recorded'}</span>
-                                <span className="text-gray-400 ml-1">×{item.quantity}</span>
-                              </span>
-                            </div>
-                          ))}
+                          {po.purchase_order_items.slice(0, 2).map((item, idx) => {
+                            const qty = Number(item.quantity || 0);
+                            const rec = Number(item.quantity_received || 0);
+                            const pend = item.quantity_pending != null ? Number(item.quantity_pending) : Math.max(0, qty - rec);
+                            return (
+                              <div key={idx} className="flex items-start gap-1 text-xs">
+                                <Package className="w-3 h-3 text-blue-500 flex-shrink-0 mt-0.5" />
+                                <span className="min-w-0">
+                                  <span className="block truncate">{item.products?.product_name || item.description}</span>
+                                  <span className="block text-[10px] text-gray-500 tabular-nums whitespace-normal">
+                                    Make: {item.product_sources?.supplier_name || 'Not recorded'} · Ord: {qty} {item.unit || ''}
+                                    {rec > 0 && (
+                                      <>
+                                        {' '}· <span className="text-emerald-700 font-medium">Rcv: {rec}</span>
+                                      </>
+                                    )}
+                                    {pend > 0 && rec > 0 && (
+                                      <>
+                                        {' '}· <span className="text-amber-700 font-medium">Pend: {pend}</span>
+                                      </>
+                                    )}
+                                  </span>
+                                </span>
+                              </div>
+                            );
+                          })}
                           {po.purchase_order_items.length > 2 && (
                             <span className="text-xs text-gray-400 italic">
                               +{po.purchase_order_items.length - 2} more
@@ -1207,7 +1239,7 @@ export default function PurchaseOrders() {
                   <td className="px-2 py-1.5 whitespace-nowrap text-xs text-gray-900 font-medium">
                     {formatCurrency(po.total_amount, po.currency)}
                   </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
+                  <td className="px-2 py-1.5 whitespace-nowrap">
                     {getStatusBadge(po.status)}
                   </td>
                   <td className="px-2 py-1.5 whitespace-nowrap text-xs text-gray-500">

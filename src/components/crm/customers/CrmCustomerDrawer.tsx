@@ -697,7 +697,7 @@ export function CrmCustomerDrawer({
       if (popupWin && !popupWin.closed) {
         popupWin.location.href = signedUrl;
       } else {
-        window.open(signedUrl, '_blank');
+        window.open(signedUrl, '_blank', 'noopener,noreferrer');
       }
     } catch (err: any) {
       if (popupWin && !popupWin.closed) popupWin.close();
