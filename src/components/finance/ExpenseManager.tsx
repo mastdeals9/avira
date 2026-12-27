@@ -35,6 +35,7 @@ import { FinanceModal } from './FinanceModal';
 import { F_BTN_PRIMARY, F_BTN_SECONDARY } from './FinanceForm';
 import { FinanceActionButton } from './FinanceUI';
 import { getCategoryFieldRules, resolveUtilityExpenseCategory } from './categoryFieldRules';
+import { buildCategorySwitchTaxReset } from '../../utils/expenseCategoryTaxTransition';
 import { SapRow, SapField, SAP_INPUT } from './SapLayout';
 import { FloatingField } from './FloatingField';
 import { useExpenseCategories } from './useExpenseCategories';
@@ -5992,16 +5993,17 @@ export function ExpenseManager({
                           ) {
                             setPeriodLabel(currentFinancePeriod());
                           }
+                          const nextCategory = expenseCategories.find((c) => c.value === cat);
+                          const pph21Id = taxCodes.find((tc) => tc.code === 'PPH21')?.id ?? null;
+                          const taxReset = buildCategorySwitchTaxReset(
+                            nextCategory?.taxBehavior,
+                            cat,
+                            pph21Id,
+                          );
                           setFormData((prev) => ({
                             ...prev,
                             expense_category: cat,
-                            ...(cat === 'non_permanent_employee_fee'
-                              ? {
-                                  pph_code_id:
-                                    taxCodes.find((tc) => tc.code === 'PPH21')?.id ||
-                                    prev.pph_code_id,
-                                }
-                              : {}),
+                            ...taxReset,
                           }));
                         }}
                         categories={expenseCategories}

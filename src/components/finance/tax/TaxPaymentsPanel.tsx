@@ -706,6 +706,7 @@ export function TaxPaymentsPanel({ onOpenJournal }: TaxPaymentsPanelProps) {
             parentId={selected.id}
             storagePrefix="tax_payments"
             allowedKinds={KINDS}
+            onChanged={() => refresh()}
           />
           </div>
         </div>

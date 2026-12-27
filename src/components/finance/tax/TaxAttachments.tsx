@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Upload, Trash2, FileText, ExternalLink, Download, Image as ImageIcon } from 'lucide-react';
 import { supabase } from '../../../lib/supabase';
 import { uploadOptimizedFile } from '../../../services/storage/uploadOptimizationService';
+import { syncTaxPaymentDocumentAttached } from '../../../utils/taxPaymentAttachmentSync';
 
 type AttachmentTable = 'tax_payment_files' | 'faktur_pajak_files';
 
@@ -58,6 +59,7 @@ interface Props {
   disabled?: boolean;
   showUploader?: boolean;
   allowDelete?: boolean;
+  onChanged?: () => void | Promise<void>;
 }
 
 const MAX_SIZE = 10 * 1024 * 1024;
@@ -74,7 +76,7 @@ const ALLOWED_MIME = [
  * - Metadata rows live in tax_payment_files / faktur_pajak_files.
  * - Signed URLs are minted on demand (5-minute TTL) for preview/download.
  */
-export function TaxAttachments({ table, parentId, storagePrefix, allowedKinds, disabled, showUploader = true, allowDelete = true }: Props) {
+export function TaxAttachments({ table, parentId, storagePrefix, allowedKinds, disabled, showUploader = true, allowDelete = true, onChanged }: Props) {
   const [items, setItems] = useState<Attachment[]>([]);
   const [uploaderNames, setUploaderNames] = useState<Record<string, string>>({});
   const [uploading, setUploading] = useState(false);
@@ -149,7 +151,14 @@ export function TaxAttachments({ table, parentId, storagePrefix, allowedKinds, d
         });
         if (insErr) throw insErr;
       }
+      if (table === 'tax_payment_files') {
+        const syncRes = await syncTaxPaymentDocumentAttached(supabase as any, parentId);
+        if (!syncRes.ok) {
+          console.warn('Could not sync document_attached flag after upload:', syncRes.error);
+        }
+      }
       await refresh();
+      await onChanged?.();
     } catch (err) {
       alert('Upload failed: ' + (err as Error).message);
     } finally {
@@ -195,9 +204,20 @@ export function TaxAttachments({ table, parentId, storagePrefix, allowedKinds, d
 
   async function remove(a: Attachment) {
     if (!confirm(`Delete ${a.file_name}?`)) return;
+    const { error: delErr } = await supabase.from(table).delete().eq('id', a.id);
+    if (delErr) {
+      alert('Delete failed: ' + delErr.message);
+      return;
+    }
     await supabase.storage.from(TAX_ATTACHMENT_BUCKET).remove([a.file_url]);
-    await supabase.from(table).delete().eq('id', a.id);
+    if (table === 'tax_payment_files') {
+      const syncRes = await syncTaxPaymentDocumentAttached(supabase as any, parentId);
+      if (!syncRes.ok) {
+        console.warn('Could not sync document_attached flag after delete:', syncRes.error);
+      }
+    }
     await refresh();
+    await onChanged?.();
   }
 
   return (

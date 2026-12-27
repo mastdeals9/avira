@@ -282,6 +282,7 @@ export function CrmFollowupsWorkspace({
           )
         `)
         .eq('is_deleted', false)
+        .neq('status', 'cancelled')
         .order('deadline', { ascending: true })
         .limit(50);
 
