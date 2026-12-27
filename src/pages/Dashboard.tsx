@@ -381,24 +381,24 @@ export function Dashboard() {
 
   const quickLinks: { label: string; page: string; icon: ElementType; color: string }[] = [];
   if (isAdmin || isSales) {
-    quickLinks.push({ label: 'Go to CRM Inbox', page: 'crm', icon: Zap, color: 'bg-blue-50 hover:bg-blue-100 text-blue-700' });
-    quickLinks.push({ label: 'View All Inquiries', page: 'crm', icon: UserCircle, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
-    quickLinks.push({ label: 'Sales Orders', page: 'sales-orders', icon: FileText, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
+    quickLinks.push({ label: 'Go to CRM Inbox', page: '/crm?tab=inbox', icon: Zap, color: 'bg-blue-50 hover:bg-blue-100 text-blue-700' });
+    quickLinks.push({ label: 'View All Inquiries', page: '/crm?tab=inquiries', icon: UserCircle, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
+    quickLinks.push({ label: 'Sales Orders', page: '/sales-orders', icon: FileText, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
   }
   if (isAccounts) {
-    quickLinks.push({ label: 'Finance Module', page: 'finance', icon: FileText, color: 'bg-blue-50 hover:bg-blue-100 text-blue-700' });
-    quickLinks.push({ label: 'Receivables', page: 'finance', icon: TrendingUp, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
-    quickLinks.push({ label: 'Sales Invoices', page: 'sales', icon: FileText, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
+    quickLinks.push({ label: 'Finance Module', page: '/finance', icon: FileText, color: 'bg-blue-50 hover:bg-blue-100 text-blue-700' });
+    quickLinks.push({ label: 'Receivables', page: '/finance/receivables?filter=outstanding', icon: TrendingUp, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
+    quickLinks.push({ label: 'Sales Invoices', page: '/sales', icon: FileText, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
   }
   if (isWarehouse) {
-    quickLinks.push({ label: 'Stock Management', page: 'stock', icon: ClipboardCheck, color: 'bg-blue-50 hover:bg-blue-100 text-blue-700' });
-    quickLinks.push({ label: 'Delivery Challans', page: 'delivery-challan', icon: FileText, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
-    quickLinks.push({ label: 'Inventory', page: 'inventory', icon: AlertTriangle, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
+    quickLinks.push({ label: 'Stock Management', page: '/stock', icon: ClipboardCheck, color: 'bg-blue-50 hover:bg-blue-100 text-blue-700' });
+    quickLinks.push({ label: 'Delivery Challans', page: '/delivery-challan', icon: FileText, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
+    quickLinks.push({ label: 'Inventory', page: '/inventory', icon: AlertTriangle, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
   }
   if (isAuditor) {
-    quickLinks.push({ label: 'Sales Invoices', page: 'sales', icon: FileText, color: 'bg-blue-50 hover:bg-blue-100 text-blue-700' });
-    quickLinks.push({ label: 'Finance Module', page: 'finance', icon: FileText, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
-    quickLinks.push({ label: 'Purchase Orders', page: 'purchase-orders', icon: ClipboardList, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
+    quickLinks.push({ label: 'Sales Invoices', page: '/sales', icon: FileText, color: 'bg-blue-50 hover:bg-blue-100 text-blue-700' });
+    quickLinks.push({ label: 'Finance Module', page: '/finance', icon: FileText, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
+    quickLinks.push({ label: 'Purchase Orders', page: '/purchase-orders', icon: ClipboardList, color: 'bg-gray-50 hover:bg-gray-100 text-gray-700' });
   }
 
   // Sales role gets a dedicated CRM action dashboard instead of the generic layout.
@@ -546,7 +546,10 @@ export function Dashboard() {
                   return (
                     <button
                       key={index}
-                      onClick={() => setCurrentPage(link.page)}
+                      onClick={() => {
+                        if (link.page.startsWith('/')) navigate(link.page);
+                        else setCurrentPage(link.page);
+                      }}
                       className={`w-full flex items-center justify-between p-3 ${link.color} rounded-lg transition font-medium text-sm group`}
                     >
                       <div className="flex items-center gap-2">

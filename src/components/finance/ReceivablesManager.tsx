@@ -779,8 +779,8 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
         <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             {(() => {
-              const todayIso = getLocalDateString();
-              const overdueCnt = invoices.filter((i) => i.due_date && i.due_date < todayIso).length;
+              const asOfDate = dateRange.endDate || getLocalDateString();
+              const overdueCnt = invoices.filter((i) => i.due_date && i.due_date < asOfDate).length;
               const partialCnt = invoices.filter((i) => i.payment_status === 'partial').length;
               return (
                 <>
@@ -819,9 +819,9 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
             })()}
           </div>
           {(() => {
-            const todayIso = getLocalDateString();
+            const asOfDate = dateRange.endDate || getLocalDateString();
             const list = invoices.filter((i) => {
-              if (arFilter === 'overdue') return Boolean(i.due_date && i.due_date < todayIso);
+              if (arFilter === 'overdue') return Boolean(i.due_date && i.due_date < asOfDate);
               if (arFilter === 'partial') return i.payment_status === 'partial';
               return true;
             });
@@ -831,7 +831,7 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
             );
             return (
               <span className="font-mono font-semibold text-slate-800">
-                {list.length} inv · Rp {sum.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                As of {formatDate(asOfDate)} · {list.length} inv · Rp {sum.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             );
           })()}
@@ -840,9 +840,9 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
 
       {view === 'invoices' ? (
         (() => {
-          const todayIso = getLocalDateString();
+          const asOfDate = dateRange.endDate || getLocalDateString();
           const displayedInvoices = invoices.filter((i) => {
-            if (arFilter === 'overdue') return Boolean(i.due_date && i.due_date < todayIso);
+            if (arFilter === 'overdue') return Boolean(i.due_date && i.due_date < asOfDate);
             if (arFilter === 'partial') return i.payment_status === 'partial';
             return true;
           });
