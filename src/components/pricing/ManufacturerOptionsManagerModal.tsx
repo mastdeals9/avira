@@ -608,6 +608,87 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
             </div>
           )}
 
+          {canAccessPricing && options.length >= 2 && (() => {
+            const pricedLanded = options
+              .map((o) => (o.landed_cost_usd != null && o.landed_cost_usd > 0 ? o.landed_cost_usd : Infinity));
+            const minLanded = Math.min(...pricedLanded);
+            return (
+              <div className="border border-slate-200 rounded-lg overflow-hidden bg-white">
+                <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-700 uppercase tracking-wide">
+                    Side-by-Side Offer Comparison ({options.length})
+                  </span>
+                  <span className="text-[10px] text-slate-500">Internal only · read-only summary</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[11px] leading-tight">
+                    <thead className="bg-slate-50/60 border-b border-slate-200 text-slate-500">
+                      <tr>
+                        <th className="px-2.5 py-1.5 text-left font-medium">Option</th>
+                        <th className="px-2.5 py-1.5 text-left font-medium">Make / Supplier</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">Source Price</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">Landed (USD)</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">Sell Price</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">Margin %</th>
+                        <th className="px-2.5 py-1.5 text-left font-medium">MOQ</th>
+                        <th className="px-2.5 py-1.5 text-left font-medium">Lead Time</th>
+                        <th className="px-2.5 py-1.5 text-left font-medium">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {options.map((opt, idx) => {
+                        const letter = String.fromCharCode(65 + idx);
+                        const isLowest = Number.isFinite(minLanded) && opt.landed_cost_usd === minLanded;
+                        return (
+                          <tr key={`cmp-${opt.id}`} className={opt.is_selected ? 'bg-blue-50/50' : 'hover:bg-slate-50/60'}>
+                            <td className="px-2.5 py-1.5 font-semibold text-slate-800 whitespace-nowrap">Opt {letter}</td>
+                            <td className="px-2.5 py-1.5 text-slate-800 max-w-[180px] truncate" title={opt.offered_make || opt.supplier}>
+                              {opt.offered_make || opt.supplier || '—'}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right font-mono text-slate-700 whitespace-nowrap">
+                              {opt.source_price != null ? `${opt.source_currency} ${opt.source_price}` : '—'}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right font-mono whitespace-nowrap">
+                              {opt.landed_cost_usd != null ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <span className={isLowest ? 'font-semibold text-emerald-700' : 'text-slate-800'}>
+                                    ${opt.landed_cost_usd.toFixed(2)}
+                                  </span>
+                                  {isLowest && (
+                                    <span className="px-1 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9px] font-semibold">
+                                      Lowest
+                                    </span>
+                                  )}
+                                </span>
+                              ) : '—'}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right font-mono text-slate-800 whitespace-nowrap">
+                              {opt.selling_price != null ? `${opt.selling_currency} ${opt.selling_price}` : '—'}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right font-mono text-slate-700 whitespace-nowrap">
+                              {opt.margin_pct != null ? `${opt.margin_pct.toFixed(1)}%` : '—'}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{opt.moq || '—'}</td>
+                            <td className="px-2.5 py-1.5 text-slate-600 whitespace-nowrap">{opt.lead_time || '—'}</td>
+                            <td className="px-2.5 py-1.5 whitespace-nowrap">
+                              {opt.is_selected ? (
+                                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-semibold">Selected</span>
+                              ) : opt.is_accepted ? (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Accepted</span>
+                              ) : (
+                                <span className="text-slate-400">Draft</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-gray-700">
               {canAccessPricing
