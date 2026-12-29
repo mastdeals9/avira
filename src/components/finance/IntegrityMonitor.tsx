@@ -122,8 +122,16 @@ export function IntegrityMonitor() {
     >
 
       {error && (
-        <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-          {error}
+        <div className="flex items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={loadMetrics}
+            disabled={loading}
+            className="shrink-0 rounded bg-red-600 px-2.5 py-1 font-medium text-white hover:bg-red-700 disabled:opacity-50"
+          >
+            Retry
+          </button>
         </div>
       )}
 
@@ -132,6 +140,7 @@ export function IntegrityMonitor() {
           <thead className="bg-gray-50">
             <tr>
               <th className="px-2 py-1.5 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Check</th>
+              <th className="px-2 py-1.5 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Classification</th>
               <th className="px-2 py-1.5 text-right text-xs font-medium uppercase tracking-wider text-gray-500">Count</th>
               <th className="px-2 py-1.5 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Status</th>
             </tr>
@@ -139,6 +148,11 @@ export function IntegrityMonitor() {
           <tbody className="divide-y divide-gray-200 bg-white">
             {metrics.map(metric => {
               const hasIssue = metric.count > 0;
+              const classification = hasIssue
+                ? metric.historicalOnly
+                  ? 'Historical Warning'
+                  : 'Technical / Accounting Defect'
+                : 'Clean';
               return (
                 <tr key={metric.key}>
                   <td className="px-2 py-1.5 text-sm text-gray-900">
@@ -148,7 +162,8 @@ export function IntegrityMonitor() {
                       </button>
                     ) : metric.label}
                   </td>
-                  <td className="px-2 py-1.5 text-right text-sm font-semibold text-gray-900">{metric.count || 'No records found'}</td>
+                  <td className="px-2 py-1.5 text-xs text-gray-600">{classification}</td>
+                  <td className="px-2 py-1.5 text-right text-sm font-semibold tabular-nums text-gray-900">{metric.count || '0'}</td>
                   <td className="px-2 py-1.5 text-sm">
                     <FinanceBadge status={hasIssue ? (metric.historicalOnly ? 'info' : 'pending') : 'approved'}>
                       {hasIssue ? <AlertTriangle className="h-3 w-3" /> : <ShieldCheck className="h-3 w-3" />}
@@ -156,7 +171,7 @@ export function IntegrityMonitor() {
                         ? metric.historicalOnly
                           ? 'Historical warning (closing positive)'
                           : 'Issue detected'
-                        : 'No records found'}
+                        : 'Clean'}
                     </FinanceBadge>
                   </td>
                 </tr>

@@ -85,6 +85,23 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - **Missing Journal References:** Only `9` `manual` entries (manual journals legitimately have no source document ID).
 - **Defect Fixed:** `ReceivablesManager.tsx` previously swallowed load failures with `console.error` only — added `loadError` state, `loadSeqRef` stale-response guard, and visible `Retry` banner.
 
+## 7. Pre-Publish Requirement-by-Requirement Closure Matrix (Honest Status)
+| # | Requirement | Status | Evidence / Remaining Gap |
+| :--- | :--- | :--- | :--- |
+| 1 | Continuity & Finance V1.1.2 / Inventory V1 preservation | **Implemented & Tested** | `main` === `origin/main`; zero unauthorized formula/posting/historical changes. |
+| 2 | Historical point-in-time AR/AP & ageing | **Partially Implemented** | `AgeingReport.tsx` enforces `.lte('invoice_date', asOfDate)` + error/Retry; `ReceivablesManager.tsx` labels `Current open (issued ≤ <date>)` explicitly. Full historical point-in-time reconstruction from dated `voucher_allocations`/reversals requires separate approved SQL design & live QA DB test. |
+| 3 | Party Ledger opening/running/closing & exports | **Implemented & Tested (Code)** | `PartyLedger.tsx` respects per-invoice currency, canonical draft/cancelled exclusions; `AccountLedger.tsx` deterministic `2,500+` pagination verified. Live populated-row export parity requires Docker QA DB running. |
+| 4 | Trial Balance, P&L, BS, Comparative, Cash Flow | **Partially Implemented** | GL `3,130` journals `diff = Rp 0.00`; optional comparative P&L/BS (`5/5 PASS`). **Cash Flow Statement component does not exist in `src/` yet (`Incomplete`).** |
+| 5 | Product FX report after credit-note COGS fix | **Implemented & Tested (Code)** | `FXBusinessDashboard.tsx` now reads active GL `5100` `credit_note_cogs` / `credit_note_cogs_adjustment` (`Rp 1,726,293.01` net in prod); `production-query-contracts.test.mjs` PASS. Populated live UI check pending publish. |
+| 6 | PDF / Excel export parity | **Partially Implemented** | Exports disabled during `loading || !!loadError` in `FinancialReports`, `TaxReportsPanel`, `AgeingReport`. Full populated file-by-file total comparison pending running QA DB. |
+| 7 | Finance Health / Integrity Monitor | **Implemented & Tested** | Upgraded existing `IntegrityMonitor.tsx` with `Classification` column (`Defect` / `Historical Warning` / `Clean`), `tabular-nums`, and `Retry`. Live prod verified: `0` unbalanced, `0` duplicates, `0` orphans, `0` missing petty cash links, `98` negative cash rows (**`0` current closing deficits**). |
+| 8 | Error/Retry/Stale-response/Expense workflows | **Implemented & Tested** | `loadError` + `Retry` + `loadSeqRef` in `FinancialReports`, `TaxReportsPanel`, `AgeingReport`, `ReceivablesManager`, `IntegrityMonitor`. All `49` active posting expense categories tax-switching tested (`expense-category-tax-transition.test.mjs`). |
+| 9 | Full synthetic transaction lifecycle tests | **Blocked Locally (Docker Down)** | `DOCKER_DOWN` (`ECONNREFUSED 127.0.0.1:54322`). Unit/regression tests (`43/43`) pass; full DB write/rollback E2E suites require Docker Desktop running locally. |
+| 10 | Populated 5-viewport internal table overflow QA | **Blocked Locally (Docker Down)** | Local QA Postgres stopped (`DOCKER_DOWN`). `AccountLedger` & `JournalEntryViewerEnhanced` compacted; `FXReport`, `SalesOrders`, `DocumentBankPage`, `ReceivablesManager`, `PayablesManager`, `PartyLedger`, `TaxReports`, `CAReports` internal overflow measurement pending running populated QA DB. |
+| 11 | Production query contract audit | **Implemented & Tested** | Fixed `return_cogs_total`, `target_close_date`, `probability_percent`, `received_date`; `kunal_ai_email_reviews` confirmed present & RLS-protected (`kunal@avira.co.id`). `SalesOrderForm` / `TaskFormModal` filter `.eq('is_active', true)`. |
+| 12 | OCR HTTP 546 resolution | **Blocked (External / Access)** | Worker v13 still returns HTTP 546 on `KASCERT HALAL CERTIFICATE 2026 (1).pdf` (`642,935` B); local `supabase functions list` returns **HTTP 403**. Recommend external Node/Cloud Run worker using Gemini Files API (incl. `10.88 MB` PDF). |
+| 13 | Full regression suite, typecheck, ESLint, build | **Implemented & Tested** | `43/43` unit/regression tests PASS, ESLint (`--quiet`) 0 errors, `npm run typecheck` PASS, `npm run build` PASS. |
+
 ## 4. Genuine Owner / Accountant / Pharmacist Decisions
 1. **Tax Filing Metadata:** Actual `filed_at` / `filed_by` / `filing_verified` evidence for 20 filed `tax_periods` and `ntpn_verified` for 10 NTPN-bearing `tax_payments`.
 2. **Loan Classification:** `BS_LONGTERM_GROUPS` classification depends on actual loan repayment terms.
