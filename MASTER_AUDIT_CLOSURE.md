@@ -14,8 +14,9 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 | `20261227153015` | `restrict_import_product_labels_to_tracker_permissions` | `20261227153015_restrict_import_product_labels_to_tracker_permissions.sql` | APPLIED — verified |
 | `20261227172138` | `fix_get_overdue_balances_exclude_cancelled` | `20261227160000_fix_get_overdue_balances_exclude_cancelled.sql` | APPLIED — `OVERDUE_FN_HAS_CANCELLED_FILTER: true` |
 | `20261229033309` | `fix_trial_balance_view_exclude_cancelled` | `20261227180000_fix_trial_balance_view_exclude_cancelled.sql` | APPLIED — `TB_VIEW_HAS_CANCELLED_FILTER: true` |
+| `20261229174930` | `historical_ar_ap_point_in_time` | `20261229174930_historical_ar_ap_point_in_time.sql` | APPLIED — Finance role guard (`private.assert_active_user_roles`), `SET search_path`, dated rounding adjustments, `customer_credit_balance` adjustment |
 
-*(No pending SQL migrations required for this release.)*
+*(All 5 recent migrations are applied in production — zero pending SQL migrations. Do NOT reapply.)*
 
 ---
 
@@ -133,7 +134,7 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
     - `2026-12-10`: `QA-HIST-AP-USD = USD 6,000` (after partial `$4,000` payment `2026-12-05`), `QA-HIST-AP-REV = USD 2,000` (cancelled `$2,000` voucher/allocation `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AP-USD` excluded (after final `$6,000` payment `2026-12-15`).
   - Security verified: `prosecdef = false` (`SECURITY INVOKER` — inherits all existing Finance RLS policies), `anon_exec = false`, `auth_exec = true`.
-  - Validated migration prepared for independent approval at **`supabase/migrations/20261229180000_historical_ar_ap_point_in_time.sql`** (**NOT applied to production**).
+  - **Synced to Applied Production Migration:** `supabase/migrations/20261229174930_historical_ar_ap_point_in_time.sql` (**APPLIED in production — do NOT reapply**; replaces superseded unapplied `20261229180000`). Includes `private.assert_active_user_roles`, `SET search_path TO pg_catalog, public, pg_temp`, dated `invoice_rounding_adjustments`, and `cn.total_amount - COALESCE(cn.customer_credit_balance, 0)`.
 - **Finance UI Integration (`AgeingReport.tsx`):** Added opt-in **`Historical point-in-time`** mode with **`AR` / `AP`** toggle (`get_historical_ar_balances` / `get_historical_ap_balances`), **strict fail-closed behavior** (RPC error clears rows and displays `loadError` — NEVER silently falls back to current balances), and **native-currency separated Historical AP ageing (`0–30d / 31–60d / 61–90d / 90+d`)**. Default current-open workflow preserved unchanged.
 - **Post-Cutoff Cancellation & Role Access Evidence (`127.0.0.1:54322`, `ROLLBACK`):**
   - `sales_invoices` has `cancelled_at`: `20261229180000_historical_ar_ap_point_in_time.sql` updated to include invoices cancelled **after** `p_as_of_date` (`POST_CUTOFF_CANCEL_PROOF_PASSED`: `QA-POST-CANC = 750,000` on `2026-11-30`, excluded on `2026-12-15`).
