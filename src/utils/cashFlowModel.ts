@@ -79,7 +79,7 @@ export function classifyCashFlowCounterpart(
   if (src.includes('fx_reval') || code.startsWith('72') || code.startsWith('73')) {
     return 'fx_effect';
   }
-  if (code.startsWith('12')) {
+  if (code.startsWith('12') || code === '1310') {
     return 'investing';
   }
   if (code === '2105' || code.startsWith('22') || code.startsWith('31')) {

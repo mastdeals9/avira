@@ -27,6 +27,7 @@ test('classifies verified COA codes into PSAK 207 activities and keeps unknowns 
   assert.equal(classifyCashFlowCounterpart('2110'), 'operating');
   assert.equal(classifyCashFlowCounterpart('6200'), 'operating');
   assert.equal(classifyCashFlowCounterpart('1201'), 'investing');
+  assert.equal(classifyCashFlowCounterpart('1310'), 'investing');
   assert.equal(classifyCashFlowCounterpart('2105'), 'financing');
   assert.equal(classifyCashFlowCounterpart('2210'), 'financing');
   assert.equal(classifyCashFlowCounterpart('3100'), 'financing');

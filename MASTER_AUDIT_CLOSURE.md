@@ -109,6 +109,12 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - `111101` Bank BCA - IDR (`0930201014`): `58` events (`2025-02-02` to `2026-09-29`), worst running balance `Rp -143,615,535.00`, `historical_running_balance_warning`.
   - `111102` Bank BCA - USD (`0930201022`): `40` events (`2025-01-01` to `2025-11-29`), worst running balance `Rp -25,888,275.00`, `historical_running_balance_warning`.
   - **`0` current closing deficits** (zero events after `2026-09-29`). Zero historical transactions modified.
+- **Cash Flow Live 2026 Production Verification (`2026-01-01` → `2026-12-31`, read-only):**
+  - Opening Cash: `Rp 665,506,730.00`
+  - Operating Net: `Rp -765,100,424.25` | Investing Net: `Rp -2,500,000.00` (incl. `1310` Loan Receivable: `+10M / -10M = 0`) | Financing Net: `Rp 694,119,200.00` | FX Effects: `Rp 9,962,880.87`
+  - Excluded Internal Transfers: **`18`** (`Rp 293,622,000.00` gross volume)
+  - Expected Closing Cash: `Rp 601,988,386.62` vs GL Closing Cash: `Rp 601,988,386.61` (**`reconciliationDiff = Rp -0.01`**, `isReconciled: true`, **`0` unclassified items**)
+- **Historical AR/AP SQL Proposal Fixed Against Live Schema:** Updated `supabase/proposals/20261229_historical_ar_ap_point_in_time.sql` to use `rv.is_posted = true`, `pv.is_posted = true + pv.status`, `va.status`, and `COALESCE(cn.sales_invoice_id, cn.original_invoice_id)`. **NOT applied to production.**
 - **Local QA Status:** `DOCKER_DOWN` — Docker Desktop must be started locally before running live DB write/rollback suites and populated 5-viewport Playwright internal-overflow measurements.
 - **Regression Gate:** `46/46` unit/regression tests PASS, ESLint (`--quiet`) 0 errors, `npm run typecheck` PASS, `npm run build` PASS.
 

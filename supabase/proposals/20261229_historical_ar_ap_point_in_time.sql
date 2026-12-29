@@ -2,10 +2,11 @@
 -- PROPOSAL ONLY — DO NOT APPLY TO PRODUCTION WITHOUT SEPARATE OWNER APPROVAL
 -- Historical Point-in-Time AR / AP Balances as of p_as_of_date
 --
--- Purpose:
---   Reconstruct customer AR and supplier AP balances strictly from dated
---   invoices, dated receipt/payment voucher allocations, and dated approved
---   credit notes — never leaking post-cutoff payments into historical reports.
+-- Schema-verified against live production (dkrtsqienlhpouohmfki, 2026-12-29):
+--   - receipt_vouchers uses `is_posted` (no `status` column)
+--   - payment_vouchers uses `is_posted` + `status` (no `approval_status` column)
+--   - voucher_allocations uses `status`
+--   - credit_notes links via COALESCE(sales_invoice_id, original_invoice_id)
 --
 -- Safety:
 --   Read-only STABLE functions; zero mutations to historical postings or logic.
@@ -36,18 +37,19 @@ AS $$
     JOIN public.receipt_vouchers rv ON rv.id = va.receipt_voucher_id
     WHERE va.sales_invoice_id IS NOT NULL
       AND rv.voucher_date <= p_as_of_date
-      AND COALESCE(rv.status, 'posted') NOT IN ('cancelled', 'void', 'reversed', 'draft')
+      AND COALESCE(rv.is_posted, false) = true
+      AND COALESCE(va.status, 'active') NOT IN ('cancelled', 'reversed')
     GROUP BY va.sales_invoice_id
   ),
   dated_credits AS (
     SELECT
-      cn.sales_invoice_id AS invoice_id,
+      COALESCE(cn.sales_invoice_id, cn.original_invoice_id) AS invoice_id,
       COALESCE(SUM(cn.total_amount), 0) AS credit_amount
     FROM public.credit_notes cn
-    WHERE cn.sales_invoice_id IS NOT NULL
+    WHERE COALESCE(cn.sales_invoice_id, cn.original_invoice_id) IS NOT NULL
       AND cn.credit_note_date <= p_as_of_date
       AND cn.status = 'approved'
-    GROUP BY cn.sales_invoice_id
+    GROUP BY COALESCE(cn.sales_invoice_id, cn.original_invoice_id)
   )
   SELECT
     si.id AS invoice_id,
@@ -95,7 +97,9 @@ AS $$
     JOIN public.payment_vouchers pv ON pv.id = va.payment_voucher_id
     WHERE va.purchase_invoice_id IS NOT NULL
       AND pv.voucher_date <= p_as_of_date
-      AND COALESCE(pv.approval_status, 'approved') NOT IN ('cancelled', 'rejected', 'draft')
+      AND COALESCE(pv.is_posted, false) = true
+      AND LOWER(COALESCE(pv.status, 'posted')) NOT IN ('cancelled', 'void', 'reversed', 'draft')
+      AND COALESCE(va.status, 'active') NOT IN ('cancelled', 'reversed')
     GROUP BY va.purchase_invoice_id
   )
   SELECT
