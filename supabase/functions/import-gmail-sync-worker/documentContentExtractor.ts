@@ -200,16 +200,29 @@ export async function extractPdfTextFromBytes(pdfBytes: Uint8Array): Promise<str
   const texts: string[] = [];
   const streamMarker = 'stream';
   let idx = 0;
-  while (idx < latin.length) {
+  let streamsScanned = 0;
+  const MAX_STREAMS_TO_SCAN = 200;
+  while (idx < latin.length && streamsScanned < MAX_STREAMS_TO_SCAN) {
     const start = latin.indexOf(streamMarker, idx);
     if (start < 0) break;
-    const header = latin.slice(Math.max(0, start - 200), start);
+    const header = latin.slice(Math.max(0, start - 240), start);
     let dataStart = start + streamMarker.length;
     if (latin[dataStart] === '\r' && latin[dataStart + 1] === '\n') dataStart += 2;
     else if (latin[dataStart] === '\n') dataStart += 1;
 
     const end = latin.indexOf('endstream', dataStart);
     if (end < 0) break;
+    streamsScanned += 1;
+
+    // Skip embedded raster image streams (/DCTDecode, /JPXDecode, /CCITTFaxDecode, /JBIG2Decode)
+    // and oversized streams (> 512 KB) to prevent Edge isolate memory spikes (HTTP 546).
+    const isBinaryImageStream = /\/(?:DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode)\b/.test(header);
+    const isOversizedStream = (end - dataStart) > 512 * 1024;
+    if (isBinaryImageStream || isOversizedStream) {
+      idx = end + 9;
+      continue;
+    }
+
     let dataEnd = end;
     if (latin[dataEnd - 1] === '\n') dataEnd -= 1;
     if (latin[dataEnd - 1] === '\r') dataEnd -= 1;
@@ -305,7 +318,6 @@ function extractStructuredFieldsByType(docType: string, text: string): Record<st
 }
 
 const OCR_FETCH_TIMEOUT_MS = 25_000;
-const PDFJS_MAX_BYTES = 4 * 1024 * 1024; // Avoid loading pdfjs-dist on huge PDFs inside 150MB Edge isolates
 const DEFAULT_PDFJS_MAX_PAGES_PER_CHUNK = 5;
 
 async function fetchWithTimeout(
@@ -413,6 +425,8 @@ async function runOpenAiOcrFallback(params: {
   return { text: '', model: null, error: lastError, retryEligible };
 }
 
+const MAX_INLINE_OCR_BYTES = 4 * 1024 * 1024; // 4 MB cap for inline Base64 Vision OCR in Edge Functions
+
 export async function extractAndAnalyzeDocumentBytes(params: {
   filename: string;
   mimeType: string;
@@ -423,6 +437,12 @@ export async function extractAndAnalyzeDocumentBytes(params: {
   startPage?: number;
   maxPagesPerChunk?: number;
   previousText?: string;
+  /**
+   * Opt-in only: importing `pdfjs-dist` inside Supabase Edge isolates is the
+   * primary cause of HTTP 546 WORKER_RESOURCE_LIMIT even on ~643 KB scanned PDFs.
+   * Defaults to `false` inside Deno Edge runtimes.
+   */
+  usePdfJs?: boolean;
 }): Promise<ContentExtractionResult> {
   const fetchFn = params.fetchFn || fetch;
   const startPage = Math.max(1, params.startPage || 1);
@@ -452,6 +472,10 @@ export async function extractAndAnalyzeDocumentBytes(params: {
     ? Math.max(1, Math.min(params.maxPagesPerChunk, 15))
     : DEFAULT_PDFJS_MAX_PAGES_PER_CHUNK;
 
+  const isEdgeRuntime = typeof (globalThis as { Deno?: unknown }).Deno !== 'undefined';
+  const allowPdfJs = params.usePdfJs ?? !isEdgeRuntime;
+  const exceedsInlineOcrCap = params.bytes.byteLength > MAX_INLINE_OCR_BYTES;
+
   if (isSpreadsheet) {
     // Do not waste Edge memory or OCR tokens feeding binary spreadsheet archives to Vision AI.
     method = 'queued_for_extraction';
@@ -459,14 +483,14 @@ export async function extractAndAnalyzeDocumentBytes(params: {
     extractionError = 'Binary spreadsheet requires structured parser or manual review (skipped Vision OCR).';
     retryEligible = false;
   } else if (isPdf) {
-    // Lightweight-first: run pure streaming FlateDecode text extraction BEFORE
-    // importing pdfjs-dist so text PDFs never spike Edge Function heap memory.
+    // Lightweight-first: run pure streaming FlateDecode text extraction skipping
+    // raster image streams (/DCTDecode, /JPXDecode, etc.).
     const streamText = await extractPdfTextFromBytes(params.bytes);
     if (streamText.trim().length >= 20 && startPage === 1 && !params.previousText) {
       finalText = streamText;
       method = 'pdf_stream_fallback';
       ocrProvider = 'native_pdf';
-    } else if (params.bytes.byteLength <= PDFJS_MAX_BYTES) {
+    } else if (allowPdfJs && !exceedsInlineOcrCap) {
       const pdfJsRes = await extractWithPdfJs(params.bytes, startPage, effectiveMaxPages);
       if (pdfJsRes) {
         const merged = [params.previousText?.trim(), pdfJsRes.text.trim()].filter(Boolean).join('\n');
@@ -485,16 +509,19 @@ export async function extractAndAnalyzeDocumentBytes(params: {
     } else {
       finalText = streamText;
       method = 'pdf_stream_fallback';
-      extractionError = `PDF exceeds ${Math.round(PDFJS_MAX_BYTES / (1024 * 1024))} MB pdfjs-dist Edge limit; skipped heavy local parsing.`;
+      if (exceedsInlineOcrCap) {
+        extractionError = `PDF size (${Math.round(params.bytes.byteLength / 1024)} KB) exceeds ${Math.round(MAX_INLINE_OCR_BYTES / (1024 * 1024))} MB Edge inline OCR limit; split or process externally.`;
+        retryEligible = false;
+      }
     }
   } else if (params.mimeType === 'text/plain' || params.mimeType === 'text/csv') {
     finalText = new TextDecoder('utf-8', { fatal: false }).decode(params.bytes).slice(0, 12_000);
   }
 
   // Fallback 1: Gemini Vision OCR using automatic model discovery.
-  // Skip AI fallback for spreadsheets or while intermediate PDF text chunks are still pending.
+  // Skip AI fallback for spreadsheets, oversized files, or pending PDF text chunks.
   const errors: string[] = [];
-  if (!isSpreadsheet && !hasMorePages && finalText.trim().length < 20 && params.geminiApiKey) {
+  if (!isSpreadsheet && !exceedsInlineOcrCap && !hasMorePages && finalText.trim().length < 20 && params.geminiApiKey) {
     let candidateModels: string[] = [];
     try {
       candidateModels = await discoverSupportedGeminiModels(params.geminiApiKey, fetchFn);
@@ -554,7 +581,7 @@ export async function extractAndAnalyzeDocumentBytes(params: {
   }
 
   // Fallback 2: Automatic OpenAI OCR when Gemini fails or is unavailable
-  if (!isSpreadsheet && !hasMorePages && finalText.trim().length < 20 && params.openaiApiKey) {
+  if (!isSpreadsheet && !exceedsInlineOcrCap && !hasMorePages && finalText.trim().length < 20 && params.openaiApiKey) {
     if (!cachedBase64) cachedBase64 = bytesToBase64(params.bytes);
     const oai = await runOpenAiOcrFallback({
       filename: params.filename,

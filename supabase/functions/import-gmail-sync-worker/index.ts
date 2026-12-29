@@ -383,11 +383,14 @@ Deno.serve(async (req: Request) => {
           geminiApiKey: geminiKey,
           openaiApiKey: openaiKey,
           startPage,
-          maxPagesPerChunk: Math.min(Math.max(Number(body.maxPagesPerChunk || 10), 1), 25),
+          maxPagesPerChunk: Math.min(Math.max(Number(body.maxPagesPerChunk || 5), 1), 15),
           previousText,
+          usePdfJs: false,
         });
 
-        const failedOcr = !extracted.has_more_pages && Boolean(extracted.extraction_error) && extracted.raw_text_excerpt.trim().length < 20;
+        // Never mark an extraction successful (pending_review) without usable extracted text.
+        const hasUsableContent = extracted.raw_text_excerpt.trim().length >= 20;
+        const failedOcr = !extracted.has_more_pages && !hasUsableContent;
         if (failedOcr) failedCount += 1;
         const payloadWithCheckpoint = {
           ...extracted,

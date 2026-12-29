@@ -94,3 +94,54 @@ test('image OCR sanitizes unpaired surrogates/NUL bytes and falls back to OpenAI
   assert.equal(res.raw_text_excerpt.includes('\uD800'), false);
   assert.match(res.raw_text_excerpt, /Lactose Monohydrate/);
 });
+
+test('scanned PDF with /DCTDecode image stream skips binary stream and respects usePdfJs=false', async () => {
+  resetGeminiModelDiscoveryCache();
+  const fakeJpeg = 'X'.repeat(200_000);
+  const pdf = `%PDF-1.4\n1 0 obj << /Filter /DCTDecode /Length ${fakeJpeg.length} >> stream\n${fakeJpeg}\nendstream endobj`;
+  let geminiCalled = false;
+  const res = await extractAndAnalyzeDocumentBytes({
+    filename: 'KASCERT HALAL CERTIFICATE 2026 (1).pdf',
+    mimeType: 'application/pdf',
+    bytes: new TextEncoder().encode(pdf),
+    usePdfJs: false,
+    geminiApiKey: 'fake-gem-key',
+    fetchFn: async (url) => {
+      const u = String(url);
+      if (u.includes('/v1beta/models?')) {
+        return new Response(JSON.stringify({
+          models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }],
+        }), { status: 200 });
+      }
+      geminiCalled = true;
+      return new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'HALAL CERTIFICATE Product: Lactose Monohydrate Certificate No: KASCERT-2026' }] } }],
+      }), { status: 200 });
+    },
+  });
+  assert.equal(geminiCalled, true);
+  assert.equal(res.ocr_provider, 'gemini');
+  assert.equal(res.extraction_status, 'pending_review');
+  assert.match(res.raw_text_excerpt, /KASCERT-2026/);
+});
+
+test('oversized PDF (>4 MB) fails cleanly without invoking inline Vision OCR', async () => {
+  const bigBytes = new Uint8Array(4 * 1024 * 1024 + 1024);
+  let fetchCalled = false;
+  const res = await extractAndAnalyzeDocumentBytes({
+    filename: 'E0000290 2627 BUYER DOCS.pdf',
+    mimeType: 'application/pdf',
+    bytes: bigBytes,
+    usePdfJs: false,
+    geminiApiKey: 'fake-gem-key',
+    openaiApiKey: 'fake-oai-key',
+    fetchFn: async () => {
+      fetchCalled = true;
+      throw new Error('must not call OCR API for >4MB inline file');
+    },
+  });
+  assert.equal(fetchCalled, false);
+  assert.equal(res.ocr_provider, 'none');
+  assert.equal(res.retry_eligible, false);
+  assert.match(res.extraction_error || '', /4 MB/);
+});

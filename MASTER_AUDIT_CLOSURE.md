@@ -33,9 +33,18 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 ---
 
 ## 3. Section-by-Section Closure Status
-- **1. OCR Worker (`import-gmail-sync-worker/documentContentExtractor.ts`):**
-  - **Root cause of HTTP 546:** Unconditional `pdfjs-dist` dynamic import before lightweight stream extraction, call-stack spread (`String.fromCharCode(...slice)`) in `bytesToBase64`, no `AbortController` timeouts on Gemini/OpenAI OCR calls, and retaining `cachedBase64` in isolate heap alongside `pdfjs-dist`.
-  - **Status:** **FIXED AND UNIT-TESTED** — implemented lightweight-first PDF stream extraction before `pdfjs-dist`, 4 MB `pdfjs-dist` Edge guard, default 5-page chunk cap, zero-spread `bytesToBase64`, 25s `AbortController` timeouts on Gemini discovery/OCR and OpenAI OCR, binary Excel skip without Vision AI tokens, and prompt `cachedBase64` release (`tests/ocr-memory-safe-extractor.test.mjs`: `4/4 PASS`). Preserves Unicode sanitization, model discovery, OpenAI fallback, and `'pending_review'` guarantee. **Awaiting authorized Supabase Edge Function deployment for live HTTP 546 confirmation.**
+- **1. OCR Worker (`import-gmail-sync-worker/documentContentExtractor.ts` & `index.ts`):**
+  - **Exact Root Cause of HTTP 546 on version 12 (`KASCERT HALAL CERTIFICATE 2026 (1).pdf`, 642,935 bytes):**
+    1. `pdfjs-dist` dynamic import ran unconditionally on scanned PDFs inside Deno Edge isolates (~150 MB heap), spiking memory even on 643 KB PDFs.
+    2. `extractPdfTextFromBytes()` decoded embedded binary raster image streams (`/DCTDecode`, `/JPXDecode`, `/CCITTFaxDecode`, `/JBIG2Decode`) and oversized streams into UTF-16 JS strings.
+    3. `bytesToBase64()` spread 32 KB `Uint8Array` slices onto the call stack (`String.fromCharCode(...slice)`).
+    4. `index.ts` defaulted `maxPagesPerChunk` to `10` and marked empty extractions (`raw_text_excerpt.length < 20`) as `pending_review` whenever `extraction_error` was null.
+  - **Live Production Queue (18 rows, read-only verified):** 2 `.xlsx` (`27 KB`, `33 KB`), 2 `.jpeg` (`180 KB`, `182 KB`), 13 PDFs `399 KB`–`3.23 MB` (incl. `KASCERT HALAL CERTIFICATE 2026 (1).pdf` `642,935` bytes), 1 oversized PDF `10.88 MB` (`E0000290 2627 BUYER DOCS.pdf`).
+  - **Fix Applied & Unit-Tested (`6/6 PASS` in `tests/ocr-memory-safe-extractor.test.mjs`):**
+    - `usePdfJs: false` by default inside Deno Edge runtimes (zero `pdfjs-dist` heap allocation on scanned PDFs).
+    - Skips binary raster image streams (`/DCTDecode`, `/JPXDecode`, `/CCITTFaxDecode`, `/JBIG2Decode`), streams `> 512 KB`, and caps at `200` streams.
+    - Zero-spread `bytesToBase64()`, 25s `AbortController` timeouts, prompt `cachedBase64` release, 4 MB inline Vision OCR cap (honest `failed` message for `10.88 MB` PDF instead of HTTP 546), Excel skip, and `hasUsableContent` guard (`raw_text_excerpt.trim().length >= 20`) in `index.ts` so empty results can NEVER be marked `pending_review`.
+  - **Deployment Blocker (Exact Verified Error):** `supabase functions list --project-ref dkrtsqienlhpouohmfki` returned **HTTP 403** (`Your account does not have the necessary privileges to access this endpoint`). Must deploy `import-gmail-sync-worker` from the authorized Bolt/Supabase account before testing live HTTP 546 closure on `KASCERT HALAL CERTIFICATE 2026 (1).pdf`.
 - **2. Tax Compliance & Automatic Timestamps:**
   - `taxPaymentAttachmentSync.ts` wired into `TaxAttachments.tsx` upload/delete flows and `TaxPaymentsPanel.tsx` (`5/5` unit tests PASS).
   - Historical 2 `tax_payments` mismatches confirmed corrected in prod (`files_no_flag = 0`).
