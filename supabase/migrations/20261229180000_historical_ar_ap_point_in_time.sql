@@ -67,7 +67,10 @@ AS $$
   LEFT JOIN dated_credits dc ON dc.invoice_id = si.id
   WHERE si.invoice_date <= p_as_of_date
     AND NOT COALESCE(si.is_draft, false)
-    AND LOWER(COALESCE(si.document_status, 'posted')) NOT IN ('cancelled', 'draft', 'void', 'voided', 'reversed')
+    AND (
+      LOWER(COALESCE(si.document_status, 'posted')) NOT IN ('cancelled', 'draft', 'void', 'voided', 'reversed')
+      OR (LOWER(COALESCE(si.document_status, '')) = 'cancelled' AND si.cancelled_at IS NOT NULL AND si.cancelled_at::date > p_as_of_date)
+    )
     AND GREATEST(0, COALESCE(si.total_amount, 0) - COALESCE(dp.paid_amount, 0) - COALESCE(dc.credit_amount, 0)) > 0.01
   ORDER BY si.due_date ASC, si.invoice_number ASC;
 $$;

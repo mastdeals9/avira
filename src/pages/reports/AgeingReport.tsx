@@ -50,7 +50,19 @@ export function AgeingReport() {
   const loadSeqRef = useRef(0);
   const [asOfDate, setAsOfDate] = useState(dateRange.endDate);
   const [historicalMode, setHistoricalMode] = useState(false);
-  const [historicalNotice, setHistoricalNotice] = useState<string | null>(null);
+  const [historicalTab, setHistoricalTab] = useState<'ar' | 'ap'>('ar');
+  const [historicalApRows, setHistoricalApRows] = useState<Array<{
+    purchase_invoice_id: string;
+    invoice_number: string;
+    supplier_id: string;
+    invoice_date: string;
+    due_date: string;
+    currency: string;
+    invoice_total: number;
+    paid_to_date: number;
+    historical_balance: number;
+    days_overdue: number;
+  }>>([]);
   const [expandedCustomers, setExpandedCustomers] = useState<Set<string>>(new Set());
   const [reminderModal, setReminderModal] = useState<ReminderModal | null>(null);
   const [taskModal, setTaskModal] = useState<TaskModal | null>(null);
@@ -64,7 +76,7 @@ export function AgeingReport() {
 
   useEffect(() => {
     loadAgeingData();
-  }, [asOfDate, historicalMode]);
+  }, [asOfDate, historicalMode, historicalTab]);
 
   // Keep the dedicated ageing report aligned with Finance's global reporting
   // period when the user changes the end date. The local control remains
@@ -89,62 +101,91 @@ export function AgeingReport() {
     try {
       setLoading(true);
       setLoadError(null);
-      setHistoricalNotice(null);
 
+      // Fail-closed historical mode: NEVER silently fall back to current balances!
       if (historicalMode) {
+        if (historicalTab === 'ap') {
+          const { data: apRows, error: apErr } = await supabase.rpc('get_historical_ap_balances', {
+            p_as_of_date: asOfDate,
+          });
+          if (seq !== loadSeqRef.current) return;
+          if (apErr) {
+            setHistoricalApRows([]);
+            setAgeingData([]);
+            setLoadError(`Historical AP point-in-time RPC unavailable: ${apErr.message}. Current balances are intentionally NOT shown as historical.`);
+            return;
+          }
+          setHistoricalApRows((apRows || []).map((r: any) => ({
+            purchase_invoice_id: r.purchase_invoice_id,
+            invoice_number: r.invoice_number,
+            supplier_id: r.supplier_id,
+            invoice_date: r.invoice_date,
+            due_date: r.due_date,
+            currency: r.currency || 'IDR',
+            invoice_total: Number(r.invoice_total || 0),
+            paid_to_date: Number(r.paid_to_date || 0),
+            historical_balance: Number(r.historical_balance || 0),
+            days_overdue: Number(r.days_overdue || 0),
+          })));
+          setAgeingData([]);
+          return;
+        }
+
         const { data: histRows, error: histErr } = await supabase.rpc('get_historical_ar_balances', {
           p_as_of_date: asOfDate,
         });
+        if (seq !== loadSeqRef.current) return;
         if (histErr) {
-          setHistoricalNotice(
-            'Historical point-in-time RPC is not yet deployed in this database. Showing current open balances issued on or before the selected date.'
-          );
-        } else {
-          const grouped = new Map<string, CustomerAgeing>();
-          for (const r of (histRows || []) as Array<{
-            invoice_id: string;
-            invoice_number: string;
-            customer_id: string;
-            invoice_date: string;
-            due_date: string;
-            invoice_total: number;
-            paid_to_date: number;
-            credited_to_date: number;
-            historical_balance: number;
-            days_overdue: number;
-          }>) {
-            const bal = Number(r.historical_balance || 0);
-            if (bal <= 0.01) continue;
-            const existing = grouped.get(r.customer_id) || {
-              customer_id: r.customer_id,
-              customer_name: r.customer_id,
-              customer_email: '',
-              customer_phone: '',
-              total_outstanding: 0,
-              invoice_count: 0,
-              oldest_overdue_days: 0,
-              invoices: [],
-            };
-            existing.total_outstanding += bal;
-            existing.invoice_count += 1;
-            existing.oldest_overdue_days = Math.max(existing.oldest_overdue_days, Number(r.days_overdue || 0));
-            existing.invoices.push({
-              id: r.invoice_id,
-              invoice_number: r.invoice_number,
-              invoice_date: r.invoice_date,
-              due_date: r.due_date,
-              total_amount: Number(r.invoice_total || 0),
-              paid_amount: Number(r.paid_to_date || 0) + Number(r.credited_to_date || 0),
-              balance: bal,
-              days_overdue: Number(r.days_overdue || 0),
-            });
-            grouped.set(r.customer_id, existing);
-          }
-          if (seq !== loadSeqRef.current) return;
-          setAgeingData(Array.from(grouped.values()).sort((a, b) => b.total_outstanding - a.total_outstanding));
+          setAgeingData([]);
+          setHistoricalApRows([]);
+          setLoadError(`Historical AR point-in-time RPC unavailable: ${histErr.message}. Current balances are intentionally NOT shown as historical.`);
           return;
         }
+        const grouped = new Map<string, CustomerAgeing>();
+        for (const r of (histRows || []) as Array<{
+          invoice_id: string;
+          invoice_number: string;
+          customer_id: string;
+          invoice_date: string;
+          due_date: string;
+          invoice_total: number;
+          paid_to_date: number;
+          credited_to_date: number;
+          historical_balance: number;
+          days_overdue: number;
+        }>) {
+          const bal = Number(r.historical_balance || 0);
+          if (bal <= 0.01) continue;
+          const existing = grouped.get(r.customer_id) || {
+            customer_id: r.customer_id,
+            customer_name: r.customer_id,
+            customer_email: '',
+            customer_phone: '',
+            total_outstanding: 0,
+            invoice_count: 0,
+            oldest_overdue_days: 0,
+            invoices: [],
+          };
+          existing.total_outstanding += bal;
+          existing.invoice_count += 1;
+          existing.oldest_overdue_days = Math.max(existing.oldest_overdue_days, Number(r.days_overdue || 0));
+          existing.invoices.push({
+            id: r.invoice_id,
+            invoice_number: r.invoice_number,
+            invoice_date: r.invoice_date,
+            due_date: r.due_date,
+            total_amount: Number(r.invoice_total || 0),
+            paid_amount: Number(r.paid_to_date || 0) + Number(r.credited_to_date || 0),
+            balance: bal,
+            days_overdue: Number(r.days_overdue || 0),
+          });
+          grouped.set(r.customer_id, existing);
+        }
+        setHistoricalApRows([]);
+        setAgeingData(Array.from(grouped.values()).sort((a, b) => b.total_outstanding - a.total_outstanding));
+        return;
       }
+      setHistoricalApRows([]);
 
       const { data: invoices, error } = await supabase
         .from('sales_invoices')
@@ -440,6 +481,24 @@ export function AgeingReport() {
             />
             <span>Historical point-in-time</span>
           </label>
+          {historicalMode && (
+            <div className="inline-flex rounded border border-gray-300 overflow-hidden text-xs">
+              <button
+                type="button"
+                onClick={() => setHistoricalTab('ar')}
+                className={`px-2 py-0.5 font-medium ${historicalTab === 'ar' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}
+              >
+                AR
+              </button>
+              <button
+                type="button"
+                onClick={() => setHistoricalTab('ap')}
+                className={`px-2 py-0.5 font-medium ${historicalTab === 'ap' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}
+              >
+                AP
+              </button>
+            </div>
+          )}
         </div>
         <button
           onClick={exportToCSV}
@@ -451,9 +510,59 @@ export function AgeingReport() {
         </button>
       </div>
 
-      {historicalNotice && (
-        <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-900">
-          {historicalNotice}
+      {historicalMode && historicalTab === 'ap' && !loadError && !loading && (
+        <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+          <div className="px-3 py-2 bg-slate-50 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-900">Historical AP As of {asOfDate} (Native Currency Separated)</span>
+            <span className="text-slate-500">Note: purchase_invoices lacks cancelled_at; post-cutoff cancellations cannot be reconstructed automatically.</span>
+          </div>
+          {(() => {
+            const byCurrency = new Map<string, { total: number; b0: number; b31: number; b61: number; b90: number; count: number }>();
+            for (const row of historicalApRows) {
+              const cur = row.currency || 'IDR';
+              const g = byCurrency.get(cur) || { total: 0, b0: 0, b31: 0, b61: 0, b90: 0, count: 0 };
+              g.total += row.historical_balance;
+              g.count += 1;
+              if (row.days_overdue <= 30) g.b0 += row.historical_balance;
+              else if (row.days_overdue <= 60) g.b31 += row.historical_balance;
+              else if (row.days_overdue <= 90) g.b61 += row.historical_balance;
+              else g.b90 += row.historical_balance;
+              byCurrency.set(cur, g);
+            }
+            if (byCurrency.size === 0) {
+              return <div className="p-4 text-xs text-slate-500">No historical AP balances open as of {asOfDate}.</div>;
+            }
+            return (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                    <tr>
+                      <th className="px-2.5 py-1.5 text-left">Currency</th>
+                      <th className="px-2.5 py-1.5 text-right">Open PIs</th>
+                      <th className="px-2.5 py-1.5 text-right">0–30d</th>
+                      <th className="px-2.5 py-1.5 text-right">31–60d</th>
+                      <th className="px-2.5 py-1.5 text-right">61–90d</th>
+                      <th className="px-2.5 py-1.5 text-right">90+d</th>
+                      <th className="px-2.5 py-1.5 text-right">Total Historical AP</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Array.from(byCurrency.entries()).map(([cur, g]) => (
+                      <tr key={cur} className="border-t border-slate-100">
+                        <td className="px-2.5 py-1.5 font-semibold text-slate-900">{cur}</td>
+                        <td className="px-2.5 py-1.5 text-right tabular-nums">{g.count}</td>
+                        <td className="px-2.5 py-1.5 text-right tabular-nums">{g.b0.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                        <td className="px-2.5 py-1.5 text-right tabular-nums">{g.b31.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                        <td className="px-2.5 py-1.5 text-right tabular-nums">{g.b61.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                        <td className="px-2.5 py-1.5 text-right tabular-nums">{g.b90.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                        <td className="px-2.5 py-1.5 text-right tabular-nums font-bold text-slate-900">{g.total.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
         </div>
       )}
 
