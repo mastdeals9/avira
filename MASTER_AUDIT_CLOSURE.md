@@ -74,6 +74,17 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - Production worker **version 13** still returned **HTTP 546** on `KASCERT HALAL CERTIFICATE 2026 (1).pdf` (`642,935` bytes); **18** rows remain queued.
   - Because `supabase functions list` returns **HTTP 403** locally and Edge isolates continue hitting HTTP 546 even on a 643 KB PDF, **moving scanned PDF OCR out of Supabase Edge isolates to an external worker (e.g., Node/Cloud Run/background job using Gemini Files API)** is recommended for permanent closure — including the `10.88 MB` `E0000290 2627 BUYER DOCS.pdf`. **Do not claim OCR closure without live extracted text.**
 
+## 6. Finance Excellence 9.5+ Integrity Evidence (Read-Only, 2026-12-29)
+- **Active Posted Journals (`dkrtsqienlhpouohmfki`):** **`3,130`** (`unbalanced_headers = 0`, `header_vs_line_mismatch = 0`, `orphan_no_account = 0`).
+- **Global GL Trial Balance:** `SUM(debit) = Rp 61,778,272,382.18` === `SUM(credit) = Rp 61,778,272,382.18` (**`diff = Rp 0.00`**).
+- **Accounting Equation (`GL_BY_TYPE`):** Assets (`7,661,608,516.69`) + Contra (`2,420,083.75`) + Expenses (`10,294,344,759.59`) = **`17,958,373,360.03`** === Liabilities (`7,650,079,773.33`) + Equity (`1,693,549,699.00`) + Revenue (`8,614,743,887.70`) (**`diff = Rp 0.00`**).
+- **Key Control GL Balances (active posted):** AR `1120` = `Rp 1,278,924,296.55` | Inventory `1130` = `Rp 4,182,524,618.28` | AP `2110` = `Rp 6,595,489,277.17` | COGS `5100` = `Rp 7,948,351,356.87`.
+- **Inventory GL `1130` Reconciliation (`inventory_gl_valuation_reconciliation`):** `physical_batch_valuation` (`3,866,674,517.45`, `39,119.890` u) + `in_transit_valuation` (`313,196,100.00`, `28,300.000` u) + `new_arrival_pending_erp_update` (`2,654,000.00`) = `4,182,524,617.45` vs GL `4,182,524,618.28` → **`remaining_historical_variance = Rp 0.83`** (`0.00000002%`).
+- **USD Purchase Invoices missing FX rate (`PI_USD_BAD_FX`):** **`0`**.
+- **Duplicate Reference Check:** Only `sales_invoice_cogs_adjustment` (`80` — multiple incremental landed-cost true-ups) and `expense_payment` (`14` — multi-tranche payments). Zero duplicate `sales_invoice` / `purchase_invoice` postings.
+- **Missing Journal References:** Only `9` `manual` entries (manual journals legitimately have no source document ID).
+- **Defect Fixed:** `ReceivablesManager.tsx` previously swallowed load failures with `console.error` only — added `loadError` state, `loadSeqRef` stale-response guard, and visible `Retry` banner.
+
 ## 4. Genuine Owner / Accountant / Pharmacist Decisions
 1. **Tax Filing Metadata:** Actual `filed_at` / `filed_by` / `filing_verified` evidence for 20 filed `tax_periods` and `ntpn_verified` for 10 NTPN-bearing `tax_payments`.
 2. **Loan Classification:** `BS_LONGTERM_GROUPS` classification depends on actual loan repayment terms.

@@ -73,6 +73,8 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<SalesInvoice | null>(null);
   const [customerInvoices, setCustomerInvoices] = useState<SalesInvoice[]>([]);
@@ -103,6 +105,8 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
   }, []);
 
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    setLoadError(null);
     try {
       const [invoicesRes, paymentsRes, banksRes] = await Promise.all([
         supabase
@@ -259,14 +263,19 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
         bank_accounts: firstRelation(voucher.bank_accounts),
       }));
 
+      if (seq !== loadSeqRef.current) return;
       setInvoices(invoicesWithPaidAmount);
       setPayments(paymentsWithAllocations);
       setBankAccounts(banksRes.data || []);
     } catch (error) {
+      if (seq !== loadSeqRef.current) return;
       console.error('Error loading data:', error);
+      setLoadError(error instanceof Error ? error.message : 'Failed to load receivables data. Please retry.');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [dateRange.startDate, dateRange.endDate]);
 
@@ -773,6 +782,19 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
         </button>
         <button onClick={exportReceivables} disabled={ageingRows.length === 0} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-50">Export Excel</button>
       </div>
+
+      {loadError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 flex items-center justify-between gap-3 text-xs text-rose-800">
+          <span><strong>Unable to load receivables:</strong> {loadError}</span>
+          <button
+            type="button"
+            onClick={() => { setLoading(true); void loadData(); }}
+            className="px-2.5 py-1 rounded bg-rose-600 text-white font-medium hover:bg-rose-700 shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Filter Pills (URL-synced) + Filtered Total */}
       {view === 'invoices' && (
