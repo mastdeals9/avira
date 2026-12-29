@@ -102,6 +102,16 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 | 12 | OCR HTTP 546 resolution | **Blocked (External / Access)** | Worker v13 still returns HTTP 546 on `KASCERT HALAL CERTIFICATE 2026 (1).pdf` (`642,935` B); local `supabase functions list` returns **HTTP 403**. Recommend external Node/Cloud Run worker using Gemini Files API (incl. `10.88 MB` PDF). |
 | 13 | Full regression suite, typecheck, ESLint, build | **Implemented & Tested** | `43/43` unit/regression tests PASS, ESLint (`--quiet`) 0 errors, `npm run typecheck` PASS, `npm run build` PASS. |
 
+## 8. Final Finance Closure Updates (2026-12-29)
+- **Standalone PSAK 207 / IAS 7 Cash Flow Statement:** Implemented (`src/utils/cashFlowModel.ts`, `src/components/finance/CashFlowStatement.tsx`, route `/finance/cash-flow`) with verified COA classification, internal bank-transfer exclusion, GL cash reconciliation strip, comparative periods (`None | Prev Period | Prev Year`), drill-down to Account Ledger, Print & Excel export, and `tests/cash-flow-model.test.mjs` (`3/3 PASS`). Unknown account codes land in `Unclassified (Requires Review)` — never guessed.
+- **Historical Point-in-Time AR/AP SQL Proposal:** Created `supabase/proposals/20261229_historical_ar_ap_point_in_time.sql` (`get_historical_ar_balances`, `get_historical_ap_balances`) — **NOT applied to production** pending owner review.
+- **98 Historical Negative Cash Warnings Traced (Read-Only):**
+  - `111101` Bank BCA - IDR (`0930201014`): `58` events (`2025-02-02` to `2026-09-29`), worst running balance `Rp -143,615,535.00`, `historical_running_balance_warning`.
+  - `111102` Bank BCA - USD (`0930201022`): `40` events (`2025-01-01` to `2025-11-29`), worst running balance `Rp -25,888,275.00`, `historical_running_balance_warning`.
+  - **`0` current closing deficits** (zero events after `2026-09-29`). Zero historical transactions modified.
+- **Local QA Status:** `DOCKER_DOWN` — Docker Desktop must be started locally before running live DB write/rollback suites and populated 5-viewport Playwright internal-overflow measurements.
+- **Regression Gate:** `46/46` unit/regression tests PASS, ESLint (`--quiet`) 0 errors, `npm run typecheck` PASS, `npm run build` PASS.
+
 ## 4. Genuine Owner / Accountant / Pharmacist Decisions
 1. **Tax Filing Metadata:** Actual `filed_at` / `filed_by` / `filing_verified` evidence for 20 filed `tax_periods` and `ntpn_verified` for 10 NTPN-bearing `tax_payments`.
 2. **Loan Classification:** `BS_LONGTERM_GROUPS` classification depends on actual loan repayment terms.
