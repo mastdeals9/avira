@@ -304,14 +304,37 @@ function extractStructuredFieldsByType(docType: string, text: string): Record<st
   return base;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  // Chunked encoding avoids allocating millions of intermediate strings
-  // inside memory-constrained Supabase Edge Functions (prevents HTTP 546 OOM).
-  const CHUNK_SIZE = 0x8000; // 32 KB
+const OCR_FETCH_TIMEOUT_MS = 25_000;
+const PDFJS_MAX_BYTES = 4 * 1024 * 1024; // Avoid loading pdfjs-dist on huge PDFs inside 150MB Edge isolates
+const DEFAULT_PDFJS_MAX_PAGES_PER_CHUNK = 5;
+
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init?: RequestInit,
+  timeoutMs = OCR_FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error(`OCR request timed out after ${timeoutMs}ms`)), timeoutMs);
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  // Zero-spread chunked encoding avoids call-stack overflow and huge temporary
+  // argument arrays inside memory-constrained Supabase Edge Functions (HTTP 546).
+  const CHUNK_SIZE = 0x4000; // 16 KB
   const parts: string[] = [];
   for (let i = 0; i < bytes.byteLength; i += CHUNK_SIZE) {
-    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.byteLength));
-    parts.push(String.fromCharCode(...slice));
+    const end = Math.min(i + CHUNK_SIZE, bytes.byteLength);
+    let chunk = '';
+    for (let j = i; j < end; j += 1) {
+      chunk += String.fromCharCode(bytes[j]);
+    }
+    parts.push(chunk);
   }
   return btoa(parts.join(''));
 }
@@ -340,7 +363,7 @@ async function runOpenAiOcrFallback(params: {
         ? { type: 'input_image', image_url: `data:${mime};base64,${b64}` }
         : { type: 'input_file', filename: params.filename || 'document.pdf', file_data: `data:${mime};base64,${b64}` };
 
-      const res = await params.fetchFn('https://api.openai.com/v1/responses', {
+      const res = await fetchWithTimeout(params.fetchFn, 'https://api.openai.com/v1/responses', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${params.openaiApiKey}`,
@@ -418,30 +441,60 @@ export async function extractAndAnalyzeDocumentBytes(params: {
   let ocrModelUsed: string | null = null;
   let cachedBase64: string | undefined;
 
-  if (params.mimeType === 'application/pdf' || params.filename.toLowerCase().endsWith('.pdf')) {
-    const pdfJsRes = await extractWithPdfJs(params.bytes, startPage, maxPagesPerChunk);
-    if (pdfJsRes) {
-      const merged = [params.previousText?.trim(), pdfJsRes.text.trim()].filter(Boolean).join('\n');
-      finalText = merged;
-      pageCount = pdfJsRes.pageCount;
-      pagesProcessed = pdfJsRes.pagesProcessed;
-      truncated = pdfJsRes.truncated;
-      hasMorePages = pdfJsRes.hasMore;
-      nextStartPage = pdfJsRes.nextStartPage;
-      pageRangeProcessed = { start: pdfJsRes.startPage, end: pdfJsRes.endPage };
-      method = hasMorePages ? 'pdfjs_dist_chunked' : 'pdfjs_dist';
-    } else {
-      finalText = await extractPdfTextFromBytes(params.bytes);
+  const lowerName = (params.filename || '').toLowerCase();
+  const isPdf = params.mimeType === 'application/pdf' || lowerName.endsWith('.pdf');
+  const isSpreadsheet =
+    /\.(xlsx|xls|ods)$/.test(lowerName) ||
+    params.mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+    params.mimeType === 'application/vnd.ms-excel' ||
+    params.mimeType === 'application/vnd.oasis.opendocument.spreadsheet';
+  const effectiveMaxPages = params.maxPagesPerChunk
+    ? Math.max(1, Math.min(params.maxPagesPerChunk, 15))
+    : DEFAULT_PDFJS_MAX_PAGES_PER_CHUNK;
+
+  if (isSpreadsheet) {
+    // Do not waste Edge memory or OCR tokens feeding binary spreadsheet archives to Vision AI.
+    method = 'queued_for_extraction';
+    ocrProvider = 'none';
+    extractionError = 'Binary spreadsheet requires structured parser or manual review (skipped Vision OCR).';
+    retryEligible = false;
+  } else if (isPdf) {
+    // Lightweight-first: run pure streaming FlateDecode text extraction BEFORE
+    // importing pdfjs-dist so text PDFs never spike Edge Function heap memory.
+    const streamText = await extractPdfTextFromBytes(params.bytes);
+    if (streamText.trim().length >= 20 && startPage === 1 && !params.previousText) {
+      finalText = streamText;
       method = 'pdf_stream_fallback';
+      ocrProvider = 'native_pdf';
+    } else if (params.bytes.byteLength <= PDFJS_MAX_BYTES) {
+      const pdfJsRes = await extractWithPdfJs(params.bytes, startPage, effectiveMaxPages);
+      if (pdfJsRes) {
+        const merged = [params.previousText?.trim(), pdfJsRes.text.trim()].filter(Boolean).join('\n');
+        finalText = merged;
+        pageCount = pdfJsRes.pageCount;
+        pagesProcessed = pdfJsRes.pagesProcessed;
+        truncated = pdfJsRes.truncated;
+        hasMorePages = pdfJsRes.hasMore;
+        nextStartPage = pdfJsRes.nextStartPage;
+        pageRangeProcessed = { start: pdfJsRes.startPage, end: pdfJsRes.endPage };
+        method = hasMorePages ? 'pdfjs_dist_chunked' : 'pdfjs_dist';
+      } else {
+        finalText = streamText;
+        method = 'pdf_stream_fallback';
+      }
+    } else {
+      finalText = streamText;
+      method = 'pdf_stream_fallback';
+      extractionError = `PDF exceeds ${Math.round(PDFJS_MAX_BYTES / (1024 * 1024))} MB pdfjs-dist Edge limit; skipped heavy local parsing.`;
     }
   } else if (params.mimeType === 'text/plain' || params.mimeType === 'text/csv') {
     finalText = new TextDecoder('utf-8', { fatal: false }).decode(params.bytes).slice(0, 12_000);
   }
 
   // Fallback 1: Gemini Vision OCR using automatic model discovery.
-  // Skip AI fallback while intermediate PDF text chunks are still pending.
+  // Skip AI fallback for spreadsheets or while intermediate PDF text chunks are still pending.
   const errors: string[] = [];
-  if (!hasMorePages && finalText.trim().length < 20 && params.geminiApiKey) {
+  if (!isSpreadsheet && !hasMorePages && finalText.trim().length < 20 && params.geminiApiKey) {
     let candidateModels: string[] = [];
     try {
       candidateModels = await discoverSupportedGeminiModels(params.geminiApiKey, fetchFn);
@@ -456,7 +509,8 @@ export async function extractAndAnalyzeDocumentBytes(params: {
       const b64 = cachedBase64;
       for (const model of candidateModels.slice(0, 2)) {
         try {
-          const res = await fetchFn(
+          const res = await fetchWithTimeout(
+            fetchFn,
             `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(params.geminiApiKey)}`,
             {
               method: 'POST',
@@ -500,7 +554,7 @@ export async function extractAndAnalyzeDocumentBytes(params: {
   }
 
   // Fallback 2: Automatic OpenAI OCR when Gemini fails or is unavailable
-  if (!hasMorePages && finalText.trim().length < 20 && params.openaiApiKey) {
+  if (!isSpreadsheet && !hasMorePages && finalText.trim().length < 20 && params.openaiApiKey) {
     if (!cachedBase64) cachedBase64 = bytesToBase64(params.bytes);
     const oai = await runOpenAiOcrFallback({
       filename: params.filename,
@@ -522,8 +576,10 @@ export async function extractAndAnalyzeDocumentBytes(params: {
       retryEligible = retryEligible || oai.retryEligible;
     }
   }
+  // Free Base64 buffer reference promptly to lower peak Edge isolate heap usage
+  cachedBase64 = undefined;
 
-  if (finalText.trim().length < 20) {
+  if (!isSpreadsheet && finalText.trim().length < 20) {
     method = 'pending_ocr_no_key';
     ocrProvider = 'none';
     if (errors.length > 0) extractionError = errors.join(' | ');

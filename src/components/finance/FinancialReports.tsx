@@ -13,6 +13,12 @@ import {
   type PnLLineItem,
   type TrialBalanceRow,
 } from '../../utils/financialReportModel';
+import {
+  computeVariance,
+  formatVariancePct,
+  resolveComparativeRange,
+  type ComparativeMode,
+} from '../../utils/comparativeFinancialPeriods';
 // financialReportExcel (ExcelJS) is loaded lazily only when downloading Excel
 
 type ReportType = 'trial_balance' | 'pnl' | 'balance_sheet';
@@ -46,6 +52,9 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
   const [openingTB, setOpeningTB] = useState<TrialBalanceRow[]>([]);
   const [periodTB, setPeriodTB] = useState<TrialBalanceRow[]>([]);
   const [balanceSheetData, setBalanceSheetData] = useState<TrialBalanceRow[]>([]);
+  const [comparativeTB, setComparativeTB] = useState<TrialBalanceRow[]>([]);
+  const [comparativeBSData, setComparativeBSData] = useState<TrialBalanceRow[]>([]);
+  const [compareMode, setCompareMode] = useState<ComparativeMode>('none');
   const [detailedPnL, setDetailedPnL] = useState<DetailedPnLSummary | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
 
@@ -69,7 +78,7 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
   }, []);
 
   useEffect(() => { setReportType(initialReport); }, [initialReport]);
-  useEffect(() => { loadReport(); }, [reportType, dateRange, usdRate]);
+  useEffect(() => { loadReport(); }, [reportType, dateRange, usdRate, compareMode]);
 
   useErpSyncListener(
     ['sales_invoices', 'credit_notes', 'purchases', 'vouchers', 'expenses', 'petty_cash', 'bank_transactions', 'inventory', 'material_returns'],
@@ -126,9 +135,32 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
           p_usd_rate: usdRate,
         });
         setBalanceSheetData((bsData || []) as TrialBalanceRow[]);
+
+        const compRange = resolveComparativeRange(dateRange.startDate, dateRange.endDate, compareMode);
+        if (compRange && (compareMode === 'prev_period' || compareMode === 'prev_year')) {
+          const { data: cBsData } = await supabase.rpc('get_balance_sheet', {
+            p_as_of_date: compRange.endDate,
+            p_usd_rate: usdRate,
+          });
+          setComparativeBSData((cBsData || []) as TrialBalanceRow[]);
+        } else {
+          setComparativeBSData([]);
+        }
       }
 
       if (reportType === 'pnl') {
+        const compRange = resolveComparativeRange(dateRange.startDate, dateRange.endDate, compareMode);
+        if (compRange) {
+          const { data: cTbData } = await supabase.rpc('get_trial_balance', {
+            p_start_date: compRange.startDate,
+            p_end_date: compRange.endDate,
+            p_usd_rate: usdRate,
+          });
+          setComparativeTB((cTbData || []) as TrialBalanceRow[]);
+        } else {
+          setComparativeTB([]);
+        }
+
         const { data: pnlData } = await supabase.rpc('get_pnl_summary_detailed', {
           p_start_date: dateRange.startDate,
           p_end_date: dateRange.endDate,
@@ -162,6 +194,8 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
       setOpeningTB([]);
       setPeriodTB([]);
       setBalanceSheetData([]);
+      setComparativeTB([]);
+      setComparativeBSData([]);
       setDetailedPnL(null);
       setLoadError(err?.message || 'Failed to load financial report. Please retry.');
     } finally {
@@ -172,6 +206,18 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
   const tbModel = useMemo(() => buildTrialBalanceModel(openingTB, periodTB), [openingTB, periodTB]);
   const bsModel = useMemo(() => buildBalanceSheetModel(balanceSheetData), [balanceSheetData]);
   const pnlModel = useMemo(() => buildPnLModel(periodTB), [periodTB]);
+  const compRange = useMemo(
+    () => resolveComparativeRange(dateRange.startDate, dateRange.endDate, compareMode),
+    [dateRange.startDate, dateRange.endDate, compareMode],
+  );
+  const compPnlModel = useMemo(
+    () => (compareMode !== 'none' && comparativeTB.length > 0 ? buildPnLModel(comparativeTB) : null),
+    [compareMode, comparativeTB],
+  );
+  const compBsModel = useMemo(
+    () => (compareMode !== 'none' && comparativeBSData.length > 0 ? buildBalanceSheetModel(comparativeBSData) : null),
+    [compareMode, comparativeBSData],
+  );
 
   const basisLabel = `Reporting Basis: Functional IDR (Reference USD Rate: 1 USD = Rp ${fmtAccounting(usdRate)})`;
 
@@ -240,6 +286,26 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
           />
           <span>IDR</span>
         </label>
+        {(reportType === 'pnl' || reportType === 'balance_sheet') && (
+          <>
+            <span className="text-slate-300">|</span>
+            <label className="flex items-center gap-1.5">
+              <span>Compare:</span>
+              <select
+                name="compare_mode"
+                aria-label="Compare Period"
+                value={compareMode}
+                onChange={e => setCompareMode(e.target.value as ComparativeMode)}
+                className="px-1.5 py-0.5 rounded text-[11px] bg-white border border-gray-300 text-slate-900"
+              >
+                <option value="none">None</option>
+                <option value="prev_period">Prev Period</option>
+                <option value="prev_year">Prev Year</option>
+                {reportType === 'pnl' && <option value="ytd">Current YTD</option>}
+              </select>
+            </label>
+          </>
+        )}
       </div>
       <div className="flex items-center gap-2">
         <button onClick={handlePrint} className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 rounded text-white">
@@ -469,6 +535,43 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
                 </p>
               </div>
             </div>
+            {compPnlModel && compRange && (
+              <div className="overflow-x-auto bg-white rounded border border-slate-200">
+                <table className="w-full text-xs border-collapse">
+                  <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                    <tr>
+                      <th className="px-2.5 py-1.5 text-left">P&amp;L Comparison</th>
+                      <th className="px-2.5 py-1.5 text-right">Current</th>
+                      <th className="px-2.5 py-1.5 text-right">{compRange.label}</th>
+                      <th className="px-2.5 py-1.5 text-right">Variance (Rp)</th>
+                      <th className="px-2.5 py-1.5 text-right">Variance %</th>
+                      <th className="px-2.5 py-1.5 text-right">% Rev (Cur)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[
+                      { label: 'Net Revenue', cur: pnlModel.netRevenue, prev: compPnlModel.netRevenue },
+                      { label: 'Cost of Goods Sold', cur: pnlModel.totalCOGS, prev: compPnlModel.totalCOGS },
+                      { label: 'Gross Profit', cur: pnlModel.grossProfit, prev: compPnlModel.grossProfit },
+                      { label: 'Operating Expenses', cur: pnlModel.totalOpex, prev: compPnlModel.totalOpex },
+                      { label: 'Net Profit / (Loss)', cur: pnlModel.netProfit, prev: compPnlModel.netProfit },
+                    ].map(row => {
+                      const v = computeVariance(row.cur, row.prev);
+                      return (
+                        <tr key={row.label} className="border-t border-slate-100">
+                          <td className="px-2.5 py-1 font-medium text-slate-800">{row.label}</td>
+                          <td className="px-2.5 py-1 text-right tabular-nums">{fmtAccounting(row.cur)}</td>
+                          <td className="px-2.5 py-1 text-right tabular-nums text-slate-600">{fmtAccounting(row.prev)}</td>
+                          <td className={`px-2.5 py-1 text-right tabular-nums ${v.abs < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{fmtAccounting(v.abs)}</td>
+                          <td className="px-2.5 py-1 text-right tabular-nums">{formatVariancePct(v.pct)}</td>
+                          <td className="px-2.5 py-1 text-right tabular-nums text-slate-500">{pctStr(row.cur, pnlModel.netRevenue)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
             {detailedPnL && Math.abs(detailedPnL.net_income - pnlModel.netProfit) > 1 && (
               <div className="px-3 py-1.5 bg-amber-50 border border-amber-300 rounded text-[11px] text-amber-900">
                 GL Reconciliation Notice: P&amp;L RPC Net Income ({fmtAccounting(detailedPnL.net_income, { currency: true })}) differs from Trial Balance Net Profit ({fmtAccounting(pnlModel.netProfit, { currency: true })}) by {fmtAccounting(detailedPnL.net_income - pnlModel.netProfit, { currency: true })}.
@@ -575,6 +678,40 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
           <StatementHeader title="Balance Sheet" subtitle={`As of ${fmtDate(dateRange.endDate)}`} />
 
           <div className="p-4 print:p-0 print:pt-2">
+            {compBsModel && compRange && (
+              <div className="mb-3 overflow-x-auto bg-white rounded border border-slate-200 print:hidden">
+                <table className="w-full text-xs border-collapse">
+                  <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                    <tr>
+                      <th className="px-2.5 py-1.5 text-left">Balance Sheet Comparison</th>
+                      <th className="px-2.5 py-1.5 text-right">As of {fmtDate(dateRange.endDate)}</th>
+                      <th className="px-2.5 py-1.5 text-right">As of {fmtDate(compRange.endDate)}</th>
+                      <th className="px-2.5 py-1.5 text-right">Variance (Rp)</th>
+                      <th className="px-2.5 py-1.5 text-right">Variance %</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[
+                      { label: 'Total Assets', cur: bsModel.totalAssets, prev: compBsModel.totalAssets },
+                      { label: 'Current Assets', cur: bsModel.totalCurrentAssets, prev: compBsModel.totalCurrentAssets },
+                      { label: 'Total Liabilities', cur: bsModel.totalLiabilities, prev: compBsModel.totalLiabilities },
+                      { label: 'Total Equity', cur: bsModel.totalEquity, prev: compBsModel.totalEquity },
+                    ].map(row => {
+                      const v = computeVariance(row.cur, row.prev);
+                      return (
+                        <tr key={row.label} className="border-t border-slate-100">
+                          <td className="px-2.5 py-1 font-medium text-slate-800">{row.label}</td>
+                          <td className="px-2.5 py-1 text-right tabular-nums">{fmtAccounting(row.cur)}</td>
+                          <td className="px-2.5 py-1 text-right tabular-nums text-slate-600">{fmtAccounting(row.prev)}</td>
+                          <td className={`px-2.5 py-1 text-right tabular-nums ${v.abs < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{fmtAccounting(v.abs)}</td>
+                          <td className="px-2.5 py-1 text-right tabular-nums">{formatVariancePct(v.pct)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
             <div className="grid grid-cols-1 lg:grid-cols-2 print:grid-cols-2 gap-6 print:gap-4 items-start">
               {/* LEFT COLUMN — ASSETS */}
               <div className="border border-slate-300 print:border-slate-400">

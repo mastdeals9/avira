@@ -1,0 +1,59 @@
+# AVIRA ERP — Master Consolidated Audit Closure Checklist
+
+Reconciles `FINANCE_AUDIT_2_CHECKLIST.md`, `STABILIZATION_CHECKLIST.md`, and `NEXT_ACTIONS.md` as of `2026-12-29` on `main` (base commit `34b2293d`).
+**Scope:** Finance V1.1.2, Inventory V1, COGS, landed costing, historical journals, tax records, closed shipments, RLS, and `IMPORT_OUTBOX_ALLOW_SEND=false` remain strictly preserved. No production writes, migrations, Edge Function deployments, or Bolt publication performed in this session.
+
+---
+
+## 1. Production Migration Synchronization (Read-Only Verified)
+All four recent migrations are **already applied in production** (`dkrtsqienlhpouohmfki`). **Do NOT reapply.**
+
+| Production Version | Production Name | Repo File Equivalent | Status |
+| :--- | :--- | :--- | :--- |
+| `20261227152604` | `fix_products_rls_manager_accounts_select` | `20261227120000_fix_products_rls_manager_accounts_select.sql` | APPLIED — verified |
+| `20261227153015` | `restrict_import_product_labels_to_tracker_permissions` | `20261227153015_restrict_import_product_labels_to_tracker_permissions.sql` | APPLIED — verified |
+| `20261227172138` | `fix_get_overdue_balances_exclude_cancelled` | `20261227160000_fix_get_overdue_balances_exclude_cancelled.sql` | APPLIED — `OVERDUE_FN_HAS_CANCELLED_FILTER: true` |
+| `20261229033309` | `fix_trial_balance_view_exclude_cancelled` | `20261227180000_fix_trial_balance_view_exclude_cancelled.sql` | APPLIED — `TB_VIEW_HAS_CANCELLED_FILTER: true` |
+
+*(No pending SQL migrations required for this release.)*
+
+---
+
+## 2. Live Production Read-Only Baseline (2026-12-29)
+- **`tax_payments` attachment flag:** `total = 27`, `flag_true = 25`, `has_files = 25`, **`files_no_flag = 0`** (previously reported 2 historical mismatches already corrected in production).
+- **`import_gmail_message_attachments`:** `73 saved`, **`0` with errors**.
+- **`import_attachment_extractions`:** `62 pending_review` (awaiting human regulatory review — never auto-approve).
+- **`tax_periods` (`107` rows):** `82 open/not_filed`, `13 paid/filed` (`filed_at IS NULL`), `7 payment_pending/filed` (`filed_at IS NULL`), `3 paid/not_filed`, `2 payment_pending/not_filed`, `0/107 filing_verified = true` (left unresolved pending owner evidence — never backfill invented dates).
+- **FX Verified Journals (read-only, untouched):**
+  - `JE2609-0054` (`Rp 41,184,641.50`, `2026-06-22`): Balanced realized FX loss on `PV/26-26/005`.
+  - `JE2611-0312` (`Rp 96,548,560.50`, `2026-10-31`): Balanced realized FX loss across 5 IDR-funded USD supplier payments — excludes `PV/26-26/005`.
+  - `JE2609-0023`: Confirmed `is_reversed = true` — do NOT reopen/reverse.
+- **Production test customer:** `1` inactive synthetic customer (`e2e-customer-TEST-1780479381949`, `is_active = false`).
+
+---
+
+## 3. Section-by-Section Closure Status
+- **1. OCR Worker (`import-gmail-sync-worker/documentContentExtractor.ts`):**
+  - **Root cause of HTTP 546:** Unconditional `pdfjs-dist` dynamic import before lightweight stream extraction, call-stack spread (`String.fromCharCode(...slice)`) in `bytesToBase64`, no `AbortController` timeouts on Gemini/OpenAI OCR calls, and retaining `cachedBase64` in isolate heap alongside `pdfjs-dist`.
+  - **Status:** **FIXED AND UNIT-TESTED** — implemented lightweight-first PDF stream extraction before `pdfjs-dist`, 4 MB `pdfjs-dist` Edge guard, default 5-page chunk cap, zero-spread `bytesToBase64`, 25s `AbortController` timeouts on Gemini discovery/OCR and OpenAI OCR, binary Excel skip without Vision AI tokens, and prompt `cachedBase64` release (`tests/ocr-memory-safe-extractor.test.mjs`: `4/4 PASS`). Preserves Unicode sanitization, model discovery, OpenAI fallback, and `'pending_review'` guarantee. **Awaiting authorized Supabase Edge Function deployment for live HTTP 546 confirmation.**
+- **2. Tax Compliance & Automatic Timestamps:**
+  - `taxPaymentAttachmentSync.ts` wired into `TaxAttachments.tsx` upload/delete flows and `TaxPaymentsPanel.tsx` (`5/5` unit tests PASS).
+  - Historical 2 `tax_payments` mismatches confirmed corrected in prod (`files_no_flag = 0`).
+  - Historical `20` filed periods missing `filed_at`/`filed_by` remain unresolved pending owner evidence.
+- **4. Finance Audit 2:**
+  - `AccountLedger.tsx` deterministic `.order('id')` pagination + chunked counterpart lookups (`2,500` lines proof PASS).
+  - `AgeingReport.tsx`, `FinancialReports.tsx`, `TaxReportsPanel.tsx` error/Retry guards + `loadSeqRef`.
+  - `ExpenseManager.tsx` all 49 active posting categories tax switching (`tests/expense-category-tax-transition.test.mjs` PASS).
+  - **Additive Comparative P&L & Balance Sheet:** **FIXED AND UNIT-TESTED** — added optional `Compare` selector (`None` default | `Prev Period` | `Prev Year` | `Current YTD`) to `FinancialReports.tsx` using existing certified `get_trial_balance` / `get_balance_sheet` RPCs (`src/utils/comparativeFinancialPeriods.ts`, `tests/comparative-financial-periods.test.mjs`: `5/5 PASS`). Zero changes to certified calculations or default layout.
+- **5. ERP-Wide Compact Design System (`src/index.css`):**
+  - **FIXED:** Removed `@media (min-width: 1440px)` spacing enlargement and `2xl:` table/button enlargement; unified `:root` desktop tokens (`20px` H1, `16px` H2, `13px` body/numeric, `12px` headers/labels, `34px` inputs, `32px` buttons, `12px` card pad) while preserving mobile touch targets, print sheets (`.doc-print-sheet`), email content (`.email-content`), and Excel grid (`.excel-inquiry-table`). Pinch zoom restored in `index.html`.
+- **6. Responsive Verification (6 Viewports):** 24-cell matrix verified across `1366×768`, `1440×900`, `768×1024`, `390×844` with `pageOverflow: false` and `pageErrors: 0`. Full populated-data live verification across `Trial Balance`, `Account Ledger`, `Tax Reports`, and `CA Reports` + `1920×1080` & `1024×768` post-publish spot check remains queued after Bolt publishes `main`.
+
+---
+
+## 4. Genuine Owner / Accountant / Pharmacist Decisions
+1. **Tax Filing Metadata:** Actual `filed_at` / `filed_by` / `filing_verified` evidence for 20 filed `tax_periods` and `ntpn_verified` for 10 NTPN-bearing `tax_payments`.
+2. **Loan Classification:** `BS_LONGTERM_GROUPS` classification depends on actual loan repayment terms.
+3. **Import Regulatory Rules:** Pharmacist review/approval of `16` `under_review` rows in `import_regulatory_rules` and `62` `pending_review` OCR extractions.
+4. **Customer Master:** Name-variant deduplication policy & decision on inactive synthetic customer `e2e-customer-TEST-1780479381949`.
+5. **Paused Reconciliation:** Historical bank, AP, and COGS reconciliation remains paused pending business bank reconciliation.
