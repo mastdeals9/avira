@@ -115,7 +115,18 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - Excluded Internal Transfers: **`18`** (`Rp 293,622,000.00` gross volume)
   - Expected Closing Cash: `Rp 601,988,386.62` vs GL Closing Cash: `Rp 601,988,386.61` (**`reconciliationDiff = Rp -0.01`**, `isReconciled: true`, **`0` unclassified items**)
 - **Historical AR/AP SQL Proposal Fixed Against Live Schema:** Updated `supabase/proposals/20261229_historical_ar_ap_point_in_time.sql` to use `rv.is_posted = true`, `pv.is_posted = true + pv.status`, `va.status`, and `COALESCE(cn.sales_invoice_id, cn.original_invoice_id)`. **NOT applied to production.**
-- **Local QA Status:** `DOCKER_DOWN` — Docker Desktop must be started locally before running live DB write/rollback suites and populated 5-viewport Playwright internal-overflow measurements.
+- **Historical AR/AP SQL Proposal — Local Postgres Proof (`127.0.0.1:54322`, `ROLLBACK`, real triggers enabled):**
+  - `ALL_HIST_AR_SQL_ASSERTIONS_PASSED` (`post_sales_invoice_journal()`, `_sec_check_finance_role()`, `prevent_receipt_allocation_overpayment()`, `recalculate_invoice_payment_status()` all active):
+    - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
+    - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
+    - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).
+    - Privileges verified: `anonExecAr = false`, `anonExecAp = false`, `authExecAr = true`.
+  - Proposal file: `supabase/proposals/20261229_historical_ar_ap_point_in_time.sql` (**NOT applied to production** pending owner review).
+- **Authenticated 55-Cell Playwright 5-Viewport Matrix (`11` Finance routes × `5` viewports, local QA `127.0.0.1:5173`):**
+  - **`totalChecks = 55`, `anyPageOverflow = false`, `anyError = false`**.
+  - **`1920×1080`, `1440×900`, `1366×768`:** **`0px` internal table overflow** across ALL `11/11` routes (`cash-flow`, `trial-balance`, `profit-and-loss`, `balance-sheet`, `ledger`, `journal-register`, `party-ledger`, `receivables`, `payables`, `fx-report`, `integrity-monitor`).
+  - **`1024×768`:** `0px` on `10/11` routes; `journal-register` `91px` contained inside `.overflow-x-auto`.
+  - **`390×844`:** `0px` page overflow across all `11/11` routes; wide multi-column tables scroll horizontally inside `.overflow-x-auto` (`trial-balance`: `160px`, `journal-register`: `489px`, `payables`: `23px`, `fx-report`: `386px`) with sticky left identifying column.
 - **Regression Gate:** `46/46` unit/regression tests PASS, ESLint (`--quiet`) 0 errors, `npm run typecheck` PASS, `npm run build` PASS.
 
 ## 4. Genuine Owner / Accountant / Pharmacist Decisions
