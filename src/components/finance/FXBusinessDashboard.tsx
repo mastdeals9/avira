@@ -637,7 +637,7 @@ export function FXBusinessDashboard({
       setUnmatchedPiExposures(unmatchedList);
 
       // 8. Fetch period-scoped COGS true-up allocations & approved Credit Note returns for canonical COGS/Revenue reconciliation
-      const [trueupRes, cnRes] = await Promise.all([
+      const [trueupRes, cnRes, cnCogsGlRes] = await Promise.all([
         fetchAllPages<any>((from, to) =>
           supabase
             .from('cogs_trueup_allocations')
@@ -653,23 +653,36 @@ export function FXBusinessDashboard({
         fetchAllPages<any>((from, to) =>
           supabase
             .from('credit_notes')
-            .select('id, subtotal, credit_note_date, status, credit_note_items(quantity, return_cogs_total)')
+            .select('id, subtotal, credit_note_date, status')
             .eq('status', 'approved')
             .gte('credit_note_date', startDate)
             .lte('credit_note_date', endDate)
             .order('id', { ascending: true })
             .range(from, to)
         ),
+        // Authoritative returned COGS source: posted active GL 5100 lines for credit notes.
+        // Never substitute 0 or selling price for missing cost information.
+        fetchAllPages<any>((from, to) =>
+          supabase
+            .from('journal_entry_lines')
+            .select('id, debit, credit, journal_entries!inner(entry_date, source_module, is_posted, is_reversed, is_cancelled), chart_of_accounts!inner(code)')
+            .eq('chart_of_accounts.code', '5100')
+            .in('journal_entries.source_module', ['credit_note_cogs', 'credit_note_cogs_adjustment'])
+            .gte('journal_entries.entry_date', startDate)
+            .lte('journal_entries.entry_date', endDate)
+            .eq('journal_entries.is_posted', true)
+            .eq('journal_entries.is_reversed', false)
+            .eq('journal_entries.is_cancelled', false)
+            .order('id', { ascending: true })
+            .range(from, to)
+        ),
       ]);
       const trueupSum = Math.round(trueupRes.reduce((s: number, r: any) => s + Number(r.allocated_amount || 0), 0) * 100) / 100;
-      let retRevSum = 0;
-      let retCogsSum = 0;
-      for (const cn of cnRes) {
-        retRevSum += Number(cn.subtotal || 0);
-        for (const cni of cn.credit_note_items || []) {
-          retCogsSum += Number(cni.return_cogs_total || 0);
-        }
-      }
+      const retRevSum = cnRes.reduce((s: number, cn: any) => s + Number(cn.subtotal || 0), 0);
+      const retCogsSum = cnCogsGlRes.reduce(
+        (s: number, line: any) => s + (Number(line.credit || 0) - Number(line.debit || 0)),
+        0
+      );
       setCogsTrueupIdr(trueupSum);
       setSalesReturnsIdr(Math.round(retRevSum * 100) / 100);
       setReturnCogsReversalIdr(Math.round(retCogsSum * 100) / 100);

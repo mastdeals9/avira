@@ -158,7 +158,7 @@ export function Customer360Panel({
       try {
         const { data: inqs } = await supabase
           .from('crm_inquiries')
-          .select('id, inquiry_number, status, pipeline_status, estimated_value, target_close_date, probability_percent')
+          .select('id, inquiry_number, status, pipeline_status, estimated_value, delivery_date_expected, next_follow_up')
           .eq('customer_id', cid)
           .order('created_at', { ascending: false });
 
@@ -169,12 +169,13 @@ export function Customer360Panel({
             ? topInq.pipeline_status.replace(/_/g, ' ')
             : (topInq.status ? topInq.status.charAt(0).toUpperCase() + topInq.status.slice(1) : 'Qualified');
 
+          const targetDate = topInq.delivery_date_expected || topInq.next_follow_up;
           let dateStr = '—';
-          if (topInq.target_close_date) {
+          if (targetDate) {
             try {
-              dateStr = new Date(topInq.target_close_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+              dateStr = new Date(targetDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
             } catch {
-              dateStr = topInq.target_close_date;
+              dateStr = targetDate;
             }
           }
 
@@ -182,7 +183,7 @@ export function Customer360Panel({
             dealSize: totalVal > 0 ? `Rp ${totalVal.toLocaleString('id-ID')}` : (topInq.estimated_value ? `Rp ${Number(topInq.estimated_value).toLocaleString('id-ID')}` : 'Rp 0'),
             stage: stageFormatted,
             closeDate: dateStr,
-            probability: topInq.probability_percent ?? 70,
+            probability: null,
           });
         } else {
           setDealMetrics({

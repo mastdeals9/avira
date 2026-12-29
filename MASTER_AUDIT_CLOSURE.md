@@ -60,6 +60,20 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 
 ---
 
+## 5. Independent Live Audit Rectification (2026-12-29)
+- **Fixed Production Query Errors (verified against live schema, `tests/production-query-contracts.test.mjs`: `3/3 PASS`):**
+  1. `FXBusinessDashboard.tsx`: Replaced nonexistent `credit_note_items.return_cogs_total` with authoritative posted active **GL `5100` `journal_entry_lines`** (`source_module IN ('credit_note_cogs', 'credit_note_cogs_adjustment')`, `is_posted = true`, `is_reversed = false`, `is_cancelled = false`). Live read-only prod proof: `credit_note_cogs` = `Rp 1,727,493.25` (3 entries), `credit_note_cogs_adjustment` = `Rp -1,200.24` (3 entries), net = **`Rp 1,726,293.01`**. Never substitutes zero or selling price.
+  2. `Customer360Panel.tsx`: Removed nonexistent `crm_inquiries.target_close_date` and `probability_percent` (no fabricated `70%` default); now reads `delivery_date_expected` / `next_follow_up`.
+  3. `ImportShipmentsPanel.tsx`: Replaced nonexistent `import_courier_packages.received_date` with `actual_delivery_date`.
+  4. `kunal_ai_email_reviews`: Confirmed table **exists** in prod with least-privilege RLS (`current_user_can_access_internal_pricing()`, Kunal-only). Zero RLS weakening performed.
+- **Internal Table Overflow Compacting:**
+  - Tightened `AccountLedger.tsx` (`Counterpart` `max-w-[160px]`, `Narration` `max-w-[180px]` with `title` tooltips, `tabular-nums`).
+  - Tightened `JournalEntryViewerEnhanced.tsx` (`Debit/Credit Account` `max-w-[140px]`, `Narration` `max-w-[160px]`, sticky right `Actions` header, `text-[11px]` compact headers).
+  - Remaining screens still needing populated live overflow re-measurement (`1366`/`1440`/`1920`/`1024`/`390`): `FXReport`, `SalesOrders`, `DocumentBankPage`, `ReceivablesManager`.
+- **OCR HTTP 546 Architectural Finding (Open Blocker):**
+  - Production worker **version 13** still returned **HTTP 546** on `KASCERT HALAL CERTIFICATE 2026 (1).pdf` (`642,935` bytes); **18** rows remain queued.
+  - Because `supabase functions list` returns **HTTP 403** locally and Edge isolates continue hitting HTTP 546 even on a 643 KB PDF, **moving scanned PDF OCR out of Supabase Edge isolates to an external worker (e.g., Node/Cloud Run/background job using Gemini Files API)** is recommended for permanent closure — including the `10.88 MB` `E0000290 2627 BUYER DOCS.pdf`. **Do not claim OCR closure without live extracted text.**
+
 ## 4. Genuine Owner / Accountant / Pharmacist Decisions
 1. **Tax Filing Metadata:** Actual `filed_at` / `filed_by` / `filing_verified` evidence for 20 filed `tax_periods` and `ntpn_verified` for 10 NTPN-bearing `tax_payments`.
 2. **Loan Classification:** `BS_LONGTERM_GROUPS` classification depends on actual loan repayment terms.

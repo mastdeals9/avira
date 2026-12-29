@@ -562,11 +562,11 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
                     <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-700 uppercase">Date</th>
                     <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-700 uppercase">Voucher No</th>
                     <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-700 uppercase">Type</th>
-                    <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-700 uppercase">Counterpart</th>
+                    <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-700 uppercase max-w-[160px]">Counterpart</th>
                     <th className="px-1.5 py-1 text-right text-xs font-medium text-gray-700 uppercase">Debit</th>
                     <th className="px-1.5 py-1 text-right text-xs font-medium text-gray-700 uppercase">Credit</th>
                     <th className="px-1.5 py-1 text-right text-xs font-medium text-gray-700 uppercase">Balance</th>
-                    <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-700 uppercase">Narration</th>
+                    <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-700 uppercase max-w-[180px]">Narration</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-200 bg-white">
@@ -587,16 +587,16 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
                           {sourceLabel(line.source_module)}
                         </span>
                       </td>
-                      <td className="px-1.5 py-1 text-gray-600 text-xs max-w-xs truncate" title={line.counterpart}>
+                      <td className="px-1.5 py-1 text-gray-600 text-xs max-w-[160px] truncate" title={line.counterpart}>
                         {line.counterpart}
                       </td>
-                      <td className="px-1.5 py-1 text-right whitespace-nowrap text-blue-600">
+                      <td className="px-1.5 py-1 text-right whitespace-nowrap tabular-nums text-blue-600">
                         {line.debit > 0 ? formatCurrency(line.debit, displayCurrency) : ''}
                       </td>
-                      <td className="px-1.5 py-1 text-right whitespace-nowrap text-green-600">
+                      <td className="px-1.5 py-1 text-right whitespace-nowrap tabular-nums text-green-600">
                         {line.credit > 0 ? formatCurrency(line.credit, displayCurrency) : ''}
                       </td>
-                      <td className="px-1.5 py-1 text-right whitespace-nowrap font-medium font-mono">
+                      <td className="px-1.5 py-1 text-right whitespace-nowrap font-medium font-mono tabular-nums">
                         <span className={line.balance >= 0 ? 'text-green-700' : 'text-red-700'}>
                           {formatCurrency(Math.abs(line.balance), displayCurrency)}
                         </span>
@@ -606,7 +606,7 @@ export function AccountLedger({ initialCode, onCodeConsumed, onOpenJournal }: Ac
                           </span>
                         )}
                       </td>
-                      <td className="px-1.5 py-1 text-gray-600 text-xs max-w-xs truncate">
+                      <td className="px-1.5 py-1 text-gray-600 text-xs max-w-[180px] truncate" title={line.description || line.reference_number || '-'}>
                         {line.description || line.reference_number || '-'}
                       </td>
                     </tr>

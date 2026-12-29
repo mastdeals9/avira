@@ -151,7 +151,7 @@ interface CourierPackageRow {
   courier_name: string | null;
   tracking_number: string | null;
   dispatch_date: string | null;
-  received_date: string | null;
+  actual_delivery_date: string | null;
   status: string | null;
 }
 
@@ -445,7 +445,7 @@ export function ImportShipmentsPanel({
           .eq('shipment_id', shipment.id),
         supabase
           .from('import_courier_packages')
-          .select('id, courier_name, tracking_number, dispatch_date, received_date, status')
+          .select('id, courier_name, tracking_number, dispatch_date, actual_delivery_date, status')
           .eq('shipment_id', shipment.id)
           .order('created_at', { ascending: false }),
         supabase

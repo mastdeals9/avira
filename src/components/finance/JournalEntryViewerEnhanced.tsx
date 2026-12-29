@@ -837,18 +837,18 @@ export function JournalEntryViewerEnhanced({
       {/* Journal Voucher View (Tally Style) - One row per voucher */}
       <div className="bg-white rounded border border-gray-200 overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full text-xs">
             <thead className="bg-gray-50 sticky top-0">
               <tr>
-                <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-r">Date</th>
-                <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-r">Type</th>
-                <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-r">{t.finance.journalNumber}</th>
-                <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-r">{t.finance.journalSourceDocument}</th>
-                <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-r">Debit Account</th>
-                <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-r">Credit Account</th>
-                <th className="px-1.5 py-1 text-right text-xs font-medium text-gray-500 uppercase tracking-wider border-r">Amount</th>
-                <th className="px-1.5 py-1 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-r">Narration</th>
-                <th className="px-1.5 py-1 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+                <th className="px-1.5 py-1 text-left text-[11px] font-semibold text-gray-600 uppercase border-r">Date</th>
+                <th className="px-1.5 py-1 text-left text-[11px] font-semibold text-gray-600 uppercase border-r">Type</th>
+                <th className="px-1.5 py-1 text-left text-[11px] font-semibold text-gray-600 uppercase border-r">{t.finance.journalNumber}</th>
+                <th className="px-1.5 py-1 text-left text-[11px] font-semibold text-gray-600 uppercase border-r">{t.finance.journalSourceDocument}</th>
+                <th className="px-1.5 py-1 text-left text-[11px] font-semibold text-gray-600 uppercase border-r max-w-[140px]">Debit Account</th>
+                <th className="px-1.5 py-1 text-left text-[11px] font-semibold text-gray-600 uppercase border-r max-w-[140px]">Credit Account</th>
+                <th className="px-1.5 py-1 text-right text-[11px] font-semibold text-gray-600 uppercase border-r">Amount</th>
+                <th className="px-1.5 py-1 text-left text-[11px] font-semibold text-gray-600 uppercase border-r max-w-[160px]">Narration</th>
+                <th className="px-1.5 py-1 text-center text-[11px] font-semibold text-gray-600 uppercase sticky right-0 bg-gray-50">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 bg-white">
