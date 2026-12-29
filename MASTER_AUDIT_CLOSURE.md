@@ -127,6 +127,15 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - **`1920×1080`, `1440×900`, `1366×768`:** **`0px` internal table overflow** across ALL `11/11` routes (`cash-flow`, `trial-balance`, `profit-and-loss`, `balance-sheet`, `ledger`, `journal-register`, `party-ledger`, `receivables`, `payables`, `fx-report`, `integrity-monitor`).
   - **`1024×768`:** `0px` on `10/11` routes; `journal-register` `91px` contained inside `.overflow-x-auto`.
   - **`390×844`:** `0px` page overflow across all `11/11` routes; wide multi-column tables scroll horizontally inside `.overflow-x-auto` (`trial-balance`: `160px`, `journal-register`: `489px`, `payables`: `23px`, `fx-report`: `386px`) with sticky left identifying column.
+- **Historical AP SQL Proof (`127.0.0.1:54322`, `ROLLBACK`, real triggers enabled):**
+  - `ALL_HIST_AP_SQL_ASSERTIONS_PASSED`:
+    - `2026-11-30`: `QA-HIST-AP-USD = USD 10,000`, `QA-HIST-AP-REV = USD 2,000`, `QA-HIST-AP-CANC` excluded.
+    - `2026-12-10`: `QA-HIST-AP-USD = USD 6,000` (after partial `$4,000` payment `2026-12-05`), `QA-HIST-AP-REV = USD 2,000` (cancelled `$2,000` voucher/allocation `2026-12-06` ignored).
+    - `2026-12-20`: `QA-HIST-AP-USD` excluded (after final `$6,000` payment `2026-12-15`).
+  - Security verified: `prosecdef = false` (`SECURITY INVOKER` — inherits all existing Finance RLS policies), `anon_exec = false`, `auth_exec = true`.
+  - Validated migration prepared for independent approval at **`supabase/migrations/20261229180000_historical_ar_ap_point_in_time.sql`** (**NOT applied to production**).
+- **Finance UI Integration (`AgeingReport.tsx`):** Added opt-in **`Historical point-in-time`** checkbox calling `get_historical_ar_balances(p_as_of_date)` with explicit amber fallback notice if RPC is not yet deployed in production. Default current-open workflow preserved unchanged.
+- **Populated-Table Honesty Note (55-cell Playwright Matrix):** In the local QA synthetic database, `trial-balance` (`1` table), `profit-and-loss` (`1` table), `balance-sheet` (`2` tables), `journal-register` (`1` table), `payables` (`1` table), `fx-report` (`2` tables), and `integrity-monitor` (`1` table) rendered real DOM tables; `cash-flow`, `ledger`, `party-ledger`, and `receivables` had `0` rendered tables in the sparse local fixture (`0` errors, `0` page overflow on all 55 cells). Full multi-row production-density table visual verification should be spot-checked after Bolt publishes `main`.
 - **Regression Gate:** `46/46` unit/regression tests PASS, ESLint (`--quiet`) 0 errors, `npm run typecheck` PASS, `npm run build` PASS.
 
 ## 4. Genuine Owner / Accountant / Pharmacist Decisions

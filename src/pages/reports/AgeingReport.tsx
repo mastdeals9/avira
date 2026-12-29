@@ -49,6 +49,8 @@ export function AgeingReport() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
   const [asOfDate, setAsOfDate] = useState(dateRange.endDate);
+  const [historicalMode, setHistoricalMode] = useState(false);
+  const [historicalNotice, setHistoricalNotice] = useState<string | null>(null);
   const [expandedCustomers, setExpandedCustomers] = useState<Set<string>>(new Set());
   const [reminderModal, setReminderModal] = useState<ReminderModal | null>(null);
   const [taskModal, setTaskModal] = useState<TaskModal | null>(null);
@@ -62,7 +64,7 @@ export function AgeingReport() {
 
   useEffect(() => {
     loadAgeingData();
-  }, [asOfDate]);
+  }, [asOfDate, historicalMode]);
 
   // Keep the dedicated ageing report aligned with Finance's global reporting
   // period when the user changes the end date. The local control remains
@@ -87,6 +89,62 @@ export function AgeingReport() {
     try {
       setLoading(true);
       setLoadError(null);
+      setHistoricalNotice(null);
+
+      if (historicalMode) {
+        const { data: histRows, error: histErr } = await supabase.rpc('get_historical_ar_balances', {
+          p_as_of_date: asOfDate,
+        });
+        if (histErr) {
+          setHistoricalNotice(
+            'Historical point-in-time RPC is not yet deployed in this database. Showing current open balances issued on or before the selected date.'
+          );
+        } else {
+          const grouped = new Map<string, CustomerAgeing>();
+          for (const r of (histRows || []) as Array<{
+            invoice_id: string;
+            invoice_number: string;
+            customer_id: string;
+            invoice_date: string;
+            due_date: string;
+            invoice_total: number;
+            paid_to_date: number;
+            credited_to_date: number;
+            historical_balance: number;
+            days_overdue: number;
+          }>) {
+            const bal = Number(r.historical_balance || 0);
+            if (bal <= 0.01) continue;
+            const existing = grouped.get(r.customer_id) || {
+              customer_id: r.customer_id,
+              customer_name: r.customer_id,
+              customer_email: '',
+              customer_phone: '',
+              total_outstanding: 0,
+              invoice_count: 0,
+              oldest_overdue_days: 0,
+              invoices: [],
+            };
+            existing.total_outstanding += bal;
+            existing.invoice_count += 1;
+            existing.oldest_overdue_days = Math.max(existing.oldest_overdue_days, Number(r.days_overdue || 0));
+            existing.invoices.push({
+              id: r.invoice_id,
+              invoice_number: r.invoice_number,
+              invoice_date: r.invoice_date,
+              due_date: r.due_date,
+              total_amount: Number(r.invoice_total || 0),
+              paid_amount: Number(r.paid_to_date || 0) + Number(r.credited_to_date || 0),
+              balance: bal,
+              days_overdue: Number(r.days_overdue || 0),
+            });
+            grouped.set(r.customer_id, existing);
+          }
+          if (seq !== loadSeqRef.current) return;
+          setAgeingData(Array.from(grouped.values()).sort((a, b) => b.total_outstanding - a.total_outstanding));
+          return;
+        }
+      }
 
       const { data: invoices, error } = await supabase
         .from('sales_invoices')
@@ -365,14 +423,23 @@ export function AgeingReport() {
     <div className="space-y-4">
       {/* Header */}
       <div className="flex min-h-14 flex-wrap items-center justify-between gap-3 bg-white rounded-lg border border-gray-200 px-4 py-3">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="text-xs font-medium text-gray-700">As of:</div>
           <input name="as_of_date" aria-label="As Of Date"
             type="date"
             value={asOfDate}
             onChange={(e) => setAsOfDate(e.target.value)}
-            className="h-10 border border-gray-300 rounded-md px-3 text-sm focus:ring-1 focus:ring-blue-500"
+            className="h-8 border border-gray-300 rounded-md px-2.5 text-xs focus:ring-1 focus:ring-blue-500"
           />
+          <label className="inline-flex items-center gap-1.5 text-xs text-gray-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={historicalMode}
+              onChange={(e) => setHistoricalMode(e.target.checked)}
+              className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span>Historical point-in-time</span>
+          </label>
         </div>
         <button
           onClick={exportToCSV}
@@ -383,6 +450,12 @@ export function AgeingReport() {
           {t('export_csv', 'Export CSV')}
         </button>
       </div>
+
+      {historicalNotice && (
+        <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-900">
+          {historicalNotice}
+        </div>
+      )}
 
       {loadError && (
         <div className="bg-red-50 border border-red-200 rounded-lg p-3 flex items-center justify-between gap-3 text-xs text-red-800">
