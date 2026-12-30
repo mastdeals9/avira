@@ -386,32 +386,57 @@ async function fetchReport(id: ReportId, startDate: string, endDate: string): Pr
         }));
     }
     case 'monthly_summary': {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('vw_monthly_tax_summary')
         .select('*')
         .gte('month', startDate.slice(0, 7))
         .lte('month', endDate.slice(0, 7))
         .order('month', { ascending: false });
-      return (data ?? []) as Row[];
+      if (error) throw error;
+      const LABEL_MAP: Record<string, string> = {
+        month: 'Period',
+        fiscal_year: 'Fiscal Year',
+        period_month: 'Period Month',
+        period_label: 'Period',
+        input_ppn: 'Input PPN (Rp)',
+        output_ppn: 'Output PPN (Rp)',
+        net_ppn: 'Net PPN (Rp)',
+        ppn_payable: 'PPN Payable (Rp)',
+        pph_total: 'PPh Total (Rp)',
+        total_tax: 'Total Tax (Rp)',
+      };
+      return ((data ?? []) as Row[]).map(raw => {
+        const out: Row = {};
+        for (const [k, v] of Object.entries(raw)) {
+          if (k === 'fiscal_year' || k === 'period_month') continue;
+          const label = LABEL_MAP[k] || k.replace(/_/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase());
+          out[label] = k === 'month' && typeof v === 'string' && /^\d{4}-\d{2}$/.test(v)
+            ? formatFinancePeriodValue(v)
+            : v;
+        }
+        return out;
+      });
     }
     case 'faktur_register': {
-      if (ppnPeriodIds.length === 0) return [];
-      const { data } = await supabase
+      let query = supabase
         .from('faktur_pajak')
         .select('faktur_number, issue_date, tax_period_id, status, dpp_amount, ppn_amount, reported_at, sales_invoice:sales_invoice_id(invoice_number, customer:customer_id(company_name, npwp))')
-        .in('tax_period_id', ppnPeriodIds)
         .order('issue_date', { ascending: false });
+      // Include Faktur Pajak records whose tax_period_id is NULL by falling back to issue_date range
+      query = ppnPeriodIds.length > 0
+        ? query.or(`tax_period_id.in.(${ppnPeriodIds.join(',')}),and(tax_period_id.is.null,issue_date.gte.${startDate},issue_date.lte.${endDate})`)
+        : query.is('tax_period_id', null).gte('issue_date', startDate).lte('issue_date', endDate);
+      const { data, error } = await query;
+      if (error) throw error;
       return ((data ?? []) as Array<Record<string, unknown>>).map(r => {
         const inv = r.sales_invoice as { invoice_number?: string; customer?: { company_name?: string; npwp?: string } } | null;
         const cust = inv?.customer;
-        const custDisplay = cust
-          ? (cust.company_name || '')
-          : '';
         return {
           'Faktur Number':  r.faktur_number as string,
           'Issue Date':     r.issue_date as string,
+          'Period Link':    r.tax_period_id ? 'Assigned' : 'Unassigned Period',
           'Invoice #':      inv?.invoice_number ?? '',
-          'Customer':       custDisplay,
+          'Customer':       cust?.company_name || '',
           'NPWP':           cust?.npwp ?? '',
           'DPP (Rp)':       Number(r.dpp_amount ?? 0),
           'PPN (Rp)':       Number(r.ppn_amount ?? 0),
