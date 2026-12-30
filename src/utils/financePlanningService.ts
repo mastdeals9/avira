@@ -46,6 +46,13 @@ export interface GlAccountActual {
   ytdAmountIdr: number;
 }
 
+export interface MissingFxException {
+  source: 'purchase_invoice' | 'purchase_order' | 'finance_expense';
+  reference: string;
+  currency: string;
+  amount: number;
+}
+
 export interface LiveCashForecastSources {
   asOfDate: string;
   arOutstandingIdr: number;
@@ -54,12 +61,16 @@ export interface LiveCashForecastSources {
   apInvoiceCount: number;
   openExpensesIdr: number;
   openExpenseCount: number;
+  expenseWithholdingDeductedIdr: number;
   openTaxLiabilityIdr: number;
   openTaxPeriodCount: number;
+  taxPaymentsDeductedIdr: number;
   committedPoNetIdr: number;
   committedPoCount: number;
   deductedInvoicedPoIdr: number;
   netProjectedIdr: number;
+  missingFxExceptions: MissingFxException[];
+  hasIncompleteTotals: boolean;
   warnings: string[];
 }
 
@@ -71,6 +82,44 @@ export interface CloseSourceSignatures {
   accruals: string;
   taxFaktur: string;
   tbFs: string;
+}
+
+const PAGE_SIZE = 1000;
+
+/**
+ * Deterministic paginated reader that eliminates silent Supabase 1,000-row truncation.
+ */
+async function readAllRows<T>(
+  buildPageQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>,
+): Promise<T[]> {
+  const all: T[] = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await buildPageQuery(from, from + PAGE_SIZE - 1);
+    if (error) throw error;
+    const chunk = (data ?? []) as T[];
+    all.push(...chunk);
+    if (chunk.length < PAGE_SIZE) break;
+    from += PAGE_SIZE;
+  }
+  return all;
+}
+
+/**
+ * Strict FX conversion: ONLY IDR may use rate 1.
+ * Any foreign currency missing a valid positive exchange rate returns null so callers
+ * record a visible exception instead of fabricating a misleading 1:1 IDR total.
+ */
+export function convertToIdrStrict(
+  amount: number,
+  currency: string | null | undefined,
+  exchangeRate: number | null | undefined,
+): number | null {
+  const cur = String(currency ?? 'IDR').trim().toUpperCase();
+  if (cur === 'IDR') return amount;
+  const fx = Number(exchangeRate);
+  if (!Number.isFinite(fx) || fx <= 0) return null;
+  return amount * fx;
 }
 
 export function isPlanningSchemaMissingError(err: unknown): boolean {
@@ -98,8 +147,8 @@ function monthBounds(periodMonth: string): { yearStart: string; monthStart: stri
 }
 
 /**
- * Loads all persisted rows from the 6 proposed planning tables.
- * Throws cleanly if the schema is missing or RLS denies access — never falls back to localStorage.
+ * Loads all persisted rows from the 6 proposed planning tables + audit log.
+ * Throws cleanly if the schema is missing or RLS denies access — zero localStorage fallback.
  */
 export async function loadAllPlanningData(periodMonth: string): Promise<{
   rows: PersistedPlanningRow[];
@@ -483,11 +532,9 @@ export async function upsertCloseItemWithConcurrency(
 export async function fetchGlActualsByAccount(periodMonth: string): Promise<GlAccountActual[]> {
   const { yearStart, monthStart, monthEnd } = monthBounds(periodMonth);
   const byCode = new Map<string, GlAccountActual>();
-  let from = 0;
-  const pageSize = 1000;
 
-  while (true) {
-    const { data, error } = await supabase
+  const rows = await readAllRows<any>((from, to) =>
+    supabase
       .from('journal_entry_lines')
       .select('id, debit, credit, journal_entries!inner(entry_date, is_posted, is_reversed, is_cancelled), chart_of_accounts!inner(code, name, account_type)')
       .gte('journal_entries.entry_date', yearStart)
@@ -496,36 +543,31 @@ export async function fetchGlActualsByAccount(periodMonth: string): Promise<GlAc
       .eq('journal_entries.is_reversed', false)
       .eq('journal_entries.is_cancelled', false)
       .order('id', { ascending: true })
-      .range(from, from + pageSize - 1);
-    if (error) throw error;
+      .range(from, to),
+  );
 
-    const rows = (data ?? []) as any[];
-    for (const r of rows) {
-      const je = Array.isArray(r.journal_entries) ? r.journal_entries[0] : r.journal_entries;
-      const coa = Array.isArray(r.chart_of_accounts) ? r.chart_of_accounts[0] : r.chart_of_accounts;
-      if (!je || !coa) continue;
-      const code = String(coa.code ?? '');
-      const type = String(coa.account_type ?? '').toLowerCase();
-      const dr = Number(r.debit ?? 0);
-      const cr = Number(r.credit ?? 0);
-      const signed = type === 'revenue' || type === 'liability' || type === 'equity' ? cr - dr : dr - cr;
+  for (const r of rows) {
+    const je = Array.isArray(r.journal_entries) ? r.journal_entries[0] : r.journal_entries;
+    const coa = Array.isArray(r.chart_of_accounts) ? r.chart_of_accounts[0] : r.chart_of_accounts;
+    if (!je || !coa) continue;
+    const code = String(coa.code ?? '');
+    const type = String(coa.account_type ?? '').toLowerCase();
+    const dr = Number(r.debit ?? 0);
+    const cr = Number(r.credit ?? 0);
+    const signed = type === 'revenue' || type === 'liability' || type === 'equity' ? cr - dr : dr - cr;
 
-      const existing = byCode.get(code) ?? {
-        accountCode: code,
-        accountName: String(coa.name ?? ''),
-        accountType: type,
-        monthAmountIdr: 0,
-        ytdAmountIdr: 0,
-      };
-      existing.ytdAmountIdr += signed;
-      if (String(je.entry_date) >= monthStart && String(je.entry_date) <= monthEnd) {
-        existing.monthAmountIdr += signed;
-      }
-      byCode.set(code, existing);
+    const existing = byCode.get(code) ?? {
+      accountCode: code,
+      accountName: String(coa.name ?? ''),
+      accountType: type,
+      monthAmountIdr: 0,
+      ytdAmountIdr: 0,
+    };
+    existing.ytdAmountIdr += signed;
+    if (String(je.entry_date) >= monthStart && String(je.entry_date) <= monthEnd) {
+      existing.monthAmountIdr += signed;
     }
-
-    if (rows.length < pageSize) break;
-    from += pageSize;
+    byCode.set(code, existing);
   }
 
   return Array.from(byCode.values())
@@ -538,99 +580,184 @@ export async function fetchGlActualsByAccount(periodMonth: string): Promise<GlAc
 }
 
 /**
- * Pulls live operational cash forecast sources from AR, AP, open expenses, open taxes,
- * and committed POs while explicitly deducting already-invoiced PO amounts to prevent double counting.
+ * Pulls live operational cash forecast sources with:
+ * - Deterministic pagination (zero silent 1,000-row truncation)
+ * - Strict FX conversion (only IDR uses 1; missing foreign FX flags visible exceptions)
+ * - Actual tax_payments deducted per tax_period_id
+ * - Expense withholding (pph_amount / pph_paid_amount) and partial payments accounted for
+ * - Already-invoiced PO totals deducted from committed POs to prevent AP double-counting
  */
 export async function fetchLiveCashForecastSources(): Promise<LiveCashForecastSources> {
   const warnings: string[] = [];
-  const [arRes, apRes, expRes, taxRes, poRes] = await Promise.all([
-    supabase
-      .from('sales_invoices')
-      .select('id, balance_amount, payment_status, document_status')
-      .gt('balance_amount', 0),
-    supabase
-      .from('purchase_invoices')
-      .select('id, purchase_order_id, balance_amount, total_amount, exchange_rate, status')
-      .neq('status', 'cancelled')
-      .neq('status', 'draft'),
-    supabase
-      .from('finance_expenses')
-      .select('id, amount, paid_amount, approval_status')
-      .in('approval_status', ['approved', 'posted']),
-    supabase
-      .from('tax_periods')
-      .select('id, status, net_ppn, pph_total')
-      .neq('status', 'paid'),
-    supabase
-      .from('purchase_orders')
-      .select('id, total_amount, exchange_rate, status')
-      .in('status', ['approved', 'sent', 'partially_received']),
+  const missingFxExceptions: MissingFxException[] = [];
+
+  const [arRowsRaw, apRowsRaw, expRowsRaw, taxPeriodRows, taxPaymentRows, poRowsRaw] = await Promise.all([
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('sales_invoices')
+        .select('id, invoice_number, balance_amount, payment_status, document_status')
+        .gt('balance_amount', 0)
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('purchase_invoices')
+        .select('id, invoice_number, purchase_order_id, currency, exchange_rate, balance_amount, total_amount, status')
+        .neq('status', 'cancelled')
+        .neq('status', 'draft')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('finance_expenses')
+        .select('id, voucher_number, amount, paid_amount, pph_amount, pph_paid_amount, pph_treatment, currency_code, transaction_currency, exchange_rate, approval_status')
+        .in('approval_status', ['approved', 'posted'])
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('tax_periods')
+        .select('id, status, net_ppn, pph_total')
+        .neq('status', 'paid')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('tax_payments')
+        .select('id, tax_period_id, amount, status')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('purchase_orders')
+        .select('id, po_number, currency, exchange_rate, total_amount, status')
+        .in('status', ['approved', 'sent', 'partially_received'])
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
   ]);
 
-  if (arRes.error) throw arRes.error;
-  if (apRes.error) throw apRes.error;
-  if (expRes.error) throw expRes.error;
-  if (taxRes.error) throw taxRes.error;
-  if (poRes.error) throw poRes.error;
-
-  const arRows = ((arRes.data ?? []) as any[]).filter(
+  const arRows = arRowsRaw.filter(
     (r) => r.payment_status !== 'cancelled' && r.document_status !== 'cancelled' && r.document_status !== 'draft',
   );
   const arOutstandingIdr = Math.round(
     arRows.reduce((s, r) => s + Math.max(0, Number(r.balance_amount ?? 0)), 0) * 100,
   ) / 100;
 
-  // Map already-invoiced totals per PO to prevent double-counting committed POs vs open AP
+  // Open AP + map already-invoiced totals per PO
   const invoicedByPoId = new Map<string, number>();
   let apOutstandingIdr = 0;
   let apInvoiceCount = 0;
-  for (const r of (apRes.data ?? []) as any[]) {
-    const fx = Number(r.exchange_rate ?? 1);
-    const rate = Number.isFinite(fx) && fx > 0 ? fx : 1;
-    const bal = Math.max(0, Number(r.balance_amount ?? 0)) * rate;
-    if (bal > 0) {
-      apOutstandingIdr += bal;
+  for (const r of apRowsRaw) {
+    const rawBal = Math.max(0, Number(r.balance_amount ?? 0));
+    const rawTotal = Math.max(0, Number(r.total_amount ?? 0));
+    const cur = String(r.currency ?? 'IDR').trim().toUpperCase();
+    const balIdr = convertToIdrStrict(rawBal, cur, r.exchange_rate);
+    const totalIdr = convertToIdrStrict(rawTotal, cur, r.exchange_rate);
+
+    if (rawBal > 0 && balIdr === null) {
+      missingFxExceptions.push({
+        source: 'purchase_invoice',
+        reference: String(r.invoice_number ?? r.id),
+        currency: cur,
+        amount: rawBal,
+      });
+    } else if (balIdr !== null && balIdr > 0) {
+      apOutstandingIdr += balIdr;
       apInvoiceCount += 1;
     }
-    if (r.purchase_order_id) {
-      const totalIdr = Math.max(0, Number(r.total_amount ?? 0)) * rate;
+
+    if (r.purchase_order_id && totalIdr !== null) {
       invoicedByPoId.set(r.purchase_order_id, (invoicedByPoId.get(r.purchase_order_id) ?? 0) + totalIdr);
     }
   }
   apOutstandingIdr = Math.round(apOutstandingIdr * 100) / 100;
 
+  // Open approved/posted expenses net of partial payments and withheld PPh still unpaid separately
   let openExpensesIdr = 0;
   let openExpenseCount = 0;
-  for (const r of (expRes.data ?? []) as any[]) {
-    const rem = Math.max(0, Number(r.amount ?? 0) - Number(r.paid_amount ?? 0));
-    if (rem > 0) {
-      openExpensesIdr += rem;
-      openExpenseCount += 1;
+  let expenseWithholdingDeductedIdr = 0;
+  for (const r of expRowsRaw) {
+    const cur = String(r.transaction_currency ?? r.currency_code ?? 'IDR').trim().toUpperCase();
+    const gross = Math.max(0, Number(r.amount ?? 0));
+    const paid = Math.max(0, Number(r.paid_amount ?? 0));
+    const pph = Math.max(0, Number(r.pph_amount ?? 0));
+    const pphPaid = Math.max(0, Number(r.pph_paid_amount ?? 0));
+    const isWithheldFromVendor = String(r.pph_treatment ?? '').toLowerCase() === 'deducted' || String(r.pph_treatment ?? '').toLowerCase() === 'withheld';
+    const withheldRemaining = isWithheldFromVendor ? Math.max(0, pph - pphPaid) : 0;
+    const rawRemaining = Math.max(0, gross - paid - withheldRemaining);
+
+    if (rawRemaining <= 0) continue;
+    const remIdr = convertToIdrStrict(rawRemaining, cur, r.exchange_rate);
+    if (remIdr === null) {
+      missingFxExceptions.push({
+        source: 'finance_expense',
+        reference: String(r.voucher_number ?? r.id),
+        currency: cur,
+        amount: rawRemaining,
+      });
+      continue;
+    }
+    openExpensesIdr += remIdr;
+    openExpenseCount += 1;
+    if (withheldRemaining > 0) {
+      const whIdr = convertToIdrStrict(withheldRemaining, cur, r.exchange_rate) ?? 0;
+      expenseWithholdingDeductedIdr += whIdr;
     }
   }
   openExpensesIdr = Math.round(openExpensesIdr * 100) / 100;
+  expenseWithholdingDeductedIdr = Math.round(expenseWithholdingDeductedIdr * 100) / 100;
+
+  // Actual tax payments per tax_period_id (excluding cancelled/rejected/draft)
+  const paidByTaxPeriod = new Map<string, number>();
+  for (const tp of taxPaymentRows) {
+    const st = String(tp.status ?? '').toLowerCase();
+    if (st === 'cancelled' || st === 'rejected' || st === 'draft' || !tp.tax_period_id) continue;
+    const amt = Math.max(0, Number(tp.amount ?? 0));
+    paidByTaxPeriod.set(tp.tax_period_id, (paidByTaxPeriod.get(tp.tax_period_id) ?? 0) + amt);
+  }
 
   let openTaxLiabilityIdr = 0;
   let openTaxPeriodCount = 0;
-  for (const r of (taxRes.data ?? []) as any[]) {
-    const net = Math.max(0, Number(r.net_ppn ?? 0)) + Math.max(0, Number(r.pph_total ?? 0));
-    if (net > 0) {
-      openTaxLiabilityIdr += net;
+  let taxPaymentsDeductedIdr = 0;
+  for (const r of taxPeriodRows) {
+    const grossTax = Math.max(0, Number(r.net_ppn ?? 0)) + Math.max(0, Number(r.pph_total ?? 0));
+    const alreadyPaid = paidByTaxPeriod.get(r.id) ?? 0;
+    const remainingTax = Math.max(0, grossTax - alreadyPaid);
+    taxPaymentsDeductedIdr += Math.min(grossTax, alreadyPaid);
+    if (remainingTax > 0) {
+      openTaxLiabilityIdr += remainingTax;
       openTaxPeriodCount += 1;
     }
   }
   openTaxLiabilityIdr = Math.round(openTaxLiabilityIdr * 100) / 100;
+  taxPaymentsDeductedIdr = Math.round(taxPaymentsDeductedIdr * 100) / 100;
 
+  // Committed POs net of already-invoiced totals (strict FX)
   let committedPoNetIdr = 0;
   let deductedInvoicedPoIdr = 0;
   let committedPoCount = 0;
-  for (const r of (poRes.data ?? []) as any[]) {
-    const fx = Number(r.exchange_rate ?? 1);
-    const rate = Number.isFinite(fx) && fx > 0 ? fx : 1;
-    const poTotal = Math.max(0, Number(r.total_amount ?? 0)) * rate;
+  for (const r of poRowsRaw) {
+    const cur = String(r.currency ?? 'IDR').trim().toUpperCase();
+    const rawTotal = Math.max(0, Number(r.total_amount ?? 0));
+    const poTotalIdr = convertToIdrStrict(rawTotal, cur, r.exchange_rate);
+    if (poTotalIdr === null) {
+      missingFxExceptions.push({
+        source: 'purchase_order',
+        reference: String(r.po_number ?? r.id),
+        currency: cur,
+        amount: rawTotal,
+      });
+      continue;
+    }
     const alreadyInvoiced = invoicedByPoId.get(r.id) ?? 0;
-    const remaining = Math.max(0, poTotal - alreadyInvoiced);
-    deductedInvoicedPoIdr += Math.min(poTotal, alreadyInvoiced);
+    const remaining = Math.max(0, poTotalIdr - alreadyInvoiced);
+    deductedInvoicedPoIdr += Math.min(poTotalIdr, alreadyInvoiced);
     if (remaining > 0) {
       committedPoNetIdr += remaining;
       committedPoCount += 1;
@@ -644,6 +771,21 @@ export async function fetchLiveCashForecastSources(): Promise<LiveCashForecastSo
       `Excluded Rp ${deductedInvoicedPoIdr.toLocaleString('en-US', { minimumFractionDigits: 2 })} already invoiced on POs to prevent double-counting with Open AP.`,
     );
   }
+  if (taxPaymentsDeductedIdr > 0) {
+    warnings.push(
+      `Deducted Rp ${taxPaymentsDeductedIdr.toLocaleString('en-US', { minimumFractionDigits: 2 })} in recorded tax payments from open tax periods.`,
+    );
+  }
+  if (expenseWithholdingDeductedIdr > 0) {
+    warnings.push(
+      `Deducted Rp ${expenseWithholdingDeductedIdr.toLocaleString('en-US', { minimumFractionDigits: 2 })} in withheld PPh from vendor-payable expense balances (tracked under tax liabilities).`,
+    );
+  }
+  if (missingFxExceptions.length > 0) {
+    warnings.push(
+      `${missingFxExceptions.length} foreign-currency record(s) are missing a valid exchange rate and are excluded from totals (never defaulted to 1:1).`,
+    );
+  }
 
   return {
     asOfDate: new Date().toISOString().slice(0, 10),
@@ -653,81 +795,118 @@ export async function fetchLiveCashForecastSources(): Promise<LiveCashForecastSo
     apInvoiceCount,
     openExpensesIdr,
     openExpenseCount,
+    expenseWithholdingDeductedIdr,
     openTaxLiabilityIdr,
     openTaxPeriodCount,
+    taxPaymentsDeductedIdr,
     committedPoNetIdr,
     committedPoCount,
     deductedInvoicedPoIdr,
     netProjectedIdr:
       Math.round((arOutstandingIdr - apOutstandingIdr - openExpensesIdr - openTaxLiabilityIdr - committedPoNetIdr) * 100) / 100,
+    missingFxExceptions,
+    hasIncompleteTotals: missingFxExceptions.length > 0,
     warnings,
   };
 }
 
 /**
- * Computes live deterministic source signatures per Month-End Close category so sign-offs
- * automatically invalidate whenever underlying accounting records change.
+ * Computes deterministic source signatures using authoritative production columns:
+ * - journal_entries: posted_at / created_at / cancelled_at (NO updated_at column)
+ * - bank_statement_lines: reconciliation_status (NO status column)
+ * - sales_invoices / purchase_invoices / inventory_transactions / tax_periods / faktur_pajak
  */
 export async function fetchCloseSourceSignatures(periodMonth: string): Promise<CloseSourceSignatures> {
   const { monthStart, monthEnd } = monthBounds(periodMonth);
-  const [jeRes, bankRes, siRes, piRes, invRes, taxRes, fpRes] = await Promise.all([
-    supabase
-      .from('journal_entries')
-      .select('id, total_debit, updated_at', { count: 'exact' })
-      .gte('entry_date', monthStart)
-      .lte('entry_date', monthEnd)
-      .eq('is_posted', true)
-      .eq('is_cancelled', false)
-      .eq('is_reversed', false),
-    supabase
-      .from('bank_statement_lines')
-      .select('id, status', { count: 'exact' })
-      .gte('transaction_date', monthStart)
-      .lte('transaction_date', monthEnd),
-    supabase
-      .from('sales_invoices')
-      .select('id, total_amount, balance_amount', { count: 'exact' })
-      .gte('invoice_date', monthStart)
-      .lte('invoice_date', monthEnd),
-    supabase
-      .from('purchase_invoices')
-      .select('id, total_amount, balance_amount', { count: 'exact' })
-      .gte('invoice_date', monthStart)
-      .lte('invoice_date', monthEnd),
-    supabase
-      .from('inventory_transactions')
-      .select('id, quantity', { count: 'exact' })
-      .gte('transaction_date', monthStart)
-      .lte('transaction_date', monthEnd),
-    supabase
-      .from('tax_periods')
-      .select('id, status, updated_at', { count: 'exact' })
-      .lte('period_start', monthEnd)
-      .gte('period_end', monthStart),
-    supabase
-      .from('faktur_pajak')
-      .select('id, tax_period_id', { count: 'exact' })
-      .gte('issue_date', monthStart)
-      .lte('issue_date', monthEnd),
+  const [jeRows, bankRows, siRows, piRows, invRows, taxRows, fpRows] = await Promise.all([
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('journal_entries')
+        .select('id, total_debit, posted_at, created_at, cancelled_at')
+        .gte('entry_date', monthStart)
+        .lte('entry_date', monthEnd)
+        .eq('is_posted', true)
+        .eq('is_cancelled', false)
+        .eq('is_reversed', false)
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('bank_statement_lines')
+        .select('id, reconciliation_status, matching_status')
+        .gte('transaction_date', monthStart)
+        .lte('transaction_date', monthEnd)
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('sales_invoices')
+        .select('id, total_amount, balance_amount')
+        .gte('invoice_date', monthStart)
+        .lte('invoice_date', monthEnd)
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('purchase_invoices')
+        .select('id, total_amount, balance_amount')
+        .gte('invoice_date', monthStart)
+        .lte('invoice_date', monthEnd)
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('inventory_transactions')
+        .select('id, quantity')
+        .gte('transaction_date', monthStart)
+        .lte('transaction_date', monthEnd)
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('tax_periods')
+        .select('id, status, updated_at')
+        .lte('period_start', monthEnd)
+        .gte('period_end', monthStart)
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('faktur_pajak')
+        .select('id, tax_period_id')
+        .gte('issue_date', monthStart)
+        .lte('issue_date', monthEnd)
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
   ]);
 
-  const jeSum = ((jeRes.data ?? []) as any[]).reduce((s, r) => s + Number(r.total_debit ?? 0), 0).toFixed(2);
-  const jeMax = ((jeRes.data ?? []) as any[]).reduce((m, r) => (String(r.updated_at ?? '') > m ? String(r.updated_at) : m), '');
-  const bankUnmatched = ((bankRes.data ?? []) as any[]).filter((r) => r.status === 'unmatched').length;
-  const siSum = ((siRes.data ?? []) as any[]).reduce((s, r) => s + Number(r.balance_amount ?? 0), 0).toFixed(2);
-  const piSum = ((piRes.data ?? []) as any[]).reduce((s, r) => s + Number(r.balance_amount ?? 0), 0).toFixed(2);
-  const invSum = ((invRes.data ?? []) as any[]).reduce((s, r) => s + Number(r.quantity ?? 0), 0).toFixed(3);
-  const taxSig = ((taxRes.data ?? []) as any[]).map((r) => `${r.id}:${r.status}:${r.updated_at}`).sort().join('|');
-  const fpUnlinked = ((fpRes.data ?? []) as any[]).filter((r) => !r.tax_period_id).length;
+  const jeSum = jeRows.reduce((s, r) => s + Number(r.total_debit ?? 0), 0).toFixed(2);
+  const jeMaxTs = jeRows.reduce((m, r) => {
+    const candidate = String(r.cancelled_at ?? r.posted_at ?? r.created_at ?? '');
+    return candidate > m ? candidate : m;
+  }, '');
+  const bankUnmatched = bankRows.filter((r) => String(r.reconciliation_status ?? '').toLowerCase() === 'unmatched').length;
+  const siSum = siRows.reduce((s, r) => s + Number(r.balance_amount ?? 0), 0).toFixed(2);
+  const piSum = piRows.reduce((s, r) => s + Number(r.balance_amount ?? 0), 0).toFixed(2);
+  const invSum = invRows.reduce((s, r) => s + Number(r.quantity ?? 0), 0).toFixed(3);
+  const taxSig = taxRows.map((r) => `${r.id}:${r.status}:${r.updated_at}`).sort().join('|');
+  const fpUnlinked = fpRows.filter((r) => !r.tax_period_id).length;
 
   return {
-    bankRecon: `bank:${bankRes.count ?? 0}:unmatched:${bankUnmatched}`,
-    arAp: `ar:${siRes.count ?? 0}:${siSum}|ap:${piRes.count ?? 0}:${piSum}`,
-    invCutoff: `inv:${invRes.count ?? 0}:${invSum}`,
-    prepaidDep: `je:${jeRes.count ?? 0}:${jeSum}`,
-    accruals: `je:${jeRes.count ?? 0}:${jeSum}:${jeMax}`,
-    taxFaktur: `tax:${taxRes.count ?? 0}:${taxSig}|fp:${fpRes.count ?? 0}:${fpUnlinked}`,
-    tbFs: `tb:${jeRes.count ?? 0}:${jeSum}:${jeMax}`,
+    bankRecon: `bank:${bankRows.length}:unmatched:${bankUnmatched}`,
+    arAp: `ar:${siRows.length}:${siSum}|ap:${piRows.length}:${piSum}`,
+    invCutoff: `inv:${invRows.length}:${invSum}`,
+    prepaidDep: `je:${jeRows.length}:${jeSum}`,
+    accruals: `je:${jeRows.length}:${jeSum}:${jeMaxTs}`,
+    taxFaktur: `tax:${taxRows.length}:${taxSig}|fp:${fpRows.length}:${fpUnlinked}`,
+    tbFs: `tb:${jeRows.length}:${jeSum}:${jeMaxTs}`,
   };
 }
 

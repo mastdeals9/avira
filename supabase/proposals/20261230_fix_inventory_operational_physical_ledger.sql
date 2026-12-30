@@ -2,23 +2,21 @@
 -- PROPOSAL ONLY — DO NOT APPLY TO PRODUCTION WITHOUT OWNER APPROVAL
 -- File: supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql
 --
--- Fixes three verified reporting defects in public.inventory_operational_physical_ledger:
+-- Fixes four verified reporting defects in public.inventory_operational_physical_ledger
+-- with ZERO hardcoded document IDs:
 --   1. PROD-0004 (+20 kg phantom opening): canonical_post_cutover_changes included
 --      reference_type = 'delivery_challan_reversal' even though approved_deliveries
 --      already excludes reversed delivery challan items -> double-count of +20 kg.
---   2. PROD-0008 (+28,300 kg in-transit): batch_receipts included unreceived
---      in-transit batch EX/PG/26-27/M056 (current_stock = 0, no receipt movement).
---   3. Future receipt retrospective leak: if a batch carries an earlier import_date
---      and is physically received later (inventory_transactions purchase / batch_creation
---      row in a subsequent month), the receipt date MUST be the actual receipt
---      transaction_date — NEVER retrospectively back-dated to import_date.
---
--- Preserves:
---   - Fully consumed historical batches (current_stock = 0 with prior receipt or approved DC).
---   - Legitimate historical returns (canonical_return / material_return).
---   - M014 175 kg pre-existing view delta (caused by DO-26-0058 & DO-26-0067 being
---     reduced in place while SAPJ-26-057-RET-50KG & SAPJ-26-066-RET-125KG remain in
---     inventory_transactions). Do NOT force corrections; documented for accountant review.
+--   2. PROD-0008 (+28,300 kg in-transit): legacy batch_receipts included unreceived
+--      in-transit batches (current_stock = 0, no receipt movement, no approved DC).
+--   3. Partial / delayed receipts: recognize EACH physical receipt movement
+--      (inventory_transactions purchase/receipt) at its OWN transaction_date and
+--      OWN quantity — never attributing the full batch import_quantity to the first
+--      receipt date. Post-cutover unreceived batches show 0 until received.
+--   4. M014 (+175 kg double-return): generically offset sales_invoice_return_adjustment
+--      rows where a batch's approved delivery_challan_items were reduced in place
+--      below their immutable delivery_challan inventory_transactions deductions.
+--      Genuine material_return rows (e.g. GRR-CN-26-0024) are 100% preserved.
 -- =============================================================================
 
 BEGIN;
@@ -28,31 +26,44 @@ CREATE OR REPLACE VIEW public.inventory_operational_physical_ledger AS
          SELECT inventory_engine_certification.enforcement_started_at
            FROM inventory_engine_certification
           WHERE inventory_engine_certification.singleton
-        ), batch_receipt_dates AS (
-         SELECT it.batch_id,
-            MIN(it.transaction_date) AS first_receipt_date
+        ), tx_receipts AS (
+         -- Each physical receipt movement recognized ONLY for its own quantity and date
+         SELECT it.id AS source_id,
+            it.product_id,
+            it.batch_id,
+            it.transaction_date,
+            it.quantity,
+            'partial_receipt'::text AS source_type,
+            COALESCE(it.reference_number, b.batch_number) AS reference_number
            FROM inventory_transactions it
+             JOIN batches b ON b.id = it.batch_id
           WHERE it.batch_id IS NOT NULL
             AND (it.transaction_type = ANY (ARRAY['purchase'::text, 'receipt'::text]))
             AND COALESCE(it.quantity, 0::numeric) > 0::numeric
             AND COALESCE((it.metadata ->> 'superseded'::text)::boolean, false) = false
-          GROUP BY it.batch_id
-        ), batch_receipts AS (
+        ), tx_receipt_totals AS (
+         SELECT tx_receipts.batch_id,
+            SUM(tx_receipts.quantity) AS received_tx_qty
+           FROM tx_receipts
+          GROUP BY tx_receipts.batch_id
+        ), legacy_precutover_openings AS (
+         -- Only for pre-cutover batches with unlogged historical opening quantity
+         -- (import_quantity > logged receipt tx sum) and real physical presence.
          SELECT b.id AS source_id,
             b.product_id,
             b.id AS batch_id,
-            COALESCE(brd.first_receipt_date, b.import_date) AS transaction_date,
-            b.import_quantity AS quantity,
+            b.import_date AS transaction_date,
+            (b.import_quantity - COALESCE(trt.received_tx_qty, 0::numeric)) AS quantity,
             'batch_receipt'::text AS source_type,
             b.batch_number AS reference_number
            FROM batches b
-             LEFT JOIN batch_receipt_dates brd ON brd.batch_id = b.id
-          WHERE COALESCE(b.import_quantity, 0::numeric) > 0::numeric
-            AND COALESCE(brd.first_receipt_date, b.import_date) IS NOT NULL
-            -- Exclude unreceived in-transit batches: require an actual receipt movement,
-            -- positive current stock, or an approved Delivery Challan consuming the batch.
+             CROSS JOIN cfg
+             LEFT JOIN tx_receipt_totals trt ON trt.batch_id = b.id
+          WHERE b.import_date IS NOT NULL
+            AND b.import_date < (cfg.enforcement_started_at AT TIME ZONE 'UTC')::date
+            AND (b.import_quantity - COALESCE(trt.received_tx_qty, 0::numeric)) > 0::numeric
             AND (
-              brd.first_receipt_date IS NOT NULL
+              COALESCE(trt.received_tx_qty, 0::numeric) > 0::numeric
               OR COALESCE(b.current_stock, 0::numeric) > 0::numeric
               OR EXISTS (
                 SELECT 1
@@ -74,6 +85,28 @@ CREATE OR REPLACE VIEW public.inventory_operational_physical_ledger AS
              JOIN delivery_challans dc ON dc.id = dci.challan_id
           WHERE dc.approval_status = 'approved'::dc_approval_status
             AND COALESCE(dci.quantity, 0::numeric) > 0::numeric
+        ), dc_in_place_reductions AS (
+         -- Generic detection: where immutable DC tx deductions exceed current edited
+         -- delivery_challan_items quantities on the same batch, compute the exact
+         -- in-place reduction already reflected in approved_deliveries (zero hardcoded IDs).
+         SELECT b.id AS batch_id,
+            b.product_id,
+            GREATEST(0::numeric, COALESCE(tx.dc_tx_qty, 0::numeric) - COALESCE(cur.dc_curr_qty, 0::numeric)) AS reduced_qty
+           FROM batches b
+             LEFT JOIN (
+               SELECT it.batch_id, SUM(ABS(it.quantity)) AS dc_tx_qty
+               FROM inventory_transactions it
+               WHERE it.transaction_type = 'delivery_challan'::text
+                 AND COALESCE((it.metadata ->> 'superseded'::text)::boolean, false) = false
+               GROUP BY it.batch_id
+             ) tx ON tx.batch_id = b.id
+             LEFT JOIN (
+               SELECT dci.batch_id, SUM(dci.quantity) AS dc_curr_qty
+               FROM delivery_challan_items dci
+               JOIN delivery_challans dc ON dc.id = dci.challan_id
+               WHERE dc.approval_status = 'approved'::dc_approval_status
+               GROUP BY dci.batch_id
+             ) cur ON cur.batch_id = b.id
         ), canonical_post_cutover_changes AS (
          SELECT it.id AS source_id,
             it.product_id,
@@ -96,15 +129,47 @@ CREATE OR REPLACE VIEW public.inventory_operational_physical_ledger AS
               'historical_stock_repair'::text,
               'delivery_challan_reversal'::text
             ]))
+        ), return_adj_dedup_offsets AS (
+         -- Offset sales_invoice_return_adjustment rows ONLY up to the exact in-place
+         -- reduction already applied on approved delivery_challan_items for that batch.
+         -- Genuine material_return rows (e.g. GRR-CN-*) are never offset.
+         SELECT r.batch_id AS source_id,
+            r.product_id,
+            r.batch_id,
+            ra.last_adj_date AS transaction_date,
+            - LEAST(ra.ret_adj_qty, r.reduced_qty) AS quantity,
+            'return_adjustment_dedup'::text AS source_type,
+            'DC-REDUCTION-DEDUP'::text AS reference_number
+           FROM dc_in_place_reductions r
+             JOIN (
+               SELECT it.batch_id,
+                  SUM(it.quantity) AS ret_adj_qty,
+                  MAX(it.transaction_date) AS last_adj_date
+               FROM inventory_transactions it
+               WHERE it.reference_type = 'sales_invoice_return_adjustment'::text
+                 AND it.quantity > 0::numeric
+                 AND COALESCE((it.metadata ->> 'superseded'::text)::boolean, false) = false
+               GROUP BY it.batch_id
+             ) ra ON ra.batch_id = r.batch_id
+          WHERE r.reduced_qty > 0::numeric
         )
- SELECT batch_receipts.source_id,
-    batch_receipts.product_id,
-    batch_receipts.batch_id,
-    batch_receipts.transaction_date,
-    batch_receipts.quantity,
-    batch_receipts.source_type,
-    batch_receipts.reference_number
-   FROM batch_receipts
+ SELECT tx_receipts.source_id,
+    tx_receipts.product_id,
+    tx_receipts.batch_id,
+    tx_receipts.transaction_date,
+    tx_receipts.quantity,
+    tx_receipts.source_type,
+    tx_receipts.reference_number
+   FROM tx_receipts
+UNION ALL
+ SELECT legacy_precutover_openings.source_id,
+    legacy_precutover_openings.product_id,
+    legacy_precutover_openings.batch_id,
+    legacy_precutover_openings.transaction_date,
+    legacy_precutover_openings.quantity,
+    legacy_precutover_openings.source_type,
+    legacy_precutover_openings.reference_number
+   FROM legacy_precutover_openings
 UNION ALL
  SELECT approved_deliveries.source_id,
     approved_deliveries.product_id,
@@ -122,6 +187,15 @@ UNION ALL
     canonical_post_cutover_changes.quantity,
     canonical_post_cutover_changes.source_type,
     canonical_post_cutover_changes.reference_number
-   FROM canonical_post_cutover_changes;
+   FROM canonical_post_cutover_changes
+UNION ALL
+ SELECT return_adj_dedup_offsets.source_id,
+    return_adj_dedup_offsets.product_id,
+    return_adj_dedup_offsets.batch_id,
+    return_adj_dedup_offsets.transaction_date,
+    return_adj_dedup_offsets.quantity,
+    return_adj_dedup_offsets.source_type,
+    return_adj_dedup_offsets.reference_number
+   FROM return_adj_dedup_offsets;
 
 COMMIT;

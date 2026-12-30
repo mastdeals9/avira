@@ -240,10 +240,39 @@ test('SQL proposals enforce temporal receipt date guard, OCC row_version, and ap
     new URL('../supabase/proposals/20261230_finance_planning_modules.sql', import.meta.url),
     'utf8',
   );
-  assert.match(invSql, /batch_receipt_dates/);
-  assert.match(invSql, /COALESCE\(brd\.first_receipt_date,\s*b\.import_date\)/);
+  assert.match(invSql, /tx_receipts/);
+  assert.match(invSql, /partial_receipt/);
+  assert.match(invSql, /return_adjustment_dedup/);
+  assert.doesNotMatch(invSql, /SAPJ-26-057|SAPJ-26-066|EX\/PG\/26-27\/M014/);
   assert.match(planSql, /finance_planning_audit_log/);
   assert.match(planSql, /tg_finance_planning_version_and_audit/);
   assert.match(planSql, /signed_off_source_signature/);
   assert.match(planSql, /REVOKE UPDATE, DELETE ON public\.finance_planning_audit_log FROM authenticated/);
+});
+
+test('financePlanningService uses authoritative schema columns, pagination, tax/PPh deductions, and strict FX', async () => {
+  const svcSrc = fs.readFileSync(
+    new URL('../src/utils/financePlanningService.ts', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(svcSrc, /select\([^)]*updated_at[^)]*\)\s*\.gte\('entry_date'/);
+  assert.doesNotMatch(svcSrc, /bank_statement_lines[\s\S]{0,120}\.status\b/);
+  assert.match(svcSrc, /reconciliation_status/);
+  assert.match(svcSrc, /posted_at, created_at, cancelled_at/);
+  assert.match(svcSrc, /readAllRows/);
+  assert.match(svcSrc, /tax_payments/);
+  assert.match(svcSrc, /pph_treatment/);
+
+  const match = svcSrc.match(/export function convertToIdrStrict[\s\S]*?\n\}/);
+  assert.ok(match, 'convertToIdrStrict must exist');
+  const transpiled = ts.transpileModule(match[0], {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const { convertToIdrStrict } = await import(
+    `data:text/javascript;base64,${Buffer.from(transpiled).toString('base64')}`
+  );
+  assert.equal(convertToIdrStrict(1000, 'IDR', null), 1000);
+  assert.equal(convertToIdrStrict(100, 'USD', null), null);
+  assert.equal(convertToIdrStrict(100, 'USD', 0), null);
+  assert.equal(convertToIdrStrict(100, 'USD', 16250), 1625000);
 });

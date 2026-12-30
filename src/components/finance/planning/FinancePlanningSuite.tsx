@@ -1094,6 +1094,16 @@ export function FinancePlanningSuite() {
                     <div className="font-semibold text-blue-900">{fmtIdrNum(liveCash.netProjectedIdr)}</div>
                   </div>
                 </div>
+                {liveCash.hasIncompleteTotals && (
+                  <div className="bg-red-50 border border-red-200 rounded p-2 text-xs text-red-800 space-y-1">
+                    <strong>Incomplete Foreign-Currency Totals (FX Missing — Never Defaulted to 1:1):</strong>
+                    {liveCash.missingFxExceptions.map((ex, i) => (
+                      <div key={i} className="font-mono text-[11px]">
+                        • {ex.source} {ex.reference}: {ex.currency} {ex.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {liveCash.warnings.map((w, idx) => (
                   <p key={idx} className="text-[11px] text-gray-600">ℹ️ {w}</p>
                 ))}
