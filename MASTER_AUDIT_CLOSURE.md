@@ -156,6 +156,22 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - `88` reference specific historical live-production record IDs (`EXP/26`, `E441/2026`, `HM000004`, `E0000244`).
   - `81` perform source-text regex checks tied to earlier UI layouts/copy.
   - No legacy tests were deleted or weakened.
+
+---
+
+## 11. Private CA Audit Handoff Remediation (2026-12-30)
+- **Applied `finance.patch` (zero conflicts):**
+  - `src/components/finance/CAReports.tsx`: paginated `readAllJournalLines` (500-row pages with duplicate-key & partial-load rejection) across all 5 journal queries, `request` stale-response guard, disabled export on error/loading, explicit `First GL Entry` / depreciation mapping warning.
+  - `src/components/finance/IntegrityMonitor.tsx`: initial `loading = true`, `request` stale-response guard, hidden placeholder zeros until loaded, explicit null-count / deficit error checks (`openDetails` fixed to check `!Array.isArray(data)`).
+  - `src/components/finance/ReceivablesManager.tsx`: throws on allocation/adjustment/credit-note query errors, filtered AR Excel export shares visible filtered IDs, disabled export when loading/error/empty.
+- **Synced already-deployed migration (NOT reapplied):** `supabase/migrations/20261230101118_independent_control_account_reconciliation.sql` verified present in live `private.get_control_account_reconciliation_impl_170074` (`breakdown_only = true`, `historical_gl_only = true`, `assert_active_user_roles = true`).
+- **Saved review-only SQL proposal (NOT applied to prod):** `supabase/proposals/20261230_ca_active_journals_exclude_cancelled.sql` fixes live `public.ca_report_journal_lines` missing `AND NOT COALESCE(je.is_cancelled, false)` and deterministic tie-breaker ordering (live `JE2611-0648` has 4 cancelled lines totaling `328.75` each side).
+- **Live Discrepancies Investigated (Read-Only, Zero Data Edits):**
+  - `PROD-0004` (`Dextromethorphan Hydrobromide USP`): `current_stock = 0.00`, `batch_sum = 0.000`, `tx_sum = -30.000`.
+  - `PROD-0008` (`Corn Starch BP`): `current_stock = 9,175.00`, `batch_sum = 9,175.000`, `tx_sum = 9,150.000` (`before_period = +10,175.000`, `in_period = -1,025.000` → closing `9,150.000`, only `25 kg` lifetime difference vs current batch).
+  - `BCA IDR 111101`: active GL = `Rp 380,901,076.61` (all-time and through `2026-12-30`). Reversed/cancelled transfers (`REV-FT2611-0002`, `JE2612-0020`/`0184`) and statement-vs-book date basis explain timing differences.
+- **Copied tests:** `tests/ca-handoff.test.mjs` (`12/12` checks PASS; `32/32` combined targeted suite PASS).
+- **Private archive excluded:** Zip, `START-HERE.md`, `CA-Audit.md`, logs, and `planner/Avira-Finance.html` were NOT committed.
     - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
     - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).

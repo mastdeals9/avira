@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, RefreshCw, ShieldCheck, ExternalLink } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { FinancePage } from './FinancePage';
@@ -42,7 +42,8 @@ const INITIAL_METRICS: IntegrityMetric[] = [
 
 export function IntegrityMonitor() {
   const [metrics, setMetrics] = useState<IntegrityMetric[]>(INITIAL_METRICS);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const request = useRef(0);
   const [lastRefreshed, setLastRefreshed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedMetric, setSelectedMetric] = useState<IntegrityMetric | null>(null);
@@ -51,6 +52,7 @@ export function IntegrityMonitor() {
   const [detailError, setDetailError] = useState<string | null>(null);
 
   const loadMetrics = useCallback(async () => {
+    const seq = ++request.current;
     setLoading(true);
     setError(null);
 
@@ -82,30 +84,32 @@ export function IntegrityMonitor() {
 
           const { count, error: queryError } = await query;
 
-          if (queryError) {
-            throw new Error(`Failed loading ${metric.label}: ${queryError.message}`);
+          if (queryError || count == null) {
+            throw new Error(`Failed loading ${metric.label}: ${queryError?.message ?? 'count unavailable'}`);
           }
 
           let historicalOnly = false;
           if (metric.key === 'negative_cash_anomalies' && (count ?? 0) > 0) {
-            const { count: currentDeficitCount } = await supabase
+            const { count: currentDeficitCount, error: deficitError } = await supabase
               .from(metric.viewName)
               .select('*', { count: 'exact', head: true })
               .eq('is_current_closing_deficit', true);
-            historicalOnly = (currentDeficitCount ?? 0) === 0;
+            if (deficitError || currentDeficitCount == null) throw new Error('Current cash deficit count unavailable');
+            historicalOnly = currentDeficitCount === 0;
           }
 
           return { ...metric, count: count ?? 0, historicalOnly };
         })
       );
 
+      if (seq !== request.current) return;
       setMetrics(results);
       setLastRefreshed(new Date().toISOString());
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to load integrity checks';
-      setError(message);
+      if (seq === request.current) setError(message);
     } finally {
-      setLoading(false);
+      if (seq === request.current) setLoading(false);
     }
   }, []);
 
@@ -119,7 +123,7 @@ export function IntegrityMonitor() {
       .from(metric.viewName)
       .select('*')
       .limit(100);
-    if (queryError) {
+    if (queryError || !Array.isArray(data)) {
       setDetailError('Unable to load the underlying records. Please try again.');
     } else {
       setDetailRows((data ?? []) as Record<string, unknown>[]);
@@ -168,7 +172,8 @@ export function IntegrityMonitor() {
         </div>
       )}
 
-      <div className="overflow-hidden rounded-lg border border-gray-200">
+      {loading && <p role="status">Checking financial records…</p>}
+      {!loading && !error && lastRefreshed && <div className="overflow-x-auto rounded-lg border border-gray-200">
         <table className="min-w-full divide-y divide-gray-200">
           <thead className="bg-gray-50">
             <tr>
@@ -237,7 +242,7 @@ export function IntegrityMonitor() {
             })}
           </tbody>
         </table>
-      </div>
+      </div>}
 
       {selectedMetric && (
         <FinanceModal isOpen title={`${selectedMetric.label} Details`} onClose={() => setSelectedMetric(null)} size="lg">
@@ -264,7 +269,7 @@ export function IntegrityMonitor() {
         </FinanceModal>
       )}
 
-      {lastRefreshed && (
+      {!loading && !error && lastRefreshed && (
         <p className="text-xs text-gray-500">Last refreshed: {new Date(lastRefreshed).toLocaleString()}</p>
       )}
     </FinancePage>

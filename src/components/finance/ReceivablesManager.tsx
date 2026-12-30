@@ -185,12 +185,15 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
         ]);
         if (invAllocErr) {
           console.error('Error loading invoice allocations:', invAllocErr);
+          throw invAllocErr;
         }
         if (invAdjErr) {
           console.error('Error loading invoice adjustments:', invAdjErr);
+          throw invAdjErr;
         }
         if (invCnErr) {
           console.error('Error loading invoice credit notes:', invCnErr);
+          throw invCnErr;
         }
         for (const a of invAllocs || []) {
           paidByInvoice.set(
@@ -223,6 +226,7 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
           .eq('voucher_type', 'receipt');
         if (vAllocErr) {
           console.error('Error loading voucher allocations:', vAllocErr);
+          throw vAllocErr;
         }
         for (const a of (vAllocs || []) as any[]) {
           const list = allocationsByVoucher.get(a.receipt_voucher_id) || [];
@@ -595,8 +599,18 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
     { balance: 0, bucket0_30: 0, bucket31_60: 0, bucket61_90: 0, bucket90plus: 0 }
   ), [ageingRows]);
 
+  const reportCutoff = dateRange.endDate || getLocalDateString();
+  const displayedInvoices = invoices.filter(i => {
+    if (arFilter === 'overdue') return Boolean(i.due_date && i.due_date < reportCutoff);
+    if (arFilter === 'partial') return i.payment_status === 'partial';
+    return true;
+  });
+  const visibleIds = new Set(displayedInvoices.map(i => i.id));
+  const exportRows = view === 'invoices' ? ageingRows.filter(r => visibleIds.has(r.id)) : ageingRows;
+  const disableExport = loading || refreshing || !!loadError || !exportRows.length || view === 'payments';
   const exportReceivables = () => {
-    const rows = ageingRows.map(r => ({
+    if (disableExport) return;
+    const rows = exportRows.map(r => ({
       Customer: r.customers?.company_name || '', 'Invoice No.': r.invoice_number,
       'Invoice Date': r.invoice_date, 'Due Date': r.due_date, 'Invoice Amount': Number(r.total_amount),
       'Paid Amount': Number(r.paid_amount || 0), 'Outstanding Balance': Number(r.balance), Currency: 'IDR',
@@ -780,7 +794,7 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
           <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
           <span className="text-sm">Refresh</span>
         </button>
-        <button onClick={exportReceivables} disabled={ageingRows.length === 0} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-50">Export Excel</button>
+        <button onClick={exportReceivables} disabled={disableExport} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-50">Export Excel</button>
       </div>
 
       {loadError && (
@@ -797,7 +811,7 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
       )}
 
       {/* Filter Pills (URL-synced) + Filtered Total */}
-      {view === 'invoices' && (
+      {!loadError && view === 'invoices' && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             {(() => {
@@ -842,11 +856,7 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
           </div>
           {(() => {
             const asOfDate = dateRange.endDate || getLocalDateString();
-            const list = invoices.filter((i) => {
-              if (arFilter === 'overdue') return Boolean(i.due_date && i.due_date < asOfDate);
-              if (arFilter === 'partial') return i.payment_status === 'partial';
-              return true;
-            });
+            const list = displayedInvoices;
             const sum = list.reduce(
               (acc, inv) => acc + Math.max(0, Number(inv.total_amount || 0) - Number(inv.paid_amount || 0)),
               0
@@ -860,14 +870,9 @@ export function ReceivablesManager({ canManage }: { canManage: boolean }) {
         </div>
       )}
 
-      {view === 'invoices' ? (
+      {loadError ? null : view === 'invoices' ? (
         (() => {
-          const asOfDate = dateRange.endDate || getLocalDateString();
-          const displayedInvoices = invoices.filter((i) => {
-            if (arFilter === 'overdue') return Boolean(i.due_date && i.due_date < asOfDate);
-            if (arFilter === 'partial') return i.payment_status === 'partial';
-            return true;
-          });
+
           return displayedInvoices.length === 0 && !loading ? (
             <div className="text-center py-10 text-gray-500">
               <TrendingUp className="w-12 h-12 mx-auto mb-3 text-gray-400" />

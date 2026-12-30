@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../lib/supabase';
 import { Download, FileText, TrendingUp, Package, Building2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -31,6 +31,29 @@ type ReportType =
 interface DateRange {
   from: string;
   to: string;
+}
+
+async function readAllJournalLines(args: {
+  p_date_from: string;
+  p_date_to: string;
+  p_account_ids: string[] | null;
+}) {
+  const data: any[] = [];
+  const seen = new Set<string>();
+  for (;;) {
+    const page = await supabase.rpc('ca_report_journal_lines', args)
+      .order('entry_date').order('entry_number').order('journal_entry_id').order('line_number')
+      .range(data.length, data.length + 499);
+    if (page.error) throw page.error;
+    if (!Array.isArray(page.data)) throw new Error('Journal results missing');
+    if (!page.data.length) return { data, error: null };
+    for (const line of page.data) {
+      const key = JSON.stringify([line.journal_entry_id, line.line_number]);
+      if (seen.has(key)) throw new Error('Duplicate journal line or data changed. Refresh the report.');
+      seen.add(key);
+      data.push(line);
+    }
+  }
 }
 
 interface CAReportsProps {
@@ -69,7 +92,7 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
     { id: 'balance_sheet' as const, name: 'Balance Sheet', icon: Building2, description: 'Canonical journal-native balance sheet' },
     { id: 'fx_report' as const, name: 'FX Gain & Loss', icon: TrendingUp, description: 'Auditable realized & open FX reporting', highlight: true },
     { id: 'tax_compliance' as const, name: 'Tax Reports', icon: FileText, description: 'Canonical PPN, PPh, payments, Faktur and audit exports' },
-    { id: 'fixed_assets' as const, name: 'Fixed Asset Register', icon: Building2, description: 'Assets with depreciation' }
+    { id: 'fixed_assets' as const, name: 'Fixed Asset Register', icon: Building2, description: 'GL account summary · verify depreciation mapping' }
   ];
 
   useEffect(() => {
@@ -100,7 +123,10 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
     }
   };
 
+  const request = useRef(0);
   const loadReportData = async () => {
+    const seq = ++request.current;
+    setReportData(null);
     if (selectedReport === 'trial_balance' || selectedReport === 'profit_and_loss' || selectedReport === 'balance_sheet' || selectedReport === 'tax_compliance') {
       setReportData(null);
       setError(null);
@@ -145,12 +171,13 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
           break;
       }
 
-      setReportData(data);
+      if (seq === request.current) setReportData(data);
     } catch (error) {
+      if (seq !== request.current) return;
       console.error('Error loading report:', error);
       setError((error as any).message || 'Failed to load report');
     } finally {
-      setLoading(false);
+      if (seq === request.current) setLoading(false);
     }
   };
 
@@ -175,7 +202,7 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
     const accountIds = cashAccounts.map(a => a.id);
     const accountMap = new Map(cashAccounts.map(a => [a.id, a]));
 
-    const { data: lines, error } = await supabase.rpc('ca_report_journal_lines', {
+    const { data: lines, error } = await readAllJournalLines({
       p_date_from: dateRange.from,
       p_date_to: dateRange.to,
       p_account_ids: accountIds
@@ -225,7 +252,7 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
 
     const accountMap = new Map(coaAccounts?.map(a => [a.id, a]) || []);
 
-    const { data: lines, error } = await supabase.rpc('ca_report_journal_lines', {
+    const { data: lines, error } = await readAllJournalLines({
       p_date_from: '2025-01-01',
       p_date_to: dateRange.to,
       p_account_ids: accountIds
@@ -427,7 +454,7 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
   };
 
   const loadJournalRegister = async () => {
-    const { data: lines, error } = await supabase.rpc('ca_report_journal_lines', {
+    const { data: lines, error } = await readAllJournalLines({
       p_date_from: dateRange.from,
       p_date_to: dateRange.to,
       p_account_ids: null
@@ -459,7 +486,7 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
   };
 
   const loadGeneralLedger = async () => {
-    const { data: lines, error } = await supabase.rpc('ca_report_journal_lines', {
+    const { data: lines, error } = await readAllJournalLines({
       p_date_from: dateRange.from,
       p_date_to: dateRange.to,
       p_account_ids: null
@@ -514,7 +541,7 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
     const assetIds = coaRows.map(a => a.id);
 
     // Fetch all posted journal lines for these accounts (no date filter — fixed assets are cumulative)
-    const { data: lines, error: lineErr } = await supabase.rpc('ca_report_journal_lines', {
+    const { data: lines, error: lineErr } = await readAllJournalLines({
       p_date_from: '2000-01-01',
       p_date_to: dateRange.to,
       p_account_ids: assetIds
@@ -734,7 +761,7 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
         worksheetData = reportData.map((row: any) => ({
           'Asset Code': row.asset_code,
           'Asset Name': row.asset_name,
-          'Acquisition Date': row.acquisition_date,
+          'First GL Entry': row.acquisition_date,
           'Cost': row.cost,
           'Accumulated Depreciation': row.accumulated_depreciation,
           'Net Book Value': row.net_book_value
@@ -822,7 +849,7 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
           </h3>
           <button
             onClick={exportToExcel}
-            disabled={loading || !reportData || reportData.length === 0}
+            disabled={loading || !!error || !reportData || reportData.length === 0}
             className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
           >
             <Download className="w-4 h-4" />
@@ -972,7 +999,7 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
                     <>
                       <th className="px-1.5 py-1 text-left font-medium text-slate-700">Asset Code</th>
                       <th className="px-1.5 py-1 text-left font-medium text-slate-700">Asset Name</th>
-                      <th className="px-1.5 py-1 text-left font-medium text-slate-700">Acquisition Date</th>
+                      <th className="px-1.5 py-1 text-left font-medium text-slate-700">First GL Entry</th>
                       <th className="px-1.5 py-1 text-right font-medium text-slate-700">Cost</th>
                       <th className="px-1.5 py-1 text-right font-medium text-slate-700">Acc. Depreciation</th>
                       <th className="px-1.5 py-1 text-right font-medium text-slate-700">Net Book Value</th>
