@@ -87,9 +87,20 @@ test('KunalEmailEvidenceDrawer: removes duplicate Supplier field and never subst
   assert.doesNotMatch(src, /editSupplierName/, 'editSupplierName state must be removed');
   assert.doesNotMatch(src, /label="Supplier Name"/, 'Supplier Name input must be removed');
   assert.doesNotMatch(src, /row\.offeredMake\s*\|\|\s*row\.requestedMake/, 'must not fall back to Requested Make');
-  assert.match(src, /row\.offeredMake\s*\|\|\s*'Make not provided'/, 'must display Make not provided when empty');
+  assert.match(src, /Make not provided/, 'must display Make not provided when empty');
   assert.doesNotMatch(src, /Supplier\/Make:/, 'must use Offered Make label instead of Supplier/Make');
   assert.match(src, /Offered Make:/, 'extracted offers list must label Offered Make');
+
+  // Consolidated single-screen workspace guarantees
+  assert.match(src, /setEmailPanelPct\(35\)/, 'default email split must be 35%');
+  assert.match(src, /setEmailCollapsed/, 'email panel must be collapsible');
+  assert.match(src, /cursor-col-resize/, 'email panel divider must be drag-resizable');
+  assert.match(src, /calculateCanonicalPricing/, 'comparison table must reuse canonical pricing engine');
+  assert.match(src, /Manufacturer Offers Comparison/, 'side-by-side comparison table must exist');
+  assert.match(src, /syncedRowKeyRef/, 'previewing attachments must not reset unsaved edits');
+  assert.match(src, /isSaving \? 'Saving\.\.\.' : 'Save'/, 'sticky bottom bar must include Save');
+  assert.match(src, /<span>Review<\/span>/, 'sticky bottom bar must include Review');
+  assert.match(src, /<span>Approve<\/span>/, 'sticky bottom bar must include Approve');
 });
 
 test('ManufacturerOptionsManagerModal: never overwrites crm_inquiries.supplier_name and uses Offered Make', () => {

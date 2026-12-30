@@ -216,6 +216,8 @@ export interface UnifiedPricingRow {
     storagePath?: string;
     storageBucket?: string;
     batchNumber?: string | null;
+    pricingOptionId?: string | null;
+    make?: string | null;
     status: 'MATCHED' | 'REVIEW' | 'AMBIGUOUS' | 'MISSING';
   }>;
   docActionNotice?: string | null;
@@ -282,7 +284,7 @@ interface CrmInquiryItem {
 }
 
 // Canonical Calculation Helper calling pricingService.calculateFCL
-function calculateCanonicalPricing(
+export function calculateCanonicalPricing(
   sourcePrice: number | null,
   sourceCurrency: 'INR' | 'USD',
   quantityStr: string,
@@ -776,13 +778,21 @@ export function PricingWorksheet() {
 
     markInquiryLocallyMutated(targetRow.inquiryId, targetRow.aiReviewId);
     if (targetRow.aiReviewId) {
-      await supabase
+      const { error: revErr } = await supabase
         .from('kunal_ai_email_reviews')
         .update({
           action_status: 'price_saved',
           updated_at: new Date().toISOString(),
         })
         .eq('id', targetRow.aiReviewId);
+      if (revErr) {
+        showToast({
+          type: 'error',
+          title: 'Review Update Failed',
+          message: revErr.message || 'Could not confirm extraction.',
+        });
+        return;
+      }
     }
 
     const nextStatus: PricingRowStatus = isTerminalPricingStatus(targetRow.status)
@@ -1060,6 +1070,95 @@ export function PricingWorksheet() {
 
     updateRow(rowId, patch);
     markInquiryLocallyMutated(updatedInqId, targetRow.aiReviewId);
+    invalidateCrmInquiriesCache('pricing-worksheet');
+  };
+
+  // Persist inline manufacturer offer edits from the consolidated single-screen workspace.
+  // Updates ONLY modified offers in crm_inquiry_pricing_options; never overwrites Requested Make.
+  const handleSaveWorkspaceOffers = async (
+    rowId: string,
+    payload: {
+      inquiryId?: string | null;
+      offers: Array<{
+        id?: string;
+        offered_make: string;
+        source_price: number | null;
+        source_currency: 'INR' | 'USD';
+        selling_price: number | null;
+        landed_cost_usd: number | null;
+        suggested_quote_usd?: number | null;
+        margin_pct?: number | null;
+        is_selected: boolean;
+      }>;
+      freightUsdPerKg?: number;
+      indiaMarginPct?: number;
+      indonesiaMarginPct?: number;
+    },
+  ) => {
+    const targetRow = rows.find(r => r.id === rowId);
+    if (!targetRow) return;
+    const inqId = payload.inquiryId || targetRow.inquiryId;
+    const now = new Date().toISOString();
+
+    if (inqId) {
+      for (const off of payload.offers) {
+        if (!off.id || String(off.id).startsWith('ai-offer-')) continue;
+        const { error: optErr } = await supabase
+          .from('crm_inquiry_pricing_options')
+          .update({
+            offered_make: off.offered_make.trim(),
+            source_price: off.source_price,
+            source_currency: off.source_currency,
+            selling_price: off.selling_price,
+            landed_cost_usd: off.landed_cost_usd,
+            suggested_quote_usd: off.suggested_quote_usd ?? null,
+            margin_pct: off.margin_pct ?? null,
+            is_selected: off.is_selected,
+            updated_at: now,
+          })
+          .eq('id', off.id)
+          .eq('inquiry_id', inqId);
+        if (optErr) {
+          throw new Error(optErr.message || 'Failed to save manufacturer offer.');
+        }
+      }
+    }
+
+    const selected = payload.offers.find(o => o.is_selected) || payload.offers[0];
+    const nextOpts = (targetRow.allPricingOptions || []).map(existing => {
+      const updated = payload.offers.find(o => o.id && o.id === existing.id);
+      if (!updated) return existing;
+      return {
+        ...existing,
+        offered_make: updated.offered_make.trim(),
+        source_price: updated.source_price,
+        source_currency: updated.source_currency,
+        selling_price: updated.selling_price,
+        landed_cost_usd: updated.landed_cost_usd,
+        suggested_quote_usd: updated.suggested_quote_usd ?? existing.suggested_quote_usd,
+        margin_pct: updated.margin_pct ?? existing.margin_pct,
+        is_selected: updated.is_selected,
+      };
+    });
+
+    const patch: Partial<UnifiedPricingRow> = {
+      allPricingOptions: nextOpts,
+      ...(payload.freightUsdPerKg !== undefined ? { freightUsdPerKg: payload.freightUsdPerKg } : {}),
+      ...(payload.indiaMarginPct !== undefined ? { indiaMarginPct: payload.indiaMarginPct } : {}),
+      ...(payload.indonesiaMarginPct !== undefined ? { indonesiaMarginPct: payload.indonesiaMarginPct } : {}),
+    };
+    if (selected) {
+      patch.offeredMake = selected.offered_make.trim();
+      patch.sourcePrice = selected.source_price;
+      patch.sourceCurrency = selected.source_currency;
+      patch.landedCostUsd = selected.landed_cost_usd;
+      patch.suggestedQuoteUsd = selected.suggested_quote_usd ?? targetRow.suggestedQuoteUsd;
+      patch.quotePrice = selected.selling_price;
+    }
+
+    updateRow(rowId, patch);
+    setEvidenceDrawerRow(prev => (prev && prev.id === rowId ? { ...prev, ...patch } : prev));
+    markInquiryLocallyMutated(inqId, targetRow.aiReviewId);
     invalidateCrmInquiriesCache('pricing-worksheet');
   };
 
@@ -5460,15 +5559,17 @@ export function PricingWorksheet() {
         );
       })()}
 
-      {/* Internal Email Evidence Drawer */}
+      {/* Internal Email Evidence Drawer / Consolidated Single-Screen Workspace */}
       <KunalEmailEvidenceDrawer
         isOpen={Boolean(evidenceDrawerRow)}
         onClose={() => setEvidenceDrawerRow(null)}
         row={evidenceDrawerRow}
         allInquiries={allInquiriesList}
         makeOptions={makeOptions}
+        pricingConfig={config}
         onAccept={handleAcceptExtraction}
         onSaveCorrection={handleSaveCorrection}
+        onSaveOffers={handleSaveWorkspaceOffers}
       />
 
       {optionsManagerRow?.inquiryId && (
