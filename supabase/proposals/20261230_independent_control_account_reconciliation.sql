@@ -125,12 +125,28 @@ BEGIN
   LEFT JOIN public.purchase_invoices pi ON pi.id = h.purchase_invoice_id;
 
   -- ── 3. Inventory (1130): GL vs Physical/In-Transit Valuation ───────────────
-  SELECT
-    COALESCE(inventory_gl, 0),
-    COALESCE(total_supported_valuation, 0)
-  INTO v_inv_gl, v_inv_sub
-  FROM public.inventory_gl_valuation_reconciliation
-  LIMIT 1;
+  -- inventory_gl_valuation_reconciliation is a CURRENT-STATE view (no date param).
+  -- Never compare historical GL 1130 against current physical stock for past cutoffs.
+  IF p_as_of_date = CURRENT_DATE THEN
+    SELECT
+      COALESCE(inventory_gl, 0),
+      COALESCE(total_supported_valuation, 0)
+    INTO v_inv_gl, v_inv_sub
+    FROM public.inventory_gl_valuation_reconciliation
+    LIMIT 1;
+  ELSE
+    SELECT COALESCE(SUM(jel.debit - jel.credit), 0)
+      INTO v_inv_gl
+    FROM public.journal_entry_lines jel
+    JOIN public.journal_entries je ON je.id = jel.journal_entry_id
+    JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
+    WHERE coa.code = '1130'
+      AND je.is_posted = true
+      AND COALESCE(je.is_reversed, false) = false
+      AND COALESCE(je.is_cancelled, false) = false
+      AND je.entry_date <= p_as_of_date;
+    v_inv_sub := NULL;
+  END IF;
 
   RETURN QUERY VALUES
     (
@@ -187,11 +203,15 @@ BEGIN
     ),
     (
       '1130'::text,
-      'Inventory (Physical + In-Transit + Pending Arrival)'::text,
-      ROUND(v_inv_gl, 2),
-      ROUND(v_inv_sub, 2),
-      ROUND(v_inv_gl - v_inv_sub, 2),
       CASE
+        WHEN v_inv_sub IS NULL THEN 'Inventory (Historical GL Only — Current View N/A)'::text
+        ELSE 'Inventory (Physical + In-Transit + Pending Arrival)'::text
+      END,
+      ROUND(v_inv_gl, 2),
+      CASE WHEN v_inv_sub IS NULL THEN NULL::numeric ELSE ROUND(v_inv_sub, 2) END,
+      CASE WHEN v_inv_sub IS NULL THEN NULL::numeric ELSE ROUND(v_inv_gl - v_inv_sub, 2) END,
+      CASE
+        WHEN v_inv_sub IS NULL THEN 'historical_gl_only'::text
         WHEN ABS(v_inv_gl - v_inv_sub) <= 1.00 THEN 'reconciled'
         ELSE 'timing_or_open_work'
       END

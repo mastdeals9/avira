@@ -136,6 +136,26 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - Extended `src/components/finance/IntegrityMonitor.tsx` with `RED` / `AMBER` / `INFORMATIONAL` classifications and 4 new read-only checks (`pi_missing_fx`, `pi_missing_due_date`, `si_missing_due_date`, `unmatched_bank_lines`) with drill-down links.
 - **Phase 9 — OCR Closure Preserved:**
   - Commit `edcccd09` preserved: scanned-document OCR disabled gracefully in `import-gmail-sync-worker/index.ts`, UI shows `Manual Review`, Gmail sync & attachment saving & Kunal Pricing AI extraction remain intact. Edge Function deployment from authorized account still pending (local CLI returns HTTP 403).
+
+---
+
+## 10. Stabilization Verification & Legacy Test Classification (2026-12-30)
+- **CRM `Price Ready` Enum Fix (pushed `8a1cff1d`):** Removed nonexistent enum values (`deal_won`, `deal_lost`, `quoted`, `quote_sent`, `price_submitted`) from `useCrmInquiries.ts`; verified all KPI filters against live prod enums (`active=223`, `closed=1`, `price_ready=7`, `waiting_customer/quote_sent=22`, `waiting_india=213`, `followup_due=0`).
+- **Independent Reconciliation SQL Historical-Cutoff Guard (`supabase/proposals/20261230_independent_control_account_reconciliation.sql`):**
+  - Updated `1130` Inventory so `p_as_of_date < CURRENT_DATE` returns historical GL `1130` only (`subledger_balance = NULL`, `status = 'historical_gl_only'`) instead of falsely comparing historical GL against the current-state `inventory_gl_valuation_reconciliation` view.
+  - Verified in isolated local QA Postgres (`127.0.0.1:54322`, `BEGIN ... ROLLBACK`):
+    - Compiled cleanly alongside applied `20261229174930_historical_ar_ap_point_in_time.sql`.
+    - `1120` AR detected real `+Rp 7,500,000.00` GL-vs-subledger difference (`status = 'difference'`).
+    - `2110-PAYEE` returned `gl = Rp 3,000,000.00`, `sub = NULL`, `diff = NULL`, `status = 'breakdown_only'`.
+    - `1130` returned `gl = Rp 3,000,000.00`, `sub = NULL`, `status = 'historical_gl_only'`.
+    - March sale (`+Rp 10M`) → March correction (`-Rp 2.5M`) → reversal dynamically updated **both** March 31 and April 30 balances (`10M → 7.5M → 10M`).
+  - **NOT applied to production.**
+- **Legacy Test Suite Classification (`411` files in `tests/`):**
+  - `116` depend on `SUPABASE_DB_URL` / `pg.Client` / `createClient(...)`.
+  - `145` reference archived/historical SQL migrations.
+  - `88` reference specific historical live-production record IDs (`EXP/26`, `E441/2026`, `HM000004`, `E0000244`).
+  - `81` perform source-text regex checks tied to earlier UI layouts/copy.
+  - No legacy tests were deleted or weakened.
     - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
     - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).

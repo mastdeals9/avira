@@ -21,6 +21,10 @@ test('Independent reconciliation proposal removes circular AP/AR self-comparison
 
   // Historical FX conversion must use invoice's own exchange_rate (never today's rate)
   assert.match(sql, /pi\.exchange_rate/, 'USD AP must use historical invoice exchange_rate');
+
+  // Historical cutoff guard: never compare past GL 1130 to current-state view
+  assert.match(sql, /p_as_of_date\s*=\s*CURRENT_DATE/, 'inventory reconciliation must guard historical cutoffs');
+  assert.match(sql, /'historical_gl_only'::text/, 'past cutoff inventory must return historical_gl_only');
 });
 
 test('IntegrityMonitor classifies RED, AMBER, and INFORMATIONAL checks with drill-downs', () => {
