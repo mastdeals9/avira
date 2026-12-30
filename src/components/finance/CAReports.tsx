@@ -336,6 +336,7 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
       `)
       .gte('invoice_date', dateRange.from)
       .lte('invoice_date', dateRange.to)
+      .neq('payment_status', 'cancelled')
       .order('invoice_date', { ascending: true });
 
     if (error) throw error;
@@ -394,10 +395,14 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
         stamp_duty_amount,
         total_amount,
         currency,
+        exchange_rate,
+        status,
         suppliers(company_name)
       `)
       .gte('invoice_date', dateRange.from)
       .lte('invoice_date', dateRange.to)
+      .neq('status', 'cancelled')
+      .neq('status', 'draft')
       .order('invoice_date', { ascending: true });
 
     if (error) throw error;
@@ -406,6 +411,8 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
       invoice_date: po.invoice_date,
       invoice_number: po.invoice_number,
       supplier_name: (po.suppliers as any)?.company_name,
+      status: po.status,
+      exchange_rate: po.exchange_rate,
       net_amount: po.subtotal,
       ppn: po.tax_amount,
       total_amount: po.total_amount,
@@ -796,7 +803,26 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
 
     worksheet['!cols'] = dataKeys.map(() => ({ wch: 15 }));
 
+    const coverRows = [
+      ['AVIRA ERP — CA REPORT PACKAGE COVER SHEET'],
+      ['Entity', companyName],
+      ['Report', reportTitle],
+      ['Date Range', hasDateRange ? `${dateRange.from} to ${dateRange.to}` : 'Current / Cumulative'],
+      ['Timezone', 'Asia/Jakarta (WIB, UTC+7)'],
+      ['Functional Basis', 'IDR (native foreign currencies preserved separately where applicable)'],
+      ['Row Count', reportData.length],
+      ['Exported At', new Date().toISOString()],
+      ['Scope Note', selectedReport === 'stock_report'
+        ? 'Current active batch valuation only — not a historical cutoff.'
+        : selectedReport === 'fixed_assets'
+          ? 'GL account summary only — verify explicit asset-level depreciation mapping.'
+          : 'Active posted transactions excluding draft/cancelled/reversed where supported by source.'],
+    ];
+    const coverSheet = XLSX.utils.aoa_to_sheet(coverRows.map(r => r.map(sanitizeCsvCell)));
+    coverSheet['!cols'] = [{ wch: 24 }, { wch: 68 }];
+
     const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, coverSheet, 'Cover Sheet');
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Report');
     XLSX.writeFile(workbook, filename);
   };
@@ -856,6 +882,12 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
             Export to Excel
           </button>
         </div>
+
+        {selectedReport === 'stock_report' && (
+          <div className="mb-3 px-2.5 py-1.5 rounded border border-amber-200 bg-amber-50 text-[11px] text-amber-900">
+            Current active batch valuation (not a historical cutoff). Use Inventory Movement for period flows.
+          </div>
+        )}
 
         {selectedReport === 'bank_ledger' && (
           <div className="mb-4 flex items-center gap-2">
@@ -954,7 +986,13 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
                       <th className="px-1.5 py-1 text-left font-medium text-slate-700">Narration</th>
                     </>
                   )}
-                  {selectedReport === 'bank_ledger' && (
+                  {selectedReport === 'stock_report' && (
+          <div className="mb-3 px-2.5 py-1.5 rounded border border-amber-200 bg-amber-50 text-[11px] text-amber-900">
+            Current active batch valuation (not a historical cutoff). Use Inventory Movement for period flows.
+          </div>
+        )}
+
+        {selectedReport === 'bank_ledger' && (
                     <>
                       <th className="px-1.5 py-1 text-left font-medium text-slate-700">Date</th>
                       <th className="px-1.5 py-1 text-left font-medium text-slate-700">Voucher No</th>
@@ -1154,7 +1192,7 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
             </table>
             {reportData.length > 100 && (
               <div className="text-center py-4 text-slate-500 text-sm">
-                {['cash_ledger', 'bank_ledger', 'general_ledger'].includes(selectedReport)
+                {['cash_ledger', 'bank_ledger', 'general_ledger', 'chart_of_accounts', 'inventory_movement', 'stock_report', 'journal_register'].includes(selectedReport)
                   ? `Showing all ${reportData.length} records.`
                   : `Showing first 100 records. Export to Excel to see all ${reportData.length} records.`}
               </div>
