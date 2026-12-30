@@ -680,24 +680,6 @@ export function DocumentCellDrawer({
               }
             };
 
-            const handleReextract = async () => {
-              setBusy('reextract');
-              try {
-                const { data, error } = await supabase.functions.invoke('import-gmail-sync-worker', {
-                  body: { mailboxEmail: 'kunal@avira.co.id', mode: 'reextract', extractionId: matchingExtraction.id, dryRun: false },
-                });
-                if (error || data?.ok === false) {
-                  throw new Error(data?.extraction_error || data?.error || error?.message || 'Re-extraction failed');
-                }
-                showToast({ type: 'success', title: 'Re-extracted', message: `${data?.document_type || 'Document'} via ${data?.ocr_model_used || data?.extraction_method || 'extractor'}.` });
-                await onRefresh();
-              } catch (e) {
-                showToast({ type: 'error', title: 'Re-extraction failed', message: e instanceof Error ? e.message : String(e) });
-              } finally {
-                setBusy(null);
-              }
-            };
-
             return (
               <div className="space-y-2 pt-2 border-t border-gray-100">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -705,26 +687,16 @@ export function DocumentCellDrawer({
                     Extracted Fields · {matchingExtraction.detected_document_type || 'OTHER'}
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${ocrErr ? 'bg-red-100 text-red-700' : 'bg-slate-100 text-slate-600'}`}>
-                      {ocrErr ? 'OCR Error' : method.replace(/_/g, ' ')}
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${ocrErr || method === 'manual_review_required' || method === 'queued_for_extraction' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'}`}>
+                      {ocrErr || method === 'manual_review_required' || method === 'queued_for_extraction' ? 'Manual Review' : method.replace(/_/g, ' ')}
                     </span>
-                    {canManage && (
-                      <button
-                        type="button"
-                        disabled={busy === 'reextract'}
-                        onClick={() => void handleReextract()}
-                        className="px-2 py-0.5 rounded border border-gray-200 bg-white text-[10px] font-medium hover:bg-gray-50 disabled:opacity-50"
-                      >
-                        {busy === 'reextract' ? 'Extracting…' : 'Re-extract'}
-                      </button>
-                    )}
                   </div>
                 </div>
 
-                {ocrErr && (
+                {(ocrErr || method === 'manual_review_required' || method === 'queued_for_extraction') && (
                   <details className="p-2 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                    <summary className="cursor-pointer font-medium">Text extraction pending — click Re-extract to retry</summary>
-                    <div className="mt-1 text-[10px] text-amber-800">Audit detail: {ocrErr}</div>
+                    <summary className="cursor-pointer font-medium">Manual review required (automated import OCR disabled)</summary>
+                    {ocrErr && <div className="mt-1 text-[10px] text-amber-800">Previous detail: {ocrErr}</div>}
                   </details>
                 )}
 

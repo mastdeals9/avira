@@ -1765,28 +1765,9 @@ export function ImportShipmentsPanel({
                                       </>
                                     )}
                                     {canManageShipments && att.extraction_id && (
-                                      <button
-                                        type="button"
-                                        disabled={busyKey === `reext-${att.extraction_id}`}
-                                        onClick={async () => {
-                                          setBusyKey(`reext-${att.extraction_id}`);
-                                          try {
-                                            const { data, error } = await supabase.functions.invoke('import-gmail-sync-worker', {
-                                              body: { mailboxEmail: 'kunal@avira.co.id', mode: 'reextract', extractionId: att.extraction_id, dryRun: false },
-                                            });
-                                            if (error || data?.ok === false) throw new Error(data?.extraction_error || data?.error || error?.message || 'Re-extract failed');
-                                            showToast({ type: 'success', title: 'Re-extracted', message: `${att.filename}: ${data?.document_type || 'ok'}` });
-                                            await refreshSelected();
-                                          } catch (e) {
-                                            showToast({ type: 'error', title: 'Re-extract failed', message: e instanceof Error ? e.message : String(e) });
-                                          } finally {
-                                            setBusyKey(null);
-                                          }
-                                        }}
-                                        className="text-amber-700 hover:underline disabled:opacity-40"
-                                      >
-                                        {busyKey === `reext-${att.extraction_id}` ? 'Extracting…' : 'Re-extract'}
-                                      </button>
+                                      <span className="text-[10px] text-amber-700 font-medium" title="Automated import OCR disabled; review document manually">
+                                        Manual review
+                                      </span>
                                     )}
                                     {canManageShipments && (
                                       <button

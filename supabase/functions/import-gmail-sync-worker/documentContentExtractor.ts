@@ -21,7 +21,7 @@ export interface ContentExtractionResult extends ExtractedDocFields {
   next_start_page?: number | null;
   page_range_processed?: { start: number; end: number };
   raw_text_excerpt: string;
-  extraction_method: 'pdfjs_dist' | 'pdfjs_dist_chunked' | 'pdf_stream_fallback' | 'gemini_ocr_ai' | 'openai_ocr_ai' | 'pending_ocr_no_key' | 'queued_for_extraction';
+  extraction_method: 'pdfjs_dist' | 'pdfjs_dist_chunked' | 'pdf_stream_fallback' | 'gemini_ocr_ai' | 'openai_ocr_ai' | 'pending_ocr_no_key' | 'queued_for_extraction' | 'manual_review_required';
   extraction_status: 'pending_review';
   retry_eligible: boolean;
   extraction_error: string | null;

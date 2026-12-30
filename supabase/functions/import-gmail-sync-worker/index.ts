@@ -26,7 +26,7 @@ import {
   isMailboxAuthorized,
   type OutboxItem,
 } from './gapClosureCore.ts';
-import { extractAndAnalyzeDocumentBytes, discoverSupportedGeminiModels } from './documentContentExtractor.ts';
+import { discoverSupportedGeminiModels } from './documentContentExtractor.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -308,179 +308,51 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, mode, selectedModel: models[0] || null, models, openaiFallbackConfigured: Boolean(Deno.env.get('OPENAI_API_KEY')) });
     }
 
-    // Mode: reextract — process individual stored attachment extraction(s) with durable checkpoints
+    // Mode: reextract — import scanned-document OCR is permanently disabled
+    // to prevent Edge Function HTTP 546 / CPU exhaustion. Preserve all existing
+    // documents, extracted data, Gmail sync, and manual review workflows.
     if (mode === 'reextract') {
       const extractionId = String(body.extractionId || '').trim();
-      const batchLimit = Math.min(Math.max(Number(body.limit || 1), 1), 3);
-      const geminiKey = Deno.env.get('GEMINI_API_KEY') || undefined;
-      const openaiKey = Deno.env.get('OPENAI_API_KEY') || undefined;
-
-      let targets: Array<{
-        id: string;
-        universal_document_id: string | null;
-        universal_document_version_id: string | null;
-        original_filename: string;
-        mime_type: string | null;
-        file_sha256: string;
-        extracted_fields?: Record<string, unknown> | null;
-      }> = [];
-
       if (extractionId) {
-        const { data: extRow, error: extLoadErr } = await supabase
+        const { data: extRow } = await supabase
           .from('import_attachment_extractions')
-          .select('id, universal_document_id, universal_document_version_id, original_filename, mime_type, file_sha256, extracted_fields')
+          .select('id, extracted_fields')
           .eq('id', extractionId)
           .maybeSingle();
-        if (extLoadErr || !extRow) return json({ ok: false, error: 'Extraction record not found' }, 404);
-        targets = [extRow];
-      } else {
-        const { data: queueRows, error: qErr } = await supabase
-          .from('import_attachment_extractions')
-          .select('id, universal_document_id, universal_document_version_id, original_filename, mime_type, file_sha256, extracted_fields')
-          .or('extraction_status.eq.failed,extracted_fields->>extraction_method.eq.queued_for_extraction,extracted_fields->>extraction_method.eq.pdfjs_dist_chunked,extracted_fields->>extraction_method.eq.pending_ocr_no_key,extracted_fields->>extraction_error.not.is.null')
-          .order('created_at', { ascending: true })
-          .limit(batchLimit);
-        if (qErr) return json({ ok: false, error: qErr.message }, 500);
-        targets = queueRows || [];
+        if (extRow) {
+          const prevFields = (extRow.extracted_fields || {}) as Record<string, unknown>;
+          const prevTextLen = typeof prevFields.raw_text_excerpt === 'string'
+            ? prevFields.raw_text_excerpt.trim().length
+            : 0;
+          if (prevTextLen < 20) {
+            await supabase
+              .from('import_attachment_extractions')
+              .update({
+                extraction_status: 'pending_review',
+                extracted_fields: {
+                  ...prevFields,
+                  extraction_method: 'manual_review_required',
+                  retry_eligible: false,
+                  extraction_error: null,
+                  manual_review_reason: 'Automated import OCR disabled; please review document manually.',
+                },
+              })
+              .eq('id', extractionId);
+          }
+        }
       }
-
-      const results: Array<Record<string, unknown>> = [];
-      let failedCount = 0;
-
-      for (const extRow of targets) {
-        const prevFields = (extRow.extracted_fields || {}) as Record<string, unknown>;
-        const prevRetryCount = Number(prevFields.retry_count || 0);
-        const startPage = Math.max(1, Number(prevFields.next_start_page || 1));
-        const previousText = typeof prevFields.raw_text_excerpt === 'string' && startPage > 1
-          ? prevFields.raw_text_excerpt
-          : '';
-        const MAX_OCR_RETRIES = 3;
-        if (!extractionId && prevRetryCount >= MAX_OCR_RETRIES && prevFields.retry_eligible === false) {
-          results.push({ id: extRow.id, ok: false, filename: extRow.original_filename, skipped: true, reason: 'max_retries_reached' });
-          continue;
-        }
-        const storagePath = `import-control/sha256/${extRow.file_sha256}`;
-        const { data: fileBlob, error: dlErr } = await supabase.storage.from('documents').download(storagePath);
-        if (dlErr || !fileBlob) {
-          failedCount += 1;
-          results.push({ id: extRow.id, ok: false, filename: extRow.original_filename, error: `Stored file unavailable: ${dlErr?.message || storagePath}` });
-          await supabase.from('import_attachment_extractions').update({
-            extraction_status: 'failed',
-            extracted_fields: {
-              extraction_method: 'pending_ocr_no_key',
-              extraction_error: `Stored file unavailable: ${dlErr?.message || storagePath}`,
-              retry_count: prevRetryCount + 1,
-              retry_eligible: prevRetryCount + 1 < MAX_OCR_RETRIES,
-            },
-          }).eq('id', extRow.id);
-          continue;
-        }
-        const bytes = new Uint8Array(await fileBlob.arrayBuffer());
-        const extracted = await extractAndAnalyzeDocumentBytes({
-          filename: extRow.original_filename,
-          mimeType: extRow.mime_type || 'application/pdf',
-          bytes,
-          geminiApiKey: geminiKey,
-          openaiApiKey: openaiKey,
-          startPage,
-          maxPagesPerChunk: Math.min(Math.max(Number(body.maxPagesPerChunk || 5), 1), 15),
-          previousText,
-          usePdfJs: false,
-        });
-
-        // Never mark an extraction successful (pending_review) without usable extracted text.
-        const hasUsableContent = extracted.raw_text_excerpt.trim().length >= 20;
-        const failedOcr = !extracted.has_more_pages && !hasUsableContent;
-        if (failedOcr) failedCount += 1;
-        const payloadWithCheckpoint = {
-          ...extracted,
-          retry_count: failedOcr ? prevRetryCount + 1 : prevRetryCount,
-          retry_eligible: failedOcr ? (extracted.retry_eligible && prevRetryCount + 1 < MAX_OCR_RETRIES) : false,
-        };
-
-        // Retry once with a JSON-sanitized payload if Postgres rejects the
-        // serialization (unpaired surrogates / NUL from AI OCR output).
-        let sanitizedExtracted: typeof payloadWithCheckpoint = payloadWithCheckpoint;
-        let updErr: { message: string } | null = null;
-        const updRes = await supabase
-          .from('import_attachment_extractions')
-          .update({
-            detected_document_type: payloadWithCheckpoint.document_type,
-            extracted_fields: payloadWithCheckpoint,
-            confidence: payloadWithCheckpoint.confidence,
-            extraction_status: failedOcr ? 'failed' : 'pending_review',
-          })
-          .eq('id', extRow.id);
-        updErr = updRes.error;
-        if (updErr && /Unicode escape|unicode/i.test(updErr.message)) {
-          const safeJson = JSON.stringify(payloadWithCheckpoint)
-            .replace(/\\u0000/g, '')
-            .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
-          const cleanFields = JSON.parse(safeJson);
-          const retryRes = await supabase
-            .from('import_attachment_extractions')
-            .update({
-              detected_document_type: cleanFields.document_type,
-              extracted_fields: cleanFields,
-              confidence: cleanFields.confidence,
-              extraction_status: failedOcr ? 'failed' : 'pending_review',
-            })
-            .eq('id', extRow.id);
-          updErr = retryRes.error;
-          sanitizedExtracted = cleanFields;
-        }
-        if (updErr) {
-          failedCount += 1;
-          results.push({ id: extRow.id, ok: false, filename: extRow.original_filename, error: updErr.message });
-          continue;
-        }
-
-        // Keep attachment link status in sync
-        await supabase.from('import_gmail_message_attachments')
-          .update({
-            status: failedOcr ? 'failed' : 'saved',
-            last_error: failedOcr ? sanitizedExtracted.extraction_error : null,
-          })
-          .eq('extraction_id', extRow.id);
-
-        results.push({
-          id: extRow.id,
-          ok: !failedOcr,
-          filename: extRow.original_filename,
-          document_type: sanitizedExtracted.document_type,
-          extraction_method: sanitizedExtracted.extraction_method,
-          ocr_provider: sanitizedExtracted.ocr_provider,
-          ocr_model_used: sanitizedExtracted.ocr_model_used,
-          confidence: sanitizedExtracted.confidence,
-          extraction_error: sanitizedExtracted.extraction_error,
-          retry_eligible: sanitizedExtracted.retry_eligible,
-        });
-      }
-
-      // Report remaining queue count for automatic continuation
-      let remainingCount = 0;
-      let nextExtractionId: string | null = null;
-      if (!extractionId) {
-        const { data: remRows } = await supabase
-          .from('import_attachment_extractions')
-          .select('id')
-          .or('extraction_status.eq.failed,extracted_fields->>extraction_method.eq.queued_for_extraction,extracted_fields->>extraction_method.eq.pending_ocr_no_key,extracted_fields->>extraction_error.not.is.null')
-          .order('created_at', { ascending: true })
-          .limit(50);
-        remainingCount = (remRows || []).length;
-        nextExtractionId = remRows?.[0]?.id || null;
-      }
-
       return json({
-        ok: failedCount === 0,
+        ok: true,
         mode,
-        processed: results.length,
-        failed: failedCount,
-        remainingCount,
-        hasMore: remainingCount > 0,
-        nextExtractionId,
-        results,
-      }, failedCount === 0 ? 200 : 207);
+        ocr_disabled: true,
+        processed: 0,
+        failed: 0,
+        remainingCount: 0,
+        hasMore: false,
+        nextExtractionId: null,
+        message: 'Import scanned-document OCR is disabled. Documents are saved for manual review.',
+        results: [],
+      });
     }
 
     // Shared full message processing pipeline used by BOTH normal sync AND retry_failed
@@ -668,10 +540,11 @@ Deno.serve(async (req: Request) => {
                 file_size_bytes: bytes.byteLength,
                 detected_document_type: 'OTHER',
                 extracted_fields: {
-                  extraction_method: 'queued_for_extraction',
+                  extraction_method: 'manual_review_required',
                   extraction_status: 'pending_review',
-                  retry_eligible: true,
+                  retry_eligible: false,
                   extraction_error: null,
+                  manual_review_reason: 'Automated import OCR disabled; please review document manually.',
                   raw_text_excerpt: '',
                 },
                 confidence: 0,
