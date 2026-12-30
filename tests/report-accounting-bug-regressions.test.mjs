@@ -10,8 +10,8 @@ assert.doesNotMatch(payables, /WHERE fe\.payment_method IS NULL/);
 assert.match(ledger, /bank_statement_allocations/);
 assert.match(ledger, /allocation_amount/);
 assert.match(ledger, /Canonical allocations/);
-assert.match(reports, /Functional IDR \(USD transaction amounts are not converted or mixed\)/);
-assert.match(reports, /Reporting basis/);
+assert.match(reports, /Reporting Basis: Functional IDR \(Reference USD Rate:/);
+assert.match(reports, /Basis:.*Functional IDR/);
 
 // The protected split remains represented as two canonical allocations whose
 // amounts sum to one bank event (Rp3,161,000 + Rp490,500 = Rp3,651,500).
