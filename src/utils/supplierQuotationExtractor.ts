@@ -230,8 +230,10 @@ export function buildSupplierQuotationDrafts(params: {
     parsedRows.find((r) => r.product_name && !isPriceLikeText(r.product_name))?.product_name?.trim() ||
     '';
 
-  const supplierName = (fromName || fromEmail || '').trim();
-  const supplierContact = (fromEmail || '').trim();
+  // Never derive manufacturer/supplier identity from the email sender (e.g. internal coordinator).
+  // Keep sender strictly as email evidence via supplierContact.
+  const supplierName = '';
+  const supplierContact = (fromEmail || fromName || '').trim();
 
   const grouped = new Map<string, ExtractedSupplierProduct>();
 
@@ -293,7 +295,7 @@ export function buildSupplierQuotationDrafts(params: {
     // Guard: never treat Documents Required ("Both", "COA", etc.) as remark or make
     const docsReqNorm = (row.documents_required || '').trim().toLowerCase();
     const finalRemark = cleanRemark && cleanRemark.toLowerCase() !== docsReqNorm ? cleanRemark : '';
-    const finalMake = makeLabel.toLowerCase() !== docsReqNorm && makeLabel.toLowerCase() !== supplierName.toLowerCase() ? makeLabel : '';
+    const finalMake = makeLabel.toLowerCase() !== docsReqNorm ? makeLabel : '';
 
     const dup = group.offers.some(
       (o) =>

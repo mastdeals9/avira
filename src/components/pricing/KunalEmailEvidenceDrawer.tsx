@@ -188,7 +188,6 @@ export function KunalEmailEvidenceDrawer({
   const [editInquiryId, setEditInquiryId] = useState('');
   const [editProductName, setEditProductName] = useState('');
   const [editOfferedMake, setEditOfferedMake] = useState('');
-  const [editSupplierName, setEditSupplierName] = useState('');
   const [editPrice, setEditPrice] = useState('');
   const [editCurrency, setEditCurrency] = useState<'INR' | 'USD'>('INR');
   const [editUnit, setEditUnit] = useState('KG');
@@ -200,7 +199,6 @@ export function KunalEmailEvidenceDrawer({
       setEditInquiryId(row.inquiryId || '');
       setEditProductName(row.productName || '');
       setEditOfferedMake(row.offeredMake || '');
-      setEditSupplierName(row.supplierName || '');
       setEditPrice(row.sourcePrice != null ? String(row.sourcePrice) : '');
       setEditCurrency(row.sourceCurrency || 'INR');
       setEditUnit(row.unit || 'KG');
@@ -427,8 +425,7 @@ export function KunalEmailEvidenceDrawer({
       await onSaveCorrection(row.id, {
         inquiryId: editInquiryId || undefined,
         productName: editProductName || undefined,
-        offeredMake: editOfferedMake || undefined,
-        supplierName: editSupplierName || undefined,
+        offeredMake: editOfferedMake,
         sourcePrice: validPrice,
         sourceCurrency: editCurrency,
         unit: editUnit,
@@ -1012,16 +1009,6 @@ export function KunalEmailEvidenceDrawer({
 
                       <div>
                         <div className="flex items-center justify-between">
-                          <span className="text-gray-400 text-[10px] uppercase font-semibold">Supplier</span>
-                          <span className={`text-[9px] font-bold px-1 rounded ${hasRealGmail ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'}`}>
-                            {hasRealGmail ? 'EMAIL BODY' : 'CRM'}
-                          </span>
-                        </div>
-                        <span className="font-bold text-gray-900">{row.supplierName || '-'}</span>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between">
                           <span className="text-gray-400 text-[10px] uppercase font-semibold">Requested Make</span>
                           <span className="text-[9px] font-bold px-1 rounded bg-gray-100 text-gray-600">CRM</span>
                         </div>
@@ -1035,7 +1022,7 @@ export function KunalEmailEvidenceDrawer({
                             {hasRealGmail ? 'EMAIL BODY' : 'CRM'}
                           </span>
                         </div>
-                        <span className="font-bold text-gray-900">{row.offeredMake || row.requestedMake || '-'}</span>
+                        <span className="font-bold text-gray-900">{row.offeredMake || 'Make not provided'}</span>
                       </div>
 
                       <div>
@@ -1293,8 +1280,8 @@ export function KunalEmailEvidenceDrawer({
 
                                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-2 gap-y-0.5 text-[10px] text-gray-600">
                                   <div>
-                                    <span className="text-gray-400">Supplier/Make: </span>
-                                    <strong className="text-gray-800">{offer.supplier_name || offer.offered_make || offer.make || '—'}</strong>
+                                    <span className="text-gray-400">Offered Make: </span>
+                                    <strong className="text-gray-800">{offer.offered_make || offer.make || 'Make not provided'}</strong>
                                   </div>
                                   <div>
                                     <span className="text-gray-400">Qty/MOQ: </span>
@@ -1369,21 +1356,12 @@ export function KunalEmailEvidenceDrawer({
                           list="make-drawer-options"
                           value={editOfferedMake}
                           onChange={e => setEditOfferedMake(e.target.value)}
+                          placeholder="Make not provided"
                           className={FLOAT_INPUT}
                         />
                         <datalist id="make-drawer-options">
                           {makeOptions.map(m => <option key={m} value={m} />)}
                         </datalist>
-                      </FloatingField>
-                    </SapRow>
-
-                    <SapRow>
-                      <FloatingField label="Supplier Name" filled={!!editSupplierName} span={12}>
-                        <input
-                          value={editSupplierName}
-                          onChange={e => setEditSupplierName(e.target.value)}
-                          className={FLOAT_INPUT}
-                        />
                       </FloatingField>
                     </SapRow>
 

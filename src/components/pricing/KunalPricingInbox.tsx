@@ -844,7 +844,7 @@ export const KunalPricingInbox: React.FC<KunalPricingInboxProps> = ({ onQueueUpd
       );
       const pricedCount = linkedProducts.filter((p) => p.offers.some((o) => (o.sourcePrice ?? 0) > 0)).length;
       setExtractSummary(
-        `Supplier quotation from ${draft.supplierName || parsedFrom.email} (${pricedCount} product(s) priced)`
+        `Email from ${parsedFrom.name || parsedFrom.email} (${pricedCount} product(s) priced)`
       );
       setExtractAiType('India Supplier Price');
       setExtractModalOpen(true);
@@ -983,7 +983,7 @@ export const KunalPricingInbox: React.FC<KunalPricingInboxProps> = ({ onQueueUpd
             requested_make: prod.requestedMake.trim() || null,
             offered_make: off.offeredMake.trim() || null,
             alternate_make: off.alternateMake.trim() || null,
-            supplier_name: off.supplierName.trim() || null,
+            supplier_name: null,
             supplier_contact: off.supplierContact.trim() || null,
             source_price: off.sourcePrice,
             source_currency: off.sourceCurrency,
@@ -2164,20 +2164,8 @@ export const KunalPricingInbox: React.FC<KunalPricingInboxProps> = ({ onQueueUpd
                                   type="text"
                                   value={offer.offeredMake}
                                   onChange={(e) => updateOffer({ offeredMake: e.target.value })}
-                                  placeholder="e.g. Pharcos"
+                                  placeholder="Make not provided"
                                   className="w-full px-2 py-1 text-xs border border-gray-300 rounded font-medium"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[10px] font-medium text-gray-600 mb-0.5">
-                                  Supplier
-                                </label>
-                                <input
-                                  type="text"
-                                  value={offer.supplierName}
-                                  onChange={(e) => updateOffer({ supplierName: e.target.value })}
-                                  placeholder="Supplier"
-                                  className="w-full px-2 py-1 text-xs border border-gray-300 rounded"
                                 />
                               </div>
                               <div>

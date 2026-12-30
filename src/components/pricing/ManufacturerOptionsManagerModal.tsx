@@ -463,8 +463,8 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
         (o) => o.include_in_customer_quote && o.selling_price !== null && Number(o.selling_price) > 0
       );
       if (activeOpt) {
+        // Never overwrite crm_inquiries.supplier_name (Requested Make) with Offered Make.
         const inqPatch: Record<string, unknown> = {
-          supplier_name: activeOpt.offered_make.trim() || null,
           purchase_price: activeOpt.landed_cost_usd,
           offered_price: activeOpt.selling_price,
           offered_price_currency: activeOpt.selling_currency || 'USD',
@@ -627,7 +627,7 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
                     <thead className="bg-slate-50/60 border-b border-slate-200 text-slate-500">
                       <tr>
                         <th className="px-2 py-1.5 text-left font-medium">Opt</th>
-                        <th className="px-2 py-1.5 text-left font-medium">Manufacturer / Supplier</th>
+                        <th className="px-2 py-1.5 text-left font-medium">Offered Make</th>
                         <th className="px-2 py-1.5 text-left font-medium">Grade / Spec</th>
                         <th className="px-2 py-1.5 text-left font-medium">Packing · MOQ · Lead</th>
                         <th className="px-2 py-1.5 text-right font-medium">Source (Internal)</th>
@@ -641,9 +641,7 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
                       {options.map((opt, idx) => {
                         const letter = String.fromCharCode(65 + idx);
                         const isLowest = Number.isFinite(minLanded) && opt.landed_cost_usd === minLanded;
-                        const mfrName = opt.offered_make || '—';
-                        const supName = (opt.supplier || opt.legacySupplier || '').trim();
-                        const showSeparateSupplier = supName && supName.toLowerCase() !== mfrName.toLowerCase();
+                        const mfrName = opt.offered_make || 'Make not provided';
                         const docState = (opt.document_status || 'pending').toLowerCase();
                         return (
                           <tr
@@ -664,11 +662,6 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
                               <div className="font-medium truncate max-w-[180px]" title={mfrName}>
                                 {mfrName}
                               </div>
-                              {showSeparateSupplier && (
-                                <div className="text-[10px] text-slate-500 truncate max-w-[180px]" title={supName}>
-                                  Sup: {supName}
-                                </div>
-                              )}
                             </td>
                             <td className="px-2 py-1.5 text-slate-700 max-w-[140px]">
                               <div className="truncate" title={opt.specification || ''}>{opt.specification || '—'}</div>
@@ -904,7 +897,7 @@ export const ManufacturerOptionsManagerModal: React.FC<ManufacturerOptionsManage
                     <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
                       <div>
                         <label className="block text-[10px] font-medium text-gray-600 mb-0.5">
-                          Supplier *
+                          Offered Make *
                         </label>
                         <input
                           type="text"

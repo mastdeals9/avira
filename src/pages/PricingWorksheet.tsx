@@ -869,8 +869,13 @@ export function PricingWorksheet() {
           ? 'Completed'
           : 'Needs Review');
 
+    const nextOfferedMake =
+      correction.offeredMake !== undefined ? correction.offeredMake.trim() : targetRow.offeredMake;
+    const prevOfferedMake = (targetRow.offeredMake || '').trim();
+
     const patch: Partial<UnifiedPricingRow> = {
       ...correction,
+      offeredMake: nextOfferedMake,
       quotePrice: effectiveQuotePrice,
       purchasePriceUsdPerKg,
       landedCostUsd,
@@ -887,11 +892,10 @@ export function PricingWorksheet() {
       status: nextCorrectionStatus,
     };
 
-    updateRow(rowId, patch);
-
     const now = new Date().toISOString();
     if (updatedInqId) {
-      await supabase
+      // Never write offeredMake into crm_inquiries.supplier_name (which stores Requested Make).
+      const { error: inqErr } = await supabase
         .from('crm_inquiries')
         .update({
           purchase_price: landedCostUsd,
@@ -900,35 +904,162 @@ export function PricingWorksheet() {
           offered_price_currency: targetRow.quoteCurrency,
           kunal_price_status: isQuoteReady ? 'entered' : 'pending',
           price_ready: isQuoteReady,
-          supplier_name: patch.offeredMake || targetRow.requestedMake,
           source_status: finalSourcePrice ? 'received' : 'waiting_reply',
           updated_at: now,
         })
         .eq('id', updatedInqId);
+      if (inqErr) {
+        throw new Error(inqErr.message || 'Failed to update inquiry pricing.');
+      }
+
+      // Update ONLY the authoritative selected/matching manufacturer offer (never other offers).
+      const existingOpts = targetRow.allPricingOptions || [];
+      const targetOpt =
+        existingOpts.find((o) => o.is_selected && o.id && !String(o.id).startsWith('ai-offer-')) ||
+        existingOpts.find(
+          (o) =>
+            o.id &&
+            !String(o.id).startsWith('ai-offer-') &&
+            (o.offered_make || '').trim().toLowerCase() === prevOfferedMake.toLowerCase(),
+        ) ||
+        null;
+      if (targetOpt?.id) {
+        const { error: optErr } = await supabase
+          .from('crm_inquiry_pricing_options')
+          .update({
+            offered_make: nextOfferedMake,
+            source_price: finalSourcePrice,
+            source_currency: finalSourceCurrency,
+            selling_price: effectiveQuotePrice,
+            landed_cost_usd: landedCostUsd,
+            updated_at: now,
+          })
+          .eq('id', targetOpt.id)
+          .eq('inquiry_id', updatedInqId);
+        if (optErr) {
+          throw new Error(optErr.message || 'Failed to update manufacturer offer.');
+        }
+        patch.allPricingOptions = existingOpts.map((o) =>
+          o.id === targetOpt.id
+            ? {
+                ...o,
+                offered_make: nextOfferedMake,
+                source_price: finalSourcePrice,
+                source_currency: finalSourceCurrency,
+                selling_price: effectiveQuotePrice,
+                landed_cost_usd: landedCostUsd,
+              }
+            : o,
+        );
+      }
     }
 
-    markInquiryLocallyMutated(updatedInqId, targetRow.aiReviewId);
-    markInquiryLocallyMutated(updatedInqId, targetRow.aiReviewId);
     if (targetRow.aiReviewId) {
-      await supabase
+      // Load existing raw_result so we update ONLY the matching extracted offer block
+      // while preserving email evidence and all other extracted blocks untouched.
+      const { data: revRow, error: revFetchErr } = await supabase
         .from('kunal_ai_email_reviews')
-        .update({
-          matched_inquiry_id: updatedInqId,
-          product_name: patch.productName,
-          offered_make: patch.offeredMake,
-          source_price: patch.sourcePrice,
-          source_currency: patch.sourceCurrency,
-          action_status: isQuoteReady ? 'price_saved' : 'pending_review',
-          updated_at: now,
-        })
+        .select('raw_result')
+        .eq('id', targetRow.aiReviewId)
+        .single();
+      if (revFetchErr) {
+        throw new Error(revFetchErr.message || 'Failed to load AI review record.');
+      }
+
+      const patchOfferBlockArray = (blocks: unknown): unknown => {
+        if (!Array.isArray(blocks) || blocks.length === 0) return blocks;
+        let matchedIdx = -1;
+        // Prefer exact inquiry match + previous offered_make match
+        matchedIdx = blocks.findIndex((b: any) => {
+          const sameInq = updatedInqId && b?.matched_inquiry_id === updatedInqId;
+          const sameMake =
+            prevOfferedMake && (b?.offered_make || '').trim().toLowerCase() === prevOfferedMake.toLowerCase();
+          return sameInq && sameMake;
+        });
+        if (matchedIdx < 0 && updatedInqId) {
+          matchedIdx = blocks.findIndex((b: any) => b?.matched_inquiry_id === updatedInqId);
+        }
+        if (matchedIdx < 0 && prevOfferedMake) {
+          matchedIdx = blocks.findIndex(
+            (b: any) => (b?.offered_make || '').trim().toLowerCase() === prevOfferedMake.toLowerCase(),
+          );
+        }
+        if (matchedIdx < 0 && blocks.length === 1) {
+          matchedIdx = 0;
+        }
+        if (matchedIdx < 0) return blocks;
+        return blocks.map((b: any, i: number) =>
+          i === matchedIdx
+            ? {
+                ...b,
+                matched_inquiry_id: updatedInqId || b?.matched_inquiry_id || null,
+                product_name: patch.productName,
+                offered_make: nextOfferedMake,
+                source_price: patch.sourcePrice,
+                source_currency: patch.sourceCurrency,
+              }
+            : b,
+        );
+      };
+
+      const existingRaw = (revRow?.raw_result && typeof revRow.raw_result === 'object')
+        ? { ...(revRow.raw_result as Record<string, any>) }
+        : null;
+      const updatedRawResult = existingRaw
+        ? {
+            ...existingRaw,
+            ...(Array.isArray(existingRaw.extractionRows)
+              ? { extractionRows: patchOfferBlockArray(existingRaw.extractionRows) }
+              : {}),
+            ...(Array.isArray(existingRaw.pricing_rows)
+              ? { pricing_rows: patchOfferBlockArray(existingRaw.pricing_rows) }
+              : {}),
+          }
+        : undefined;
+
+      const revUpdate: Record<string, unknown> = {
+        matched_inquiry_id: updatedInqId,
+        product_name: patch.productName,
+        offered_make: nextOfferedMake,
+        source_price: patch.sourcePrice,
+        source_currency: patch.sourceCurrency,
+        action_status: isQuoteReady ? 'price_saved' : 'pending_review',
+        updated_at: now,
+      };
+      if (updatedRawResult) {
+        revUpdate.raw_result = updatedRawResult;
+      }
+
+      const { error: revErr } = await supabase
+        .from('kunal_ai_email_reviews')
+        .update(revUpdate)
         .eq('id', targetRow.aiReviewId);
+      if (revErr) {
+        throw new Error(revErr.message || 'Failed to update AI extraction review.');
+      }
+      if (updatedRawResult) {
+        const nextRawRows = Array.isArray(updatedRawResult.extractionRows)
+          ? updatedRawResult.extractionRows
+          : Array.isArray(updatedRawResult.pricing_rows)
+            ? updatedRawResult.pricing_rows
+            : undefined;
+        if (nextRawRows) {
+          patch.rawExtractionRows = nextRawRows;
+        }
+      }
     } else if (updatedInqId && isQuoteReady) {
-      await supabase
+      const { error: revLinkErr } = await supabase
         .from('kunal_ai_email_reviews')
         .update({ action_status: 'price_saved', updated_at: now })
         .eq('matched_inquiry_id', updatedInqId)
         .in('action_status', ['pending_review', 'needs_manual_link']);
+      if (revLinkErr) {
+        throw new Error(revLinkErr.message || 'Failed to update linked AI review status.');
+      }
     }
+
+    updateRow(rowId, patch);
+    markInquiryLocallyMutated(updatedInqId, targetRow.aiReviewId);
     invalidateCrmInquiriesCache('pricing-worksheet');
   };
 
@@ -1157,14 +1288,14 @@ export function PricingWorksheet() {
           };
         });
 
-        // Initialize fallback option if none exist yet
-        if (inqOpts.length === 0 && (inq.supplier_name || inq.purchase_price || inq.offered_price)) {
+        // Initialize fallback option if none exist yet (never copy inq.supplier_name — that is Requested Make)
+        if (inqOpts.length === 0 && (inq.purchase_price || inq.offered_price)) {
           const initSourcePrice = inq.purchase_price != null ? Number(inq.purchase_price) : null;
           const initSellingPrice = inq.offered_price != null ? Number(inq.offered_price) : null;
           inqOpts.push({
             inquiry_id: inq.id,
             source_type: 'india',
-            offered_make: inq.supplier_name || '',
+            offered_make: '',
             source_price: initSourcePrice,
             source_currency: (inq.purchase_price_currency as any) === 'INR' ? 'INR' : 'USD',
             selling_price: initSellingPrice,
@@ -1172,7 +1303,7 @@ export function PricingWorksheet() {
             is_selected: true,
             include_in_customer_quote: true,
             is_accepted: false,
-            supplier: inq.supplier_name || '',
+            supplier: '',
             specification: inq.specification || '',
             availability: 'available',
           });
@@ -1186,10 +1317,11 @@ export function PricingWorksheet() {
         const sourceCurrency: 'INR' | 'USD' = (selectedOpt?.source_currency as any) === 'USD' ? 'USD' : 'INR';
         const requestedMake = extractRequestedMakeFromInquiry(
           inq,
-          inqOpts.map(o => o.offered_make || o.supplier || '')
+          inqOpts.map(o => o.offered_make || '')
         );
-        const offeredMake = selectedOpt?.offered_make || selectedOpt?.supplier || inq.supplier_name || '';
-        const supplierName = selectedOpt?.supplier || '';
+        // Never fall back to inq.supplier_name (Requested Make) when Offered Make is missing.
+        const offeredMake = selectedOpt?.offered_make || '';
+        const supplierName = '';
 
         // Resolve committed parent CRM quote separately from draft option selling_price.
         // Never treat an uncommitted option selling_price as Completed when parent crm_inquiries
@@ -1563,7 +1695,7 @@ export function PricingWorksheet() {
                     inquiry_id: targetRow.inquiryId || undefined,
                     source_type: 'india',
                     offered_make: extractedMake,
-                    supplier: block.supplier_name || rev.from_email || '',
+                    supplier: block.supplier_name || '',
                     moq: block.moq || '',
                     packing: block.packing || '',
                     lead_time: block.lead_time || DEFAULT_CUSTOMER_LEAD_TIME,
@@ -1676,7 +1808,7 @@ export function PricingWorksheet() {
             quantity: block.quantity ? `${block.quantity} ${block.unit || 'kg'}` : '1,000 kg',
             requestedMake: block.preferred_manufacturer || '',
             offeredMake: extractedMake,
-            supplierName: rev.from_email || '',
+            supplierName: '',
             sourcePrice: extractedPrice,
             sourceCurrency: extractedCurrency,
             unit: block.unit || 'KG',
@@ -3764,7 +3896,6 @@ export function PricingWorksheet() {
                   <th className="py-2 px-2 w-48 border-r border-gray-200">PRODUCT</th>
                   <th className="py-2 px-2 w-28 border-r border-gray-200">REQ. MAKE</th>
                   <th className="py-2 px-2 w-32 border-r border-gray-200">OFFERED MAKE</th>
-                  <th className="py-2 px-2 w-32 border-r border-gray-200">SUPPLIER</th>
                   <th className="py-2 px-2 w-24 text-right border-r border-gray-200 bg-amber-50/40 text-amber-950 font-bold">
                     SUPPLIER PRICE
                   </th>
@@ -3786,14 +3917,14 @@ export function PricingWorksheet() {
               <tbody className="divide-y divide-gray-100 font-normal text-gray-800">
                 {loading ? (
                   <tr>
-                    <td colSpan={14} className="py-12 text-center text-gray-400">
+                    <td colSpan={13} className="py-12 text-center text-gray-400">
                       <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-blue-600" />
                       Loading pricing worksheet...
                     </td>
                   </tr>
                 ) : displayedRows.length === 0 ? (
                   <tr>
-                    <td colSpan={14} className="py-12 text-center">
+                    <td colSpan={13} className="py-12 text-center">
                       <CheckCircle2 className="w-8 h-8 text-green-500 mx-auto mb-2 opacity-80" />
                       <p className="text-sm font-semibold text-gray-700">No rows in this view.</p>
                       <p className="text-xs text-gray-500 mt-1">
@@ -3992,7 +4123,7 @@ export function PricingWorksheet() {
                                 value={row.offeredMake}
                                 onChange={e => updateRow(row.id, { offeredMake: e.target.value })}
                                 className="w-full bg-transparent border border-gray-200 rounded px-1 py-0.5 text-[11px] focus:outline-none focus:bg-white focus:ring-1 focus:ring-blue-400"
-                                placeholder="Make..."
+                                placeholder="Make not provided"
                               />
                               {row.alternativeMakeDetected && (
                                 <span
@@ -4003,16 +4134,6 @@ export function PricingWorksheet() {
                                 </span>
                               )}
                             </div>
-                          </td>
-
-                          {/* Supplier */}
-                          <td className="py-1 px-2 border-r border-gray-200">
-                            <input
-                              value={row.supplierName}
-                              onChange={e => updateRow(row.id, { supplierName: e.target.value })}
-                              className="w-full bg-transparent border border-gray-200 rounded px-1 py-0.5 text-[11px] focus:outline-none focus:bg-white focus:ring-1 focus:ring-blue-400"
-                              placeholder="Supplier..."
-                            />
                           </td>
 
                           {/* SUPPLIER PRICE (Rock-solid local string draft input) */}
@@ -4172,7 +4293,7 @@ export function PricingWorksheet() {
                         {/* ============================================================ */}
                         {isExpanded && (
                           <tr className="bg-gray-50 border-b-2 border-blue-200">
-                            <td colSpan={14} className="p-3">
+                            <td colSpan={13} className="p-3">
                               <div className="bg-white border border-gray-200 rounded-lg p-3 shadow-2xs space-y-3">
                                 {/* Grid Layout: Supplier Source Rate | Real Import Calculation | Quote & Actions */}
                                 <div className={`grid grid-cols-1 gap-3 ${expandedFclRowId === row.id ? 'lg:grid-cols-3' : 'lg:grid-cols-2'}`}>
@@ -4387,15 +4508,15 @@ export function PricingWorksheet() {
                                               </div>
 
                                               <div className="grid grid-cols-2 md:grid-cols-5 gap-2 items-center">
-                                                {/* Single Canonical Supplier Field */}
+                                                {/* Single Canonical Offered Make Field */}
                                                 <div>
-                                                  <span className="text-[10px] text-gray-500 block mb-0.5">Supplier</span>
+                                                  <span className="text-[10px] text-gray-500 block mb-0.5">Offered Make</span>
                                                   <input
                                                     type="text"
                                                     list="make-options-list"
-                                                    value={opt.offered_make || opt.supplier || ''}
-                                                    onChange={(e) => handleUpdateOption(row.id, optIdx, { offered_make: e.target.value, supplier: e.target.value })}
-                                                    placeholder="e.g. S Kant"
+                                                    value={opt.offered_make || ''}
+                                                    onChange={(e) => handleUpdateOption(row.id, optIdx, { offered_make: e.target.value })}
+                                                    placeholder="Make not provided"
                                                     className="w-full px-2 py-1 text-xs border border-gray-300 rounded font-medium focus:ring-1 focus:ring-blue-500"
                                                   />
                                                 </div>
@@ -4566,13 +4687,6 @@ export function PricingWorksheet() {
                                           <option value="KG">KG</option>
                                           <option value="MT">MT</option>
                                         </select>
-                                      </FloatingField>
-                                      <FloatingField label="Supplier Name" span={2} filled={!!row.supplierName}>
-                                        <input
-                                          value={row.supplierName}
-                                          onChange={e => updateRow(row.id, { supplierName: e.target.value })}
-                                          className={FLOAT_INPUT}
-                                        />
                                       </FloatingField>
                                       <FloatingField label="Availability" span={3} filled={!!row.availability}>
                                         <select
