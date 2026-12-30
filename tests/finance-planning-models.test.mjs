@@ -213,3 +213,37 @@ test('explicit finance.planning denial overrides inherited balance_sheet access'
   assert.equal(canInheritPlanningFromBalanceSheet(noExplicit, true), true);
   assert.equal(canInheritPlanningFromBalanceSheet(noExplicit, false), false);
 });
+
+test('FinancePlanningSuite eliminates localStorage and wires OCC + live GL/cash/audit', () => {
+  const uiSrc = fs.readFileSync(
+    new URL('../src/components/finance/planning/FinancePlanningSuite.tsx', import.meta.url),
+    'utf8',
+  );
+  const svcSrc = fs.readFileSync(
+    new URL('../src/utils/financePlanningService.ts', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(uiSrc, /window\.localStorage|localStorage\.getItem|localStorage\.setItem/);
+  assert.doesNotMatch(svcSrc, /window\.localStorage|localStorage\.getItem|localStorage\.setItem/);
+  assert.match(svcSrc, /\.eq\('row_version',\s*(?:item\.|row\.)rowVersion\)/);
+  assert.match(svcSrc, /invoicedByPoId/);
+  assert.match(svcSrc, /finance_planning_audit_log/);
+  assert.match(uiSrc, /signedOffSourceSignature !== liveSig/);
+});
+
+test('SQL proposals enforce temporal receipt date guard, OCC row_version, and append-only audit log', () => {
+  const invSql = fs.readFileSync(
+    new URL('../supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql', import.meta.url),
+    'utf8',
+  );
+  const planSql = fs.readFileSync(
+    new URL('../supabase/proposals/20261230_finance_planning_modules.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(invSql, /batch_receipt_dates/);
+  assert.match(invSql, /COALESCE\(brd\.first_receipt_date,\s*b\.import_date\)/);
+  assert.match(planSql, /finance_planning_audit_log/);
+  assert.match(planSql, /tg_finance_planning_version_and_audit/);
+  assert.match(planSql, /signed_off_source_signature/);
+  assert.match(planSql, /REVOKE UPDATE, DELETE ON public\.finance_planning_audit_log FROM authenticated/);
+});

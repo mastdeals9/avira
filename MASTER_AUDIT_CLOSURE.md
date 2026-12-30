@@ -249,10 +249,44 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 | Scanned-Document Import OCR (`import-gmail-sync-worker`) | **Closed (Gracefully Disabled)** | Worker v15 live; manual review required; Kunal Pricing AI & Gmail sync intact. |
 
 ### F. Exact Pending SQL Proposals (NOT Applied to Production)
-1. `supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql` (local QA proven).
-2. `supabase/proposals/20261230_finance_planning_modules.sql` (additive draft-only tables, local QA compile-checked).
+1. `supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql` (local QA proven incl. delayed future-receipt test).
+2. `supabase/proposals/20261230_finance_planning_modules.sql` (7 tables incl. append-only `finance_planning_audit_log` & `row_version` OCC, local QA proven).
 
 *(Already applied in production — DO NOT reapply: `20261227152604`, `20261227153015`, `20261227172138`, `20261229033309`, `20261229174930`, `20261230101118`, `20261230153900`.)*
+
+---
+
+## 14. Continuation Closure: `M014` `175 kg` Root Cause, Temporal Receipt Proof & Supabase Planning Persistence (2026-12-30)
+
+### A. `EX/PG/26-27/M014` `175 kg` — Verified Original Invoice / DC / Return Forensics (Read-Only)
+- **Physical stock (`batches.current_stock`):** **`0.000 kg`**
+- **Sum of `inventory_transactions` for `M014`:** **`0.000 kg`** (`+18,500 - 1,000 - 500 - 500 - 1,000 - 7,000 - 3,500 - 5,000 + 50 + 125 - 150 + 25 - 25 - 25 = 0.000`).
+- **Why `inventory_operational_physical_ledger` shows `+175 kg`:**
+  1. **`DO-26-0058`** (`SAPJ-26-057`, paid `Rp 57,517,175.25`): `inventory_transactions` recorded `-3,500.000 kg`, `delivery_challan_items` was later reduced to **`3,450.000 kg`** (`-50 kg` pre-Faktur correction), **AND** `SAPJ-26-057-RET-50KG` (`+50.000 kg`, `sales_invoice_return_adjustment`) remained in `inventory_transactions`.
+  2. **`DO-26-0067`** (`SAPJ-26-066`, paid `Rp 81,688,230.00`): `inventory_transactions` recorded `-5,000.000 kg`, `delivery_challan_items` was later reduced to **`4,875.000 kg`** (`-125 kg` SO/DC alignment), **AND** `SAPJ-26-066-RET-125KG` (`+125.000 kg`, `sales_invoice_return_adjustment`) remained in `inventory_transactions`.
+  3. **`GRR-CN-26-0024` / `CN-26-0024`** (`2026-10-30`, approved, `saleable`, `damage packing`): **`+25.000 kg`** is a **genuine** `material_return` — preserved intact.
+- **Conclusion:** Total approved DC sum = `18,525 kg` (already excluding `50 + 125 = 175 kg`). Combining edited `delivery_challan_items` (`-18,525`) with `canonical_post_cutover_changes` (`+50 + 125 + 25 = +200`) **double-counts the `175 kg` return** in the view (`18,500 - 18,525 + 200 = +175 kg`). Zero historical data modified; owner/accountant decides whether to supersede those two adjustment rows or exclude duplicate `sales_invoice_return_adjustment` rows in the view.
+
+### B. Strengthened Inventory SQL Proposal — Future-Receipt Temporal Proof (Local QA)
+- Updated `supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql` with `batch_receipt_dates` (`MIN(it.transaction_date)` for active positive `'purchase'`/`'receipt'` rows).
+- Local QA proof (`127.0.0.1:54322`, `BEGIN ... ROLLBACK`, `inventory_engine_certification` `1.0`):
+  - `QA-DELAYED-RCV` (`import_date = 2026-11-15`, physical receipt `2026-12-05`, `+500 kg`) + `QA-GRR-01` (`material_return`, `2026-12-10`, `+25 kg`) + `QA-INTRANSIT-01` (`999 kg`, `0` stock, `0` tx) + `QA-DC-REV` (`delivery_challan_reversal`, `+20 kg`).
+  - Result: **`novClosing = 0`**, **`decClosing = 525`**, **`transitCnt = 0`**, **`revCnt = 0`** → **`ALL_INVENTORY_TEMPORAL_ASSERTIONS_PASSED`**.
+
+### C. Supabase-Backed Finance Planning Persistence (Zero `localStorage`)
+- **Removed all `localStorage` usage** from `FinancePlanningSuite.tsx`.
+- Added `src/utils/financePlanningService.ts` wired to all 6 proposed tables + `finance_planning_audit_log`:
+  - **Optimistic concurrency control (`row_version`):** every update/delete guards `.eq('row_version', expectedVersion)` and throws explicit conflict errors when stale.
+  - **Append-only audit trail:** `tg_finance_planning_version_and_audit()` logs `INSERT`/`UPDATE`/`DELETE` with `actor_id` and `before_data`/`after_data`; `UPDATE`/`DELETE` revoked on `finance_planning_audit_log`.
+  - **Dynamic GL Budget vs Actual:** `fetchGlActualsByAccount(period)` reads active posted `journal_entry_lines` (month + YTD) by `chart_of_accounts.code`.
+  - **Dynamic Live Cash Forecast:** `fetchLiveCashForecastSources()` combines open AR, open AP (FX-converted), open approved/posted expenses, open tax periods, and committed POs **after deducting already-invoiced PO totals** (`deductedInvoicedPoIdr`) to prevent double counting.
+  - **Live Month-End Close Invalidation:** `fetchCloseSourceSignatures(period)` fingerprints `journal_entries`, `bank_statement_lines`, `sales_invoices`, `purchase_invoices`, `inventory_transactions`, `tax_periods`, and `faktur_pajak`; changed signatures automatically invalidate signed-off steps. Never auto-locks periods.
+- Local QA SQL proof (`BEGIN ... ROLLBACK`): **`PLANNING_SQL_PROOF: { initialVersion: 1, updatedVersion: 2, staleUpdateRowCount: 0, auditActions: ['DELETE','INSERT','UPDATE'], allHaveActor: true, loanBlocked: true }`** → **`ALL_PLANNING_SQL_ASSERTIONS_PASSED`**.
+
+### D. Remaining Honest Gaps (Owner Approval / Environment)
+- Both SQL proposals await owner approval before production execution.
+- `BCA IDR 111101` (`Rp 945,000.00`) opening balance remains preserved untouched pending documentary verification against the 1 Jan 2025 BCA statement.
+- End-to-end live-DB persistence writes on `/finance/planning` in production will activate automatically once `20261230_finance_planning_modules.sql` is applied; until then, read-only live GL actuals and live cash sources operate without any browser `localStorage` fallback.
     - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
     - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).

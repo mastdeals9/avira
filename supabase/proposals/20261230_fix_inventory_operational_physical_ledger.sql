@@ -2,16 +2,23 @@
 -- PROPOSAL ONLY — DO NOT APPLY TO PRODUCTION WITHOUT OWNER APPROVAL
 -- File: supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql
 --
--- Fixes two verified root causes in public.inventory_operational_physical_ledger:
+-- Fixes three verified reporting defects in public.inventory_operational_physical_ledger:
 --   1. PROD-0004 (+20 kg phantom opening): canonical_post_cutover_changes included
 --      reference_type = 'delivery_challan_reversal' even though approved_deliveries
 --      already excludes reversed delivery challan items -> double-count of +20 kg.
 --   2. PROD-0008 (+28,300 kg in-transit): batch_receipts included unreceived
---      in-transit batch EX/PG/26-27/M056 (current_stock = 0, no receipt movement)
---      alongside physically received stock.
+--      in-transit batch EX/PG/26-27/M056 (current_stock = 0, no receipt movement).
+--   3. Future receipt retrospective leak: if a batch carries an earlier import_date
+--      and is physically received later (inventory_transactions purchase / batch_creation
+--      row in a subsequent month), the receipt date MUST be the actual receipt
+--      transaction_date — NEVER retrospectively back-dated to import_date.
 --
--- Note: Zero historical data modified. Never forces balances. Preserves the
---       175 kg historical pre-cutover variance on PROD-0008 for accountant review.
+-- Preserves:
+--   - Fully consumed historical batches (current_stock = 0 with prior receipt or approved DC).
+--   - Legitimate historical returns (canonical_return / material_return).
+--   - M014 175 kg pre-existing view delta (caused by DO-26-0058 & DO-26-0067 being
+--     reduced in place while SAPJ-26-057-RET-50KG & SAPJ-26-066-RET-125KG remain in
+--     inventory_transactions). Do NOT force corrections; documented for accountant review.
 -- =============================================================================
 
 BEGIN;
@@ -21,25 +28,32 @@ CREATE OR REPLACE VIEW public.inventory_operational_physical_ledger AS
          SELECT inventory_engine_certification.enforcement_started_at
            FROM inventory_engine_certification
           WHERE inventory_engine_certification.singleton
+        ), batch_receipt_dates AS (
+         SELECT it.batch_id,
+            MIN(it.transaction_date) AS first_receipt_date
+           FROM inventory_transactions it
+          WHERE it.batch_id IS NOT NULL
+            AND (it.transaction_type = ANY (ARRAY['purchase'::text, 'receipt'::text]))
+            AND COALESCE(it.quantity, 0::numeric) > 0::numeric
+            AND COALESCE((it.metadata ->> 'superseded'::text)::boolean, false) = false
+          GROUP BY it.batch_id
         ), batch_receipts AS (
          SELECT b.id AS source_id,
             b.product_id,
             b.id AS batch_id,
-            b.import_date AS transaction_date,
+            COALESCE(brd.first_receipt_date, b.import_date) AS transaction_date,
             b.import_quantity AS quantity,
             'batch_receipt'::text AS source_type,
             b.batch_number AS reference_number
            FROM batches b
+             LEFT JOIN batch_receipt_dates brd ON brd.batch_id = b.id
           WHERE COALESCE(b.import_quantity, 0::numeric) > 0::numeric
-            AND b.import_date IS NOT NULL
-            -- Exclude unreceived in-transit batches (current_stock = 0 with zero inventory transactions)
+            AND COALESCE(brd.first_receipt_date, b.import_date) IS NOT NULL
+            -- Exclude unreceived in-transit batches: require an actual receipt movement,
+            -- positive current stock, or an approved Delivery Challan consuming the batch.
             AND (
-              COALESCE(b.current_stock, 0::numeric) > 0::numeric
-              OR EXISTS (
-                SELECT 1
-                FROM inventory_transactions it
-                WHERE it.batch_id = b.id
-              )
+              brd.first_receipt_date IS NOT NULL
+              OR COALESCE(b.current_stock, 0::numeric) > 0::numeric
               OR EXISTS (
                 SELECT 1
                 FROM delivery_challan_items dci

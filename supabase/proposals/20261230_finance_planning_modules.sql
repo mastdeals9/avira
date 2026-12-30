@@ -3,17 +3,20 @@
 -- File: supabase/proposals/20261230_finance_planning_modules.sql
 --
 -- Additive schema for the 5 native Finance planning & close modules:
---   1. finance_fixed_assets + monthly draft depreciation schedules
+--   1. finance_fixed_assets
 --   2. finance_prepaid_schedules
 --   3. finance_accrual_schedules
 --   4. finance_budget_lines
 --   5. finance_cash_forecast_items
 --   6. finance_month_end_close_items
+--   7. finance_planning_audit_log (append-only audit trail)
 --
 -- Design invariants:
 --   - Draft-only: ZERO triggers touching journal_entries or accounting_periods.
---   - Least-privilege RLS scoped to active Finance roles via private.assert_active_user_roles / user_profiles.
---   - Explicit audit columns (created_by, updated_by, created_at, updated_at).
+--   - Optimistic concurrency protection via row_version on every mutable table.
+--   - Least-privilege RLS scoped to active Finance roles (admin/accounts write,
+--     auditor_ca read-only, anon and non-finance roles denied).
+--   - Immutable append-only audit log capturing actor_id, action, before/after JSON.
 --   - Idempotent duplicate prevention via unique natural keys.
 -- =============================================================================
 
@@ -35,6 +38,7 @@ CREATE TABLE IF NOT EXISTS public.finance_fixed_assets (
   disposal_date date,
   disposal_proceeds_idr numeric(18,2) CHECK (disposal_proceeds_idr IS NULL OR disposal_proceeds_idr >= 0),
   notes text,
+  row_version integer NOT NULL DEFAULT 1,
   created_by uuid REFERENCES auth.users(id),
   updated_by uuid REFERENCES auth.users(id),
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -52,6 +56,8 @@ CREATE TABLE IF NOT EXISTS public.finance_prepaid_schedules (
   expense_account_code text NOT NULL,
   prepaid_account_code text NOT NULL,
   status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'active', 'completed', 'cancelled')),
+  notes text,
+  row_version integer NOT NULL DEFAULT 1,
   created_by uuid REFERENCES auth.users(id),
   updated_by uuid REFERENCES auth.users(id),
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -70,6 +76,8 @@ CREATE TABLE IF NOT EXISTS public.finance_accrual_schedules (
   matched_purchase_invoice_id uuid,
   actual_amount_idr numeric(18,2),
   status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'reviewed', 'matched', 'cancelled')),
+  notes text,
+  row_version integer NOT NULL DEFAULT 1,
   created_by uuid REFERENCES auth.users(id),
   updated_by uuid REFERENCES auth.users(id),
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -86,6 +94,7 @@ CREATE TABLE IF NOT EXISTS public.finance_budget_lines (
   account_code text,
   budget_amount_idr numeric(18,2) NOT NULL,
   notes text,
+  row_version integer NOT NULL DEFAULT 1,
   created_by uuid REFERENCES auth.users(id),
   updated_by uuid REFERENCES auth.users(id),
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -102,6 +111,7 @@ CREATE TABLE IF NOT EXISTS public.finance_cash_forecast_items (
   reference_code text NOT NULL,
   amount_idr numeric(18,2) NOT NULL CHECK (direction = 'opening' OR amount_idr >= 0),
   notes text,
+  row_version integer NOT NULL DEFAULT 1,
   created_by uuid REFERENCES auth.users(id),
   updated_by uuid REFERENCES auth.users(id),
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -115,12 +125,16 @@ CREATE TABLE IF NOT EXISTS public.finance_month_end_close_items (
   step_order integer NOT NULL CHECK (step_order > 0),
   category text NOT NULL CHECK (category IN ('reconciliation', 'subledger', 'accruals', 'tax', 'review')),
   title text NOT NULL,
+  description text,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'signed_off', 'invalidated')),
   evidence_ref text,
   source_version integer NOT NULL DEFAULT 1,
   signed_off_source_version integer,
+  signed_off_source_signature text,
   reviewer_id uuid REFERENCES auth.users(id),
+  reviewer_name text,
   signed_off_at timestamptz,
+  row_version integer NOT NULL DEFAULT 1,
   created_by uuid REFERENCES auth.users(id),
   updated_by uuid REFERENCES auth.users(id),
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -128,16 +142,71 @@ CREATE TABLE IF NOT EXISTS public.finance_month_end_close_items (
   UNIQUE (period_month, step_order)
 );
 
+CREATE TABLE IF NOT EXISTS public.finance_planning_audit_log (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  table_name text NOT NULL,
+  record_id uuid NOT NULL,
+  action text NOT NULL CHECK (action IN ('INSERT', 'UPDATE', 'DELETE')),
+  actor_id uuid REFERENCES auth.users(id),
+  before_data jsonb,
+  after_data jsonb,
+  changed_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE OR REPLACE FUNCTION public.tg_finance_planning_version_and_audit()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.created_at := COALESCE(NEW.created_at, now());
+    NEW.updated_at := now();
+    NEW.created_by := COALESCE(NEW.created_by, auth.uid());
+    NEW.updated_by := COALESCE(auth.uid(), NEW.updated_by);
+    NEW.row_version := 1;
+    INSERT INTO public.finance_planning_audit_log (table_name, record_id, action, actor_id, before_data, after_data)
+    VALUES (TG_TABLE_NAME, NEW.id, 'INSERT', auth.uid(), NULL, to_jsonb(NEW));
+    RETURN NEW;
+  ELSIF TG_OP = 'UPDATE' THEN
+    NEW.updated_at := now();
+    NEW.updated_by := COALESCE(auth.uid(), NEW.updated_by);
+    NEW.row_version := OLD.row_version + 1;
+    INSERT INTO public.finance_planning_audit_log (table_name, record_id, action, actor_id, before_data, after_data)
+    VALUES (TG_TABLE_NAME, NEW.id, 'UPDATE', auth.uid(), to_jsonb(OLD), to_jsonb(NEW));
+    RETURN NEW;
+  ELSIF TG_OP = 'DELETE' THEN
+    INSERT INTO public.finance_planning_audit_log (table_name, record_id, action, actor_id, before_data, after_data)
+    VALUES (TG_TABLE_NAME, OLD.id, 'DELETE', auth.uid(), to_jsonb(OLD), NULL);
+    RETURN OLD;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
 ALTER TABLE public.finance_fixed_assets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.finance_prepaid_schedules ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.finance_accrual_schedules ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.finance_budget_lines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.finance_cash_forecast_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.finance_month_end_close_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.finance_planning_audit_log ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON public.finance_fixed_assets, public.finance_prepaid_schedules,
   public.finance_accrual_schedules, public.finance_budget_lines,
-  public.finance_cash_forecast_items, public.finance_month_end_close_items FROM anon;
+  public.finance_cash_forecast_items, public.finance_month_end_close_items,
+  public.finance_planning_audit_log FROM anon;
+
+REVOKE UPDATE, DELETE ON public.finance_planning_audit_log FROM authenticated;
+
+CREATE POLICY finance_planning_audit_log_select ON public.finance_planning_audit_log
+  FOR SELECT TO authenticated
+  USING (EXISTS (
+    SELECT 1 FROM public.user_profiles up
+    WHERE up.id = auth.uid() AND up.is_active = true
+      AND up.role IN ('admin', 'accounts', 'auditor_ca')
+  ));
 
 DO $$
 DECLARE
@@ -152,6 +221,12 @@ BEGIN
     'finance_month_end_close_items'
   ]
   LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS trg_%s_version_audit ON public.%I', tbl, tbl);
+    EXECUTE format(
+      'CREATE TRIGGER trg_%s_version_audit BEFORE INSERT OR UPDATE OR DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.tg_finance_planning_version_and_audit()',
+      tbl, tbl
+    );
+
     EXECUTE format('
       CREATE POLICY %I ON public.%I FOR SELECT TO authenticated
       USING (EXISTS (
@@ -161,7 +236,15 @@ BEGIN
       ))', tbl || '_finance_select', tbl);
 
     EXECUTE format('
-      CREATE POLICY %I ON public.%I FOR ALL TO authenticated
+      CREATE POLICY %I ON public.%I FOR INSERT TO authenticated
+      WITH CHECK (EXISTS (
+        SELECT 1 FROM public.user_profiles up
+        WHERE up.id = auth.uid() AND up.is_active = true
+          AND up.role IN (''admin'', ''accounts'')
+      ))', tbl || '_finance_insert', tbl);
+
+    EXECUTE format('
+      CREATE POLICY %I ON public.%I FOR UPDATE TO authenticated
       USING (EXISTS (
         SELECT 1 FROM public.user_profiles up
         WHERE up.id = auth.uid() AND up.is_active = true
@@ -171,7 +254,15 @@ BEGIN
         SELECT 1 FROM public.user_profiles up
         WHERE up.id = auth.uid() AND up.is_active = true
           AND up.role IN (''admin'', ''accounts'')
-      ))', tbl || '_finance_write', tbl);
+      ))', tbl || '_finance_update', tbl);
+
+    EXECUTE format('
+      CREATE POLICY %I ON public.%I FOR DELETE TO authenticated
+      USING (EXISTS (
+        SELECT 1 FROM public.user_profiles up
+        WHERE up.id = auth.uid() AND up.is_active = true
+          AND up.role IN (''admin'', ''accounts'')
+      ))', tbl || '_finance_delete', tbl);
   END LOOP;
 END $$;
 

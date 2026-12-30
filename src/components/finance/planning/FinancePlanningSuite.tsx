@@ -5,8 +5,10 @@ import {
   CalendarCheck2,
   CheckCircle2,
   ClipboardCheck,
+  Database,
   Download,
   FileSpreadsheet,
+  History,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -27,77 +29,83 @@ import {
   matchAccrualToInvoice,
   PLANNING_KINDS,
   type ForecastHorizon,
-  type MonthEndCloseItem,
   type PlanningInputRow,
   type PlanningKind,
 } from '../../../utils/financePlanningModels';
+import {
+  deletePlanningRow,
+  fetchCloseSourceSignatures,
+  fetchGlActualsByAccount,
+  fetchLiveCashForecastSources,
+  insertPlanningRow,
+  isPlanningSchemaMissingError,
+  loadAllPlanningData,
+  signatureForCloseStep,
+  upsertCloseItemWithConcurrency,
+  type CloseSourceSignatures,
+  type GlAccountActual,
+  type LiveCashForecastSources,
+  type PersistedCloseItem,
+  type PersistedPlanningRow,
+  type PlanningAuditLogRow,
+} from '../../../utils/financePlanningService';
 import { isCashAccountCode } from '../../../utils/cashFlowModel';
 import { FinanceBadge, FinanceButton } from '../FinanceUI';
 
 type PlanningSubTab = 'assets' | 'prepaids_accruals' | 'budget' | 'forecast' | 'close';
-
-interface PersistedDraftState {
-  period: string;
-  rows: Array<PlanningInputRow & { id: string }>;
-  closeItems: MonthEndCloseItem[];
-  weeklyItems: Array<{ id: string; weekIndex: number; kind: 'Cash in' | 'Cash out'; label: string; amount: string }>;
-  weeklyOpening: string;
-  inflowMultiplier: string;
-  outflowMultiplier: string;
-}
-
-const STORAGE_KEY = 'avira.finance.planning.draft.v1';
 
 function currentMonthIso(): string {
   const now = new Date();
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
-function makeId(prefix: string): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+function defaultPersistedClose(): PersistedCloseItem[] {
+  return createDefaultCloseChecklist().map((i) => ({
+    ...i,
+    rowVersion: 1,
+    signedOffSourceSignature: null,
+    liveSourceSignature: null,
+  }));
 }
 
-function createInitialState(): PersistedDraftState {
-  return {
-    period: currentMonthIso(),
-    rows: [],
-    closeItems: createDefaultCloseChecklist(),
-    weeklyItems: [],
-    weeklyOpening: '0',
-    inflowMultiplier: '1',
-    outflowMultiplier: '1',
-  };
-}
-
-function loadSavedDraft(): PersistedDraftState {
-  if (typeof window === 'undefined') return createInitialState();
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createInitialState();
-    const parsed = JSON.parse(raw) as Partial<PersistedDraftState>;
-    return {
-      period: typeof parsed.period === 'string' && /^20\d\d-(0[1-9]|1[012])$/.test(parsed.period)
-        ? parsed.period
-        : currentMonthIso(),
-      rows: Array.isArray(parsed.rows) ? parsed.rows : [],
-      closeItems: Array.isArray(parsed.closeItems) && parsed.closeItems.length > 0
-        ? parsed.closeItems
-        : createDefaultCloseChecklist(),
-      weeklyItems: Array.isArray(parsed.weeklyItems) ? parsed.weeklyItems : [],
-      weeklyOpening: typeof parsed.weeklyOpening === 'string' ? parsed.weeklyOpening : '0',
-      inflowMultiplier: typeof parsed.inflowMultiplier === 'string' ? parsed.inflowMultiplier : '1',
-      outflowMultiplier: typeof parsed.outflowMultiplier === 'string' ? parsed.outflowMultiplier : '1',
-    };
-  } catch {
-    return createInitialState();
-  }
+function fmtIdrNum(val: number | null | undefined): string {
+  if (val == null || !Number.isFinite(val)) return '—';
+  const sign = val < 0 ? '-' : '';
+  return `${sign}Rp ${Math.abs(val).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 export function FinancePlanningSuite() {
   const { profile } = useAuth();
+  const canWrite = profile?.role === 'admin' || profile?.role === 'accounts';
+
   const [subTab, setSubTab] = useState<PlanningSubTab>('assets');
-  const [state, setState] = useState<PersistedDraftState>(loadSavedDraft);
+  const [period, setPeriod] = useState<string>(currentMonthIso);
+  const [rows, setRows] = useState<PersistedPlanningRow[]>([]);
+  const [closeItems, setCloseItems] = useState<PersistedCloseItem[]>(defaultPersistedClose);
+  const [auditLogs, setAuditLogs] = useState<PlanningAuditLogRow[]>([]);
+  const [showAudit, setShowAudit] = useState(false);
+
+  const [loadingDb, setLoadingDb] = useState(true);
+  const [schemaPending, setSchemaPending] = useState(false);
+  const [dbError, setDbError] = useState<string | null>(null);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // Dynamic live ERP feeds (read-only)
+  const [glActuals, setGlActuals] = useState<GlAccountActual[]>([]);
+  const [glActualsLoading, setGlActualsLoading] = useState(false);
+  const [glActualsError, setGlActualsError] = useState<string | null>(null);
+  const [liveCash, setLiveCash] = useState<LiveCashForecastSources | null>(null);
+  const [liveCashLoading, setLiveCashLoading] = useState(false);
+  const [liveCashError, setLiveCashError] = useState<string | null>(null);
+  const [liveSigs, setLiveSigs] = useState<CloseSourceSignatures | null>(null);
+
   const [horizon, setHorizon] = useState<ForecastHorizon>('12_months');
+  const [inflowMultiplier, setInflowMultiplier] = useState('1');
+  const [outflowMultiplier, setOutflowMultiplier] = useState('1');
   const [coaCodes, setCoaCodes] = useState<Array<{ code: string; name: string }>>([]);
   const [glCashLoading, setGlCashLoading] = useState(false);
   const [glCashError, setGlCashError] = useState<string | null>(null);
@@ -106,7 +114,7 @@ export function FinancePlanningSuite() {
   // Add row form state
   const [formKind, setFormKind] = useState<PlanningKind>('Asset');
   const [formRef, setFormRef] = useState('');
-  const [formStartMonth, setFormStartMonth] = useState(state.period);
+  const [formStartMonth, setFormStartMonth] = useState(period);
   const [formAmount, setFormAmount] = useState('');
   const [formLife, setFormLife] = useState('12');
   const [formResidual, setFormResidual] = useState('0');
@@ -127,19 +135,93 @@ export function FinancePlanningSuite() {
   const [matchAccrued, setMatchAccrued] = useState('');
   const [matchActual, setMatchActual] = useState('');
 
-  // Weekly cash item form state
+  // Weekly forecast input state
+  const [weeklyOpening, setWeeklyOpening] = useState('0');
+  const [weeklyItems, setWeeklyItems] = useState<
+    Array<{ id: string; weekIndex: number; kind: 'Cash in' | 'Cash out'; label: string; amount: string }>
+  >([]);
   const [wkIndex, setWkIndex] = useState('1');
   const [wkKind, setWkKind] = useState<'Cash in' | 'Cash out'>('Cash in');
-  const [wkLabel, setWkLabel] = useState('');
   const [wkAmount, setWkAmount] = useState('');
 
-  useEffect(() => {
+  const refreshPlanning = useCallback(async (targetPeriod: string) => {
+    setLoadingDb(true);
+    setDbError(null);
+    setSchemaPending(false);
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore storage quota issues in restricted browsers
+      const [dbData, sigs] = await Promise.all([
+        loadAllPlanningData(targetPeriod),
+        fetchCloseSourceSignatures(targetPeriod).catch(() => null),
+      ]);
+      setRows(dbData.rows);
+      setAuditLogs(dbData.auditLogs);
+      setLiveSigs(sigs);
+
+      // Merge DB close items with default 7 steps and evaluate live signature invalidation
+      const base = dbData.closeItems.length > 0 ? dbData.closeItems : defaultPersistedClose();
+      setCloseItems(
+        base.map((item) => {
+          const liveSig = sigs ? signatureForCloseStep(item.stepOrder, sigs) : null;
+          const invalidated =
+            item.status === 'signed_off' &&
+            item.signedOffSourceSignature !== null &&
+            liveSig !== null &&
+            item.signedOffSourceSignature !== liveSig;
+          return {
+            ...item,
+            liveSourceSignature: liveSig,
+            status: invalidated ? 'invalidated' : item.status,
+          };
+        }),
+      );
+    } catch (err) {
+      if (isPlanningSchemaMissingError(err)) {
+        setSchemaPending(true);
+        setRows([]);
+        setCloseItems(defaultPersistedClose());
+        setAuditLogs([]);
+        fetchCloseSourceSignatures(targetPeriod)
+          .then((sigs) => setLiveSigs(sigs))
+          .catch(() => setLiveSigs(null));
+      } else {
+        setDbError(err instanceof Error ? err.message : 'Failed to load planning records');
+      }
+    } finally {
+      setLoadingDb(false);
     }
-  }, [state]);
+  }, []);
+
+  const refreshGlActuals = useCallback(async (targetPeriod: string) => {
+    setGlActualsLoading(true);
+    setGlActualsError(null);
+    try {
+      const data = await fetchGlActualsByAccount(targetPeriod);
+      setGlActuals(data);
+    } catch (err) {
+      setGlActualsError(err instanceof Error ? err.message : 'Failed to load active GL actuals');
+    } finally {
+      setGlActualsLoading(false);
+    }
+  }, []);
+
+  const refreshLiveCash = useCallback(async () => {
+    setLiveCashLoading(true);
+    setLiveCashError(null);
+    try {
+      const data = await fetchLiveCashForecastSources();
+      setLiveCash(data);
+    } catch (err) {
+      setLiveCashError(err instanceof Error ? err.message : 'Failed to load live cash sources');
+    } finally {
+      setLiveCashLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshPlanning(period);
+    refreshGlActuals(period);
+    refreshLiveCash();
+  }, [period, refreshPlanning, refreshGlActuals, refreshLiveCash]);
 
   useEffect(() => {
     let active = true;
@@ -158,20 +240,39 @@ export function FinancePlanningSuite() {
     };
   }, []);
 
-  const syncDefaultKindForTab = (tab: PlanningSubTab) => {
-    setSubTab(tab);
-    setFormError(null);
-    if (tab === 'assets') setFormKind('Asset');
-    else if (tab === 'prepaids_accruals') setFormKind('Prepaid');
-    else if (tab === 'budget') setFormKind('Budget');
-    else if (tab === 'forecast') setFormKind('Cash in');
-  };
+  // Merge active GL actuals dynamically into Budget vs Actual rows (zero fabricated zeros!)
+  const combinedCalculationInput = useMemo<PlanningInputRow[]>(() => {
+    const out: PlanningInputRow[] = [...rows];
+    const seenBudgetRefs = new Set<string>();
+    for (const r of rows) {
+      if (r.kind === 'Budget' && r.debitAccount?.trim()) {
+        seenBudgetRefs.add(`${r.debitAccount.trim()}|${r.reference.trim()}`);
+      }
+    }
+    const glByCode = new Map(glActuals.map((g) => [g.accountCode, g]));
+    for (const r of rows) {
+      if (r.kind === 'Budget' && r.startMonth === period && r.debitAccount?.trim()) {
+        const gl = glByCode.get(r.debitAccount.trim());
+        if (gl) {
+          out.push({
+            kind: 'Actual',
+            reference: r.reference,
+            startMonth: period,
+            amount: gl.monthAmountIdr.toFixed(2),
+            lifeMonths: 1,
+            residualAmount: '0',
+          });
+        }
+      }
+    }
+    return out;
+  }, [rows, glActuals, period]);
 
   const calculation = useMemo(() => {
     try {
-      const inflowMult = Number(state.inflowMultiplier || '1');
-      const outflowMult = Number(state.outflowMultiplier || '1');
-      const result = calculateFinancePlan(state.rows, state.period, {
+      const inflowMult = Number(inflowMultiplier || '1');
+      const outflowMult = Number(outflowMultiplier || '1');
+      const result = calculateFinancePlan(combinedCalculationInput, period, {
         inflowMultiplier: inflowMult,
         outflowMultiplier: outflowMult,
         forecastMonths: 12,
@@ -183,30 +284,23 @@ export function FinancePlanningSuite() {
         error: err instanceof Error ? err.message : 'Unable to compute planning schedule',
       };
     }
-  }, [state.rows, state.period, state.inflowMultiplier, state.outflowMultiplier]);
+  }, [combinedCalculationInput, period, inflowMultiplier, outflowMultiplier]);
 
   const weeklyForecast = useMemo(() => {
     try {
-      const rows = calculate13WeekCashForecast(
-        state.weeklyOpening || '0',
-        state.weeklyItems.map((w) => ({
-          weekIndex: w.weekIndex,
-          kind: w.kind,
-          amount: w.amount,
-        })),
+      const data = calculate13WeekCashForecast(
+        weeklyOpening || '0',
+        weeklyItems.map((w) => ({ weekIndex: w.weekIndex, kind: w.kind, amount: w.amount })),
         {
-          inflowMultiplier: Number(state.inflowMultiplier || '1'),
-          outflowMultiplier: Number(state.outflowMultiplier || '1'),
+          inflowMultiplier: Number(inflowMultiplier || '1'),
+          outflowMultiplier: Number(outflowMultiplier || '1'),
         },
       );
-      return { rows, error: null as string | null };
+      return { rows: data, error: null as string | null };
     } catch (err) {
-      return {
-        rows: [],
-        error: err instanceof Error ? err.message : 'Unable to compute 13-week forecast',
-      };
+      return { rows: [], error: err instanceof Error ? err.message : 'Unable to compute 13-week forecast' };
     }
-  }, [state.weeklyOpening, state.weeklyItems, state.inflowMultiplier, state.outflowMultiplier]);
+  }, [weeklyOpening, weeklyItems, inflowMultiplier, outflowMultiplier]);
 
   const disposalPreview = useMemo(() => {
     if (!disposalRef.trim() || !disposalCost.trim()) return { data: null, error: null as string | null };
@@ -233,7 +327,7 @@ export function FinancePlanningSuite() {
     try {
       const data = matchAccrualToInvoice(
         matchRef.trim(),
-        state.period,
+        period,
         matchAccrued.trim(),
         matchActual.trim() || null,
       );
@@ -241,13 +335,32 @@ export function FinancePlanningSuite() {
     } catch (err) {
       return { data: null, error: err instanceof Error ? err.message : 'Invalid accrual match input' };
     }
-  }, [matchRef, matchAccrued, matchActual, state.period]);
+  }, [matchRef, matchAccrued, matchActual, period]);
 
-  const closeSummary = useMemo(() => evaluateCloseChecklist(state.closeItems), [state.closeItems]);
+  const closeSummary = useMemo(() => evaluateCloseChecklist(closeItems), [closeItems]);
 
-  const handleAddRow = (e: React.FormEvent) => {
+  const syncDefaultKindForTab = (tab: PlanningSubTab) => {
+    setSubTab(tab);
+    setFormError(null);
+    setSaveMessage(null);
+    if (tab === 'assets') setFormKind('Asset');
+    else if (tab === 'prepaids_accruals') setFormKind('Prepaid');
+    else if (tab === 'budget') setFormKind('Budget');
+    else if (tab === 'forecast') setFormKind('Cash in');
+  };
+
+  const handleAddRow = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    setSaveMessage(null);
+    if (!canWrite) {
+      setFormError('Read-only permission: only Admin or Accounts users can save planning records.');
+      return;
+    }
+    if (schemaPending) {
+      setFormError('Cannot save yet: apply supabase/proposals/20261230_finance_planning_modules.sql after owner approval.');
+      return;
+    }
     const candidate: PlanningInputRow = {
       kind: formKind,
       reference: formRef.trim(),
@@ -255,30 +368,46 @@ export function FinancePlanningSuite() {
       amount: formAmount.trim(),
       lifeMonths: ['Asset', 'Prepaid'].includes(formKind) ? Number(formLife || '1') : 1,
       residualAmount: formKind === 'Asset' ? (formResidual.trim() || '0') : '0',
-      debitAccount: ['Asset', 'Prepaid', 'Accrual'].includes(formKind) ? formDebit.trim() : '',
+      debitAccount: ['Asset', 'Prepaid', 'Accrual', 'Budget'].includes(formKind) ? formDebit.trim() : '',
       creditAccount: ['Asset', 'Prepaid', 'Accrual'].includes(formKind) ? formCredit.trim() : '',
       description: formDesc.trim(),
     };
     try {
-      // Validate candidate together with existing rows before accepting
-      calculateFinancePlan([...state.rows, candidate], state.period, {
-        inflowMultiplier: Number(state.inflowMultiplier || '1'),
-        outflowMultiplier: Number(state.outflowMultiplier || '1'),
+      calculateFinancePlan([...rows, candidate], period, {
+        inflowMultiplier: Number(inflowMultiplier || '1'),
+        outflowMultiplier: Number(outflowMultiplier || '1'),
       });
-      setState((prev) => ({
-        ...prev,
-        rows: [...prev.rows, { ...candidate, id: makeId('row') }],
-      }));
+      setSaving(true);
+      await insertPlanningRow(candidate);
       setFormRef('');
       setFormAmount('');
       setFormDesc('');
+      setSaveMessage(`Saved "${candidate.reference}" to Supabase (draft-only, audited).`);
+      await refreshPlanning(period);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Invalid input row');
+      setFormError(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleDeleteRow = (id: string) => {
-    setState((prev) => ({ ...prev, rows: prev.rows.filter((r) => r.id !== id) }));
+  const handleDeleteRow = async (row: PersistedPlanningRow) => {
+    setFormError(null);
+    setSaveMessage(null);
+    if (!canWrite) {
+      setFormError('Read-only permission: cannot delete planning records.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await deletePlanningRow(row);
+      setSaveMessage(`Deleted "${row.reference}" (audited).`);
+      await refreshPlanning(period);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleLoadLiveOpeningCash = useCallback(async () => {
@@ -312,59 +441,59 @@ export function FinancePlanningSuite() {
         from += pageSize;
       }
       const rounded = (Math.round(total * 100) / 100).toFixed(2);
-      setState((prev) => {
-        const filtered = prev.rows.filter(
-          (r) => !(r.kind === 'Opening cash' && r.startMonth === prev.period),
-        );
-        return {
-          ...prev,
-          weeklyOpening: rounded,
-          rows: [
-            ...filtered,
-            {
-              id: makeId('open'),
-              kind: 'Opening cash',
-              reference: 'GL-CASH-SNAPSHOT',
-              startMonth: prev.period,
-              amount: rounded,
-              lifeMonths: 1,
-              residualAmount: '0',
-              description: `Read-only GL cash snapshot as of ${todayIso}`,
-            },
-          ],
-        };
-      });
-      setLastGlCashNote(`Loaded read-only GL cash balance (${rounded} IDR) as of ${todayIso}. Zero GL records modified.`);
+      setWeeklyOpening(rounded);
+      if (canWrite && !schemaPending) {
+        await insertPlanningRow({
+          kind: 'Opening cash',
+          reference: `GL-OPEN-${period}`,
+          startMonth: period,
+          amount: rounded,
+          description: `Read-only GL cash snapshot as of ${todayIso}`,
+        });
+        await refreshPlanning(period);
+      }
+      setLastGlCashNote(`Loaded live GL cash balance (${rounded} IDR) as of ${todayIso}. Zero GL records modified.`);
     } catch (err) {
       setGlCashError(err instanceof Error ? err.message : 'Failed to load current GL cash balance');
     } finally {
       setGlCashLoading(false);
     }
-  }, []);
+  }, [canWrite, period, refreshPlanning, schemaPending]);
 
-  const handleUpdateCloseItem = (id: string, patch: Partial<MonthEndCloseItem>) => {
-    setState((prev) => ({
-      ...prev,
-      closeItems: prev.closeItems.map((item) => (item.id === id ? { ...item, ...patch } : item)),
-    }));
-  };
-
-  const handleSignOffCloseItem = (id: string) => {
-    const reviewerName = profile?.full_name || profile?.email || 'Reviewer';
-    setState((prev) => ({
-      ...prev,
-      closeItems: prev.closeItems.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              status: 'signed_off',
-              reviewer: reviewerName,
-              signedOffAt: new Date().toISOString(),
-              signedOffSourceVersion: item.sourceVersion,
-            }
-          : item,
-      ),
-    }));
+  const handleCloseAction = async (
+    item: PersistedCloseItem,
+    patch: { status?: PersistedCloseItem['status']; evidenceRef?: string; bumpVersion?: boolean },
+  ) => {
+    setDbError(null);
+    setSaveMessage(null);
+    if (!canWrite) {
+      setDbError('Read-only permission: only Admin or Accounts users can update close sign-offs.');
+      return;
+    }
+    if (schemaPending) {
+      setDbError('Cannot persist close sign-offs until 20261230_finance_planning_modules.sql is approved and applied.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const reviewerName = profile?.full_name || profile?.email || 'Reviewer';
+      const sig = liveSigs ? signatureForCloseStep(item.stepOrder, liveSigs) : item.liveSourceSignature ?? null;
+      await upsertCloseItemWithConcurrency(period, item, {
+        status: patch.status,
+        evidenceRef: patch.evidenceRef,
+        reviewerName: patch.status === 'signed_off' ? reviewerName : item.reviewer || null,
+        signedOffAt: patch.status === 'signed_off' ? new Date().toISOString() : item.signedOffAt,
+        sourceVersion: patch.bumpVersion ? item.sourceVersion + 1 : item.sourceVersion,
+        signedOffSourceVersion: patch.status === 'signed_off' ? item.sourceVersion : item.signedOffSourceVersion,
+        signedOffSourceSignature: patch.status === 'signed_off' ? sig : item.signedOffSourceSignature,
+      });
+      setSaveMessage(`Updated close step "${item.title}" (audited, concurrency-protected).`);
+      await refreshPlanning(period);
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Failed to update close step');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleExportExcel = () => {
@@ -373,79 +502,49 @@ export function FinancePlanningSuite() {
     const wb = XLSX.utils.book_new();
     const coverRows = [
       ['Report', 'Avira ERP — Finance Planning & Close Schedules (Draft Only)'],
-      ['Base Period', state.period],
+      ['Base Period', period],
       ['Generated At (UTC)', new Date().toISOString()],
       ['Posting Status', 'DRAFT / REVIEW ONLY — No Automatic GL Posting'],
-      ['Persistence Note', 'Local draft workspace; DB persistence pending owner approval of 20261230_finance_planning_modules.sql'],
+      ['Persistence Mode', schemaPending ? 'Migration Pending Approval (Read-Only Live Feeds)' : 'Supabase PostgreSQL (OCC + Audit Log)'],
       ['Draft Journal Lines', res.drafts.length],
       ['Budget Lines', res.budget.length],
-      ['12-Month Forecast Rows', res.cashForecast.length],
+      ['Live GL Accounts Loaded', glActuals.length],
       ['Close Checklist Signed Off', `${closeSummary.signedOff} / ${closeSummary.total}`],
     ];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(coverRows), 'Cover Sheet');
-
-    const draftSheet = [
-      ['Period', 'Reference', 'Entry Type', 'Debit Account', 'Credit Account', 'Amount (IDR)', 'Draft Only'],
-      ...res.drafts.map((d) => [d.period, d.reference, d.entryType, d.debitAccount, d.creditAccount, d.amountCents / 100, 'YES']),
-    ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(draftSheet), 'Draft Entries');
-
-    const budgetSheet = [
-      ['Reference', 'Period', 'Budget (IDR)', 'Actual (IDR)', 'Variance (IDR)', 'Variance %'],
-      ...res.budget.map((b) => [
-        b.reference,
-        b.period,
-        b.budgetCents !== null ? b.budgetCents / 100 : null,
-        b.actualCents !== null ? b.actualCents / 100 : null,
-        b.varianceCents !== null ? b.varianceCents / 100 : null,
-        b.variancePct,
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['Period', 'Reference', 'Entry Type', 'Debit Account', 'Credit Account', 'Amount (IDR)', 'Draft Only'],
+        ...res.drafts.map((d) => [d.period, d.reference, d.entryType, d.debitAccount, d.creditAccount, d.amountCents / 100, 'YES']),
       ]),
-    ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(budgetSheet), 'Budget vs Actual');
-
-    const ytdSheet = [
-      ['Reference', 'YTD Budget (IDR)', 'YTD Actual (IDR)', 'YTD Variance (IDR)', 'YTD Variance %', 'Budget Months', 'Actual Months'],
-      ...res.budgetYtd.map((b) => [
-        b.reference,
-        b.ytdBudgetCents !== null ? b.ytdBudgetCents / 100 : null,
-        b.ytdActualCents !== null ? b.ytdActualCents / 100 : null,
-        b.ytdVarianceCents !== null ? b.ytdVarianceCents / 100 : null,
-        b.ytdVariancePct,
-        b.monthsWithBudget,
-        b.monthsWithActual,
+      'Draft Entries',
+    );
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['Account Code', 'Account Name', 'Type', 'Month Actual (IDR)', 'YTD Actual (IDR)'],
+        ...glActuals.map((g) => [g.accountCode, g.accountName, g.accountType, g.monthAmountIdr, g.ytdAmountIdr]),
       ]),
-    ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(ytdSheet), 'Budget YTD');
-
-    const cashSheet = [
-      ['Period', 'Opening Cash (IDR)', 'Cash In (IDR)', 'Cash Out (IDR)', 'Net Movement (IDR)', 'Closing Cash (IDR)'],
-      ...res.cashForecast.map((c) => [
-        c.period,
-        c.openingCents / 100,
-        c.inflowCents / 100,
-        c.outflowCents / 100,
-        c.netCents / 100,
-        c.closingCents / 100,
-      ]),
-    ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(cashSheet), 'Cash Forecast 12M');
-
-    const closeSheet = [
-      ['Step', 'Category', 'Title', 'Status', 'Evidence Ref', 'Reviewer', 'Signed Off At', 'Source Version'],
-      ...closeSummary.items.map((i) => [
-        i.stepOrder,
-        i.category,
-        i.title,
-        i.status,
-        i.evidenceRef,
-        i.reviewer,
-        i.signedOffAt ?? '',
-        i.sourceVersion,
-      ]),
-    ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(closeSheet), 'Close Checklist');
-
-    XLSX.writeFile(wb, `Avira_Finance_Planning_${state.period}.xlsx`);
+      'Live GL Actuals',
+    );
+    if (liveCash) {
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.aoa_to_sheet([
+          ['Category', 'Count', 'Amount (IDR)'],
+          ['Outstanding AR (Inflow)', liveCash.arInvoiceCount, liveCash.arOutstandingIdr],
+          ['Outstanding AP (Outflow)', liveCash.apInvoiceCount, -liveCash.apOutstandingIdr],
+          ['Open Approved Expenses', liveCash.openExpenseCount, -liveCash.openExpensesIdr],
+          ['Open Tax Periods', liveCash.openTaxPeriodCount, -liveCash.openTaxLiabilityIdr],
+          ['Uninvoiced Committed POs', liveCash.committedPoCount, -liveCash.committedPoNetIdr],
+          ['Deducted Already-Invoiced POs', '', liveCash.deductedInvoicedPoIdr],
+          ['Net Projected Position', '', liveCash.netProjectedIdr],
+        ]),
+        'Live Cash Sources',
+      );
+    }
+    XLSX.writeFile(wb, `Avira_Finance_Planning_${period}.xlsx`);
   };
 
   const handleExportCsv = () => {
@@ -459,7 +558,7 @@ export function FinancePlanningSuite() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Avira_Planning_Drafts_${state.period}.csv`;
+    a.download = `Avira_Planning_Drafts_${period}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -478,17 +577,20 @@ export function FinancePlanningSuite() {
 
   return (
     <div className="space-y-3 min-w-0">
-      {/* Header strip */}
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-white border border-gray-200 rounded-lg px-3 py-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-sm sm:text-base font-semibold text-gray-900">
-              Planning & Period-Close Workspace
+              Planning &amp; Period-Close Workspace
             </h1>
             <FinanceBadge status="draft">Draft / Review Only</FinanceBadge>
+            <FinanceBadge status={schemaPending ? 'pending' : 'reconciled'}>
+              {schemaPending ? 'SQL Pending Approval' : 'Supabase Persisted'}
+            </FinanceBadge>
           </div>
           <p className="text-[11px] text-gray-500 mt-0.5">
-            Native schedules for Fixed Assets, Prepaids, Accruals, Budget vs Actual, Rolling Cash Forecast, and Month-End Close. Zero automatic GL posting or period locking.
+            Zero browser localStorage. Optimistic concurrency (`row_version`), immutable audit log, live GL actuals, and live cash forecast with PO/AP double-count prevention.
           </p>
         </div>
         <div className="flex items-center gap-1.5 flex-wrap shrink-0">
@@ -496,16 +598,32 @@ export function FinancePlanningSuite() {
             <span>Period</span>
             <input
               type="month"
-              value={state.period}
+              value={period}
               onChange={(e) => {
                 if (/^20\d\d-(0[1-9]|1[012])$/.test(e.target.value)) {
-                  setState((prev) => ({ ...prev, period: e.target.value }));
+                  setPeriod(e.target.value);
                   setFormStartMonth(e.target.value);
                 }
               }}
               className="border border-gray-300 rounded px-2 py-1 text-xs bg-white"
             />
           </label>
+          <FinanceButton
+            onClick={() => {
+              refreshPlanning(period);
+              refreshGlActuals(period);
+              refreshLiveCash();
+            }}
+            disabled={loadingDb}
+            className="inline-flex items-center gap-1"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingDb ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </FinanceButton>
+          <FinanceButton onClick={() => setShowAudit((v) => !v)} className="inline-flex items-center gap-1">
+            <History className="w-3.5 h-3.5" />
+            <span>Audit</span>
+          </FinanceButton>
           <FinanceButton onClick={handleExportCsv} disabled={!calculation.result} className="inline-flex items-center gap-1">
             <Download className="w-3.5 h-3.5" />
             <span>CSV</span>
@@ -517,20 +635,74 @@ export function FinancePlanningSuite() {
         </div>
       </div>
 
-      {/* Explicit draft-only notice */}
-      <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-[11px] text-amber-900">
-        <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-        <div className="min-w-0">
-          <strong>Configurable Draft Engine:</strong> All entries generated here are review-only schedules stored locally in your browser until the owner approves{' '}
-          <code className="bg-amber-100 px-1 rounded">supabase/proposals/20261230_finance_planning_modules.sql</code>.
-          Historical GL journals, accounting periods, and certified reports are never modified automatically.
+      {/* Schema pending / Draft-only banners */}
+      {schemaPending ? (
+        <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-[11px] text-amber-900">
+          <Database className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <strong>Database Proposal Pending Owner Approval:</strong> Planning tables are not yet deployed in this database. Browser localStorage fallback is intentionally disabled.
+            Apply <code className="bg-amber-100 px-1 rounded">supabase/proposals/20261230_finance_planning_modules.sql</code> to enable audited multi-user saving. Live GL Actuals, Live Cash Sources, and Close Source Signatures below remain active read-only.
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex items-start gap-2 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 text-[11px] text-blue-900">
+          <ShieldAlert className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <strong>Draft-Only Control:</strong> Records persist securely in Supabase with optimistic concurrency and append-only audit history. Zero automatic GL posting or accounting-period locking.
+          </div>
+        </div>
+      )}
 
-      {calculation.error && (
+      {dbError && (
         <div className="flex items-center gap-2 bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-xs text-red-700">
           <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>{calculation.error}</span>
+          <span>{dbError}</span>
+        </div>
+      )}
+      {saveMessage && (
+        <div className="flex items-center gap-2 bg-green-50 border border-green-200 rounded-lg px-3 py-2 text-xs text-green-700">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{saveMessage}</span>
+        </div>
+      )}
+
+      {/* Expandable Audit History */}
+      {showAudit && (
+        <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+          <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between">
+            <h3 className="text-xs font-semibold text-gray-800">Planning Audit Log (Latest 50)</h3>
+            <span className="text-[11px] text-gray-500">Immutable append-only trail</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
+                <tr>
+                  <th className="text-left px-2.5 py-1.5 font-medium">Timestamp</th>
+                  <th className="text-left px-2.5 py-1.5 font-medium">Table</th>
+                  <th className="text-left px-2.5 py-1.5 font-medium">Action</th>
+                  <th className="text-left px-2.5 py-1.5 font-medium">Actor ID</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {auditLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-3 py-4 text-center text-gray-500">
+                      {schemaPending ? 'Audit log table pending migration approval.' : 'No audit events recorded yet.'}
+                    </td>
+                  </tr>
+                ) : (
+                  auditLogs.map((a) => (
+                    <tr key={a.id}>
+                      <td className="px-2.5 py-1.5 tabular-nums whitespace-nowrap">{new Date(a.changed_at).toISOString().replace('T', ' ').slice(0, 19)}</td>
+                      <td className="px-2.5 py-1.5 whitespace-nowrap">{a.table_name}</td>
+                      <td className="px-2.5 py-1.5 whitespace-nowrap"><FinanceBadge status={a.action === 'DELETE' ? 'rejected' : 'info'}>{a.action}</FinanceBadge></td>
+                      <td className="px-2.5 py-1.5 font-mono text-[10px] truncate max-w-[160px]">{a.actor_id ?? 'system'}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -562,7 +734,9 @@ export function FinancePlanningSuite() {
         <form onSubmit={handleAddRow} className="bg-white border border-gray-200 rounded-lg p-3 space-y-2">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="text-xs font-semibold text-gray-800">Add Planning Schedule Item</h2>
-            <span className="text-[11px] text-gray-500">Enter IDR without thousand separators (up to 2 decimals)</span>
+            <span className="text-[11px] text-gray-500">
+              {canWrite ? 'Saved securely to Supabase (no localStorage)' : 'Read-only role (Admin/Accounts required to write)'}
+            </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             <div>
@@ -572,7 +746,7 @@ export function FinancePlanningSuite() {
                 onChange={(e) => setFormKind(e.target.value as PlanningKind)}
                 className="w-full border border-gray-300 rounded px-2 py-1 text-xs bg-white"
               >
-                {PLANNING_KINDS.map((k) => (
+                {PLANNING_KINDS.filter((k) => k !== 'Actual').map((k) => (
                   <option key={k} value={k}>{k}</option>
                 ))}
               </select>
@@ -612,7 +786,7 @@ export function FinancePlanningSuite() {
 
             {['Asset', 'Prepaid'].includes(formKind) && (
               <div>
-                <label className="block text-[10px] font-medium text-gray-600 mb-0.5">Useful Life / Months (1–600)</label>
+                <label className="block text-[10px] font-medium text-gray-600 mb-0.5">Months (1–600)</label>
                 <input
                   type="number"
                   min={1}
@@ -636,35 +810,38 @@ export function FinancePlanningSuite() {
               </div>
             )}
 
+            {['Asset', 'Prepaid', 'Accrual', 'Budget'].includes(formKind) && (
+              <div>
+                <label className="block text-[10px] font-medium text-gray-600 mb-0.5">
+                  {formKind === 'Budget' ? 'GL Account Code (for live Actuals)' : 'Debit Account'}
+                </label>
+                <input
+                  list="planning-coa-codes"
+                  required={formKind !== 'Budget'}
+                  placeholder="e.g. 6150"
+                  value={formDebit}
+                  onChange={(e) => setFormDebit(e.target.value)}
+                  className="w-full border border-gray-300 rounded px-2 py-1 text-xs"
+                />
+              </div>
+            )}
+
             {['Asset', 'Prepaid', 'Accrual'].includes(formKind) && (
-              <>
-                <div>
-                  <label className="block text-[10px] font-medium text-gray-600 mb-0.5">Debit Account</label>
-                  <input
-                    list="planning-coa-codes"
-                    required
-                    placeholder="e.g. 6150"
-                    value={formDebit}
-                    onChange={(e) => setFormDebit(e.target.value)}
-                    className="w-full border border-gray-300 rounded px-2 py-1 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-medium text-gray-600 mb-0.5">Credit Account</label>
-                  <input
-                    list="planning-coa-codes"
-                    required
-                    placeholder="e.g. 1290"
-                    value={formCredit}
-                    onChange={(e) => setFormCredit(e.target.value)}
-                    className="w-full border border-gray-300 rounded px-2 py-1 text-xs"
-                  />
-                </div>
-              </>
+              <div>
+                <label className="block text-[10px] font-medium text-gray-600 mb-0.5">Credit Account</label>
+                <input
+                  list="planning-coa-codes"
+                  required
+                  placeholder="e.g. 1290"
+                  value={formCredit}
+                  onChange={(e) => setFormCredit(e.target.value)}
+                  className="w-full border border-gray-300 rounded px-2 py-1 text-xs"
+                />
+              </div>
             )}
 
             <div className="sm:col-span-2 lg:col-span-3">
-              <label className="block text-[10px] font-medium text-gray-600 mb-0.5">Notes / Policy Basis (Optional)</label>
+              <label className="block text-[10px] font-medium text-gray-600 mb-0.5">Notes / Policy Basis</label>
               <input
                 type="text"
                 value={formDesc}
@@ -674,9 +851,9 @@ export function FinancePlanningSuite() {
               />
             </div>
             <div className="flex items-end">
-              <FinanceButton type="submit" variant="primary" className="w-full inline-flex items-center justify-center gap-1">
+              <FinanceButton type="submit" variant="primary" disabled={saving || !canWrite || schemaPending} className="w-full inline-flex items-center justify-center gap-1">
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add Draft Item</span>
+                <span>{saving ? 'Saving...' : 'Save Draft Item'}</span>
               </FinanceButton>
             </div>
           </div>
@@ -695,7 +872,7 @@ export function FinancePlanningSuite() {
           <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
             <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between">
               <h3 className="text-xs font-semibold text-gray-800">Draft Monthly Depreciation Schedule</h3>
-              <span className="text-[11px] text-gray-500">Loans (1310) &amp; cash/inventory prefixes blocked automatically</span>
+              <span className="text-[11px] text-gray-500">Loans (1310) &amp; liquid prefixes blocked</span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
@@ -703,23 +880,19 @@ export function FinancePlanningSuite() {
                   <tr>
                     <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Period</th>
                     <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Reference</th>
-                    <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Debit Account</th>
-                    <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Credit Account</th>
+                    <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Debit</th>
+                    <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Credit</th>
                     <th className="text-right px-2.5 py-1.5 font-medium whitespace-nowrap">Charge (IDR)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {draftsForTab.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="px-3 py-6 text-center text-gray-500">
-                        No fixed asset depreciation drafts yet. Add an Asset item above to generate its monthly roll-forward.
-                      </td>
-                    </tr>
+                    <tr><td colSpan={5} className="px-3 py-6 text-center text-gray-500">No fixed asset depreciation drafts persisted.</td></tr>
                   ) : (
                     draftsForTab.slice(0, 120).map((d, idx) => (
                       <tr key={`${d.period}-${d.reference}-${idx}`} className="hover:bg-gray-50">
                         <td className="px-2.5 py-1.5 tabular-nums whitespace-nowrap">{d.period}</td>
-                        <td className="px-2.5 py-1.5 font-medium text-gray-800 whitespace-nowrap">{d.reference}</td>
+                        <td className="px-2.5 py-1.5 font-medium whitespace-nowrap">{d.reference}</td>
                         <td className="px-2.5 py-1.5 whitespace-nowrap">{d.debitAccount}</td>
                         <td className="px-2.5 py-1.5 whitespace-nowrap">{d.creditAccount}</td>
                         <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(d.amountCents)}</td>
@@ -731,55 +904,20 @@ export function FinancePlanningSuite() {
             </div>
           </div>
 
-          {/* Disposal Gain/Loss Calculator */}
           <div className="bg-white border border-gray-200 rounded-lg p-3 space-y-2">
             <h3 className="text-xs font-semibold text-gray-800">Asset Disposal Gain / Loss Draft Calculator</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
-              <input
-                type="text"
-                placeholder="Asset Ref"
-                value={disposalRef}
-                onChange={(e) => setDisposalRef(e.target.value)}
-                className="border border-gray-300 rounded px-2 py-1 text-xs"
-              />
-              <input
-                type="text"
-                placeholder="Original Cost"
-                value={disposalCost}
-                onChange={(e) => setDisposalCost(e.target.value)}
-                className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums"
-              />
-              <input
-                type="text"
-                placeholder="Accumulated Dep."
-                value={disposalAccumDep}
-                onChange={(e) => setDisposalAccumDep(e.target.value)}
-                className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums"
-              />
-              <input
-                type="text"
-                placeholder="Sale Proceeds"
-                value={disposalProceeds}
-                onChange={(e) => setDisposalProceeds(e.target.value)}
-                className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums"
-              />
-              <input
-                type="date"
-                value={disposalDate}
-                onChange={(e) => setDisposalDate(e.target.value)}
-                className="border border-gray-300 rounded px-2 py-1 text-xs"
-              />
+              <input type="text" placeholder="Asset Ref" value={disposalRef} onChange={(e) => setDisposalRef(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs" />
+              <input type="text" placeholder="Original Cost" value={disposalCost} onChange={(e) => setDisposalCost(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums" />
+              <input type="text" placeholder="Accumulated Dep." value={disposalAccumDep} onChange={(e) => setDisposalAccumDep(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums" />
+              <input type="text" placeholder="Sale Proceeds" value={disposalProceeds} onChange={(e) => setDisposalProceeds(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums" />
+              <input type="date" value={disposalDate} onChange={(e) => setDisposalDate(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs" />
             </div>
             {disposalPreview.error && <p className="text-xs text-red-600">{disposalPreview.error}</p>}
             {disposalPreview.data && (
               <div className="text-xs bg-gray-50 border border-gray-200 rounded p-2 flex flex-wrap gap-4 tabular-nums">
                 <span>Carrying Amount: <strong>{formatIdrDisplay(disposalPreview.data.carryingAmountCents)}</strong></span>
-                <span>
-                  Disposal Result ({disposalPreview.data.gainLossLabel}):{' '}
-                  <strong className={disposalPreview.data.gainLossCents >= 0 ? 'text-green-700' : 'text-red-700'}>
-                    {formatIdrDisplay(disposalPreview.data.gainLossCents)}
-                  </strong>
-                </span>
+                <span>Result ({disposalPreview.data.gainLossLabel}): <strong>{formatIdrDisplay(disposalPreview.data.gainLossCents)}</strong></span>
               </div>
             )}
           </div>
@@ -797,31 +935,23 @@ export function FinancePlanningSuite() {
               <table className="w-full text-xs">
                 <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
                   <tr>
-                    <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Period</th>
-                    <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Type</th>
-                    <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Reference</th>
-                    <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Debit</th>
-                    <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Credit</th>
-                    <th className="text-right px-2.5 py-1.5 font-medium whitespace-nowrap">Amount (IDR)</th>
+                    <th className="text-left px-2.5 py-1.5 font-medium">Period</th>
+                    <th className="text-left px-2.5 py-1.5 font-medium">Type</th>
+                    <th className="text-left px-2.5 py-1.5 font-medium">Reference</th>
+                    <th className="text-left px-2.5 py-1.5 font-medium">Debit</th>
+                    <th className="text-left px-2.5 py-1.5 font-medium">Credit</th>
+                    <th className="text-right px-2.5 py-1.5 font-medium">Amount</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {draftsForTab.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="px-3 py-6 text-center text-gray-500">
-                        Add a Prepaid or Accrual item above to generate monthly amortization or reversing drafts.
-                      </td>
-                    </tr>
+                    <tr><td colSpan={6} className="px-3 py-6 text-center text-gray-500">No prepaid or accrual schedules persisted.</td></tr>
                   ) : (
                     draftsForTab.slice(0, 120).map((d, idx) => (
-                      <tr key={`${d.period}-${d.reference}-${d.entryType}-${idx}`} className="hover:bg-gray-50">
+                      <tr key={`${d.period}-${d.reference}-${d.entryType}-${idx}`}>
                         <td className="px-2.5 py-1.5 tabular-nums whitespace-nowrap">{d.period}</td>
-                        <td className="px-2.5 py-1.5 whitespace-nowrap">
-                          <FinanceBadge status={d.entryType === 'Reversal' ? 'reversed' : 'draft'}>
-                            {d.entryType}
-                          </FinanceBadge>
-                        </td>
-                        <td className="px-2.5 py-1.5 font-medium text-gray-800 whitespace-nowrap">{d.reference}</td>
+                        <td className="px-2.5 py-1.5 whitespace-nowrap"><FinanceBadge status={d.entryType === 'Reversal' ? 'reversed' : 'draft'}>{d.entryType}</FinanceBadge></td>
+                        <td className="px-2.5 py-1.5 font-medium whitespace-nowrap">{d.reference}</td>
                         <td className="px-2.5 py-1.5 whitespace-nowrap">{d.debitAccount}</td>
                         <td className="px-2.5 py-1.5 whitespace-nowrap">{d.creditAccount}</td>
                         <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(d.amountCents)}</td>
@@ -836,34 +966,13 @@ export function FinancePlanningSuite() {
           <div className="bg-white border border-gray-200 rounded-lg p-3 space-y-2">
             <h3 className="text-xs font-semibold text-gray-800">Accrual vs Actual Supplier Invoice Match Check</h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <input
-                type="text"
-                placeholder="Accrual Ref"
-                value={matchRef}
-                onChange={(e) => setMatchRef(e.target.value)}
-                className="border border-gray-300 rounded px-2 py-1 text-xs"
-              />
-              <input
-                type="text"
-                placeholder="Accrued Amount (IDR)"
-                value={matchAccrued}
-                onChange={(e) => setMatchAccrued(e.target.value)}
-                className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums"
-              />
-              <input
-                type="text"
-                placeholder="Actual Invoice Amount (optional)"
-                value={matchActual}
-                onChange={(e) => setMatchActual(e.target.value)}
-                className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums"
-              />
+              <input type="text" placeholder="Accrual Ref" value={matchRef} onChange={(e) => setMatchRef(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs" />
+              <input type="text" placeholder="Accrued Amount (IDR)" value={matchAccrued} onChange={(e) => setMatchAccrued(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums" />
+              <input type="text" placeholder="Actual Invoice Amount" value={matchActual} onChange={(e) => setMatchActual(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums" />
             </div>
-            {accrualMatchPreview.error && <p className="text-xs text-red-600">{accrualMatchPreview.error}</p>}
             {accrualMatchPreview.data && (
               <div className="text-xs bg-gray-50 border border-gray-200 rounded p-2 flex flex-wrap gap-4 tabular-nums">
                 <span>Status: <strong>{accrualMatchPreview.data.status.replace('_', ' ')}</strong></span>
-                <span>Accrued: <strong>{formatIdrDisplay(accrualMatchPreview.data.accruedCents)}</strong></span>
-                <span>Actual: <strong>{formatIdrDisplay(accrualMatchPreview.data.actualInvoiceCents)}</strong></span>
                 <span>Variance: <strong>{formatIdrDisplay(accrualMatchPreview.data.varianceCents)}</strong></span>
               </div>
             )}
@@ -871,82 +980,75 @@ export function FinancePlanningSuite() {
         </div>
       )}
 
-      {/* TAB 3: Budget vs Actual */}
+      {/* TAB 3: Budget vs Live GL Actual */}
       {subTab === 'budget' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-            <div className="px-3 py-2 border-b border-gray-200">
-              <h3 className="text-xs font-semibold text-gray-800">Monthly Budget vs Actual ({state.period})</h3>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
-                  <tr>
-                    <th className="text-left px-2.5 py-1.5 font-medium">Reference</th>
-                    <th className="text-right px-2.5 py-1.5 font-medium">Budget</th>
-                    <th className="text-right px-2.5 py-1.5 font-medium">Actual</th>
-                    <th className="text-right px-2.5 py-1.5 font-medium">Variance</th>
-                    <th className="text-right px-2.5 py-1.5 font-medium">%</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {(calculation.result?.budget ?? []).length === 0 ? (
+        <div className="space-y-3">
+          {glActualsError && (
+            <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2">{glActualsError}</div>
+          )}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+              <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-gray-800">Budget vs Active GL ({period})</h3>
+                <span className="text-[11px] text-gray-500">Missing actuals stay &ldquo;—&rdquo;</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
                     <tr>
-                      <td colSpan={5} className="px-3 py-6 text-center text-gray-500">
-                        No budget/actual items for {state.period}. Missing actuals remain &ldquo;—&rdquo; (never zero).
-                      </td>
+                      <th className="text-left px-2.5 py-1.5 font-medium">Reference</th>
+                      <th className="text-right px-2.5 py-1.5 font-medium">Budget</th>
+                      <th className="text-right px-2.5 py-1.5 font-medium">Live Actual</th>
+                      <th className="text-right px-2.5 py-1.5 font-medium">Variance</th>
                     </tr>
-                  ) : (
-                    (calculation.result?.budget ?? []).map((b) => (
-                      <tr key={b.reference} className="hover:bg-gray-50">
-                        <td className="px-2.5 py-1.5 font-medium whitespace-nowrap">{b.reference}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(b.budgetCents)}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(b.actualCents)}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(b.varianceCents)}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">
-                          {b.variancePct === null ? '—' : `${b.variancePct.toFixed(1)}%`}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {(calculation.result?.budget ?? []).length === 0 ? (
+                      <tr><td colSpan={4} className="px-3 py-6 text-center text-gray-500">No budget lines saved for {period}.</td></tr>
+                    ) : (
+                      (calculation.result?.budget ?? []).map((b) => (
+                        <tr key={b.reference}>
+                          <td className="px-2.5 py-1.5 font-medium whitespace-nowrap">{b.reference}</td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(b.budgetCents)}</td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(b.actualCents)}</td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(b.varianceCents)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
 
-          <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-            <div className="px-3 py-2 border-b border-gray-200">
-              <h3 className="text-xs font-semibold text-gray-800">YTD Budget vs Actual ({state.period.slice(0, 4)})</h3>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
-                  <tr>
-                    <th className="text-left px-2.5 py-1.5 font-medium">Reference</th>
-                    <th className="text-right px-2.5 py-1.5 font-medium">YTD Budget</th>
-                    <th className="text-right px-2.5 py-1.5 font-medium">YTD Actual</th>
-                    <th className="text-right px-2.5 py-1.5 font-medium">Variance</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {(calculation.result?.budgetYtd ?? []).length === 0 ? (
+            <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+              <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-gray-800">Active Posted GL Actuals ({period.slice(0, 4)} YTD)</h3>
+                <span className="text-[11px] text-gray-500">{glActualsLoading ? 'Loading...' : `${glActuals.length} accounts`}</span>
+              </div>
+              <div className="overflow-x-auto max-h-72">
+                <table className="w-full text-xs">
+                  <thead className="bg-gray-50 text-gray-600 border-b border-gray-200 sticky top-0">
                     <tr>
-                      <td colSpan={4} className="px-3 py-6 text-center text-gray-500">
-                        No YTD items recorded for {state.period.slice(0, 4)}.
-                      </td>
+                      <th className="text-left px-2.5 py-1.5 font-medium">Account</th>
+                      <th className="text-right px-2.5 py-1.5 font-medium">Month</th>
+                      <th className="text-right px-2.5 py-1.5 font-medium">YTD</th>
                     </tr>
-                  ) : (
-                    (calculation.result?.budgetYtd ?? []).map((b) => (
-                      <tr key={b.reference} className="hover:bg-gray-50">
-                        <td className="px-2.5 py-1.5 font-medium whitespace-nowrap">{b.reference}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(b.ytdBudgetCents)}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(b.ytdActualCents)}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(b.ytdVarianceCents)}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {glActuals.length === 0 ? (
+                      <tr><td colSpan={3} className="px-3 py-6 text-center text-gray-500">No active posted GL movements for {period.slice(0, 4)}.</td></tr>
+                    ) : (
+                      glActuals.map((g) => (
+                        <tr key={g.accountCode}>
+                          <td className="px-2.5 py-1.5 whitespace-nowrap"><strong>{g.accountCode}</strong> <span className="text-gray-500">{g.accountName}</span></td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{fmtIdrNum(g.monthAmountIdr)}</td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{fmtIdrNum(g.ytdAmountIdr)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -955,98 +1057,99 @@ export function FinancePlanningSuite() {
       {/* TAB 4: Rolling Cash Forecast */}
       {subTab === 'forecast' && (
         <div className="space-y-3">
+          {/* Live Operational Sources Strip (with explicit PO vs AP double-count deduction!) */}
+          <div className="bg-white border border-gray-200 rounded-lg p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="text-xs font-semibold text-gray-800">Live Operational Cash Forecast Sources (Read-Only)</h3>
+              <span className="text-[11px] text-gray-500">
+                {liveCashLoading ? 'Loading live balances...' : liveCash ? `As of ${liveCash.asOfDate}` : ''}
+              </span>
+            </div>
+            {liveCashError && <p className="text-xs text-red-600">{liveCashError}</p>}
+            {liveCash && (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs tabular-nums">
+                  <div className="bg-green-50 border border-green-100 rounded p-2">
+                    <div className="text-[10px] text-green-700">AR Open ({liveCash.arInvoiceCount})</div>
+                    <div className="font-semibold text-green-900">{fmtIdrNum(liveCash.arOutstandingIdr)}</div>
+                  </div>
+                  <div className="bg-red-50 border border-red-100 rounded p-2">
+                    <div className="text-[10px] text-red-700">AP Open ({liveCash.apInvoiceCount})</div>
+                    <div className="font-semibold text-red-900">{fmtIdrNum(-liveCash.apOutstandingIdr)}</div>
+                  </div>
+                  <div className="bg-orange-50 border border-orange-100 rounded p-2">
+                    <div className="text-[10px] text-orange-700">Expenses ({liveCash.openExpenseCount})</div>
+                    <div className="font-semibold text-orange-900">{fmtIdrNum(-liveCash.openExpensesIdr)}</div>
+                  </div>
+                  <div className="bg-amber-50 border border-amber-100 rounded p-2">
+                    <div className="text-[10px] text-amber-700">Open Tax ({liveCash.openTaxPeriodCount})</div>
+                    <div className="font-semibold text-amber-900">{fmtIdrNum(-liveCash.openTaxLiabilityIdr)}</div>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 rounded p-2">
+                    <div className="text-[10px] text-slate-600">Net POs ({liveCash.committedPoCount})</div>
+                    <div className="font-semibold text-slate-900">{fmtIdrNum(-liveCash.committedPoNetIdr)}</div>
+                  </div>
+                  <div className="bg-blue-50 border border-blue-200 rounded p-2">
+                    <div className="text-[10px] text-blue-700">Net Position</div>
+                    <div className="font-semibold text-blue-900">{fmtIdrNum(liveCash.netProjectedIdr)}</div>
+                  </div>
+                </div>
+                {liveCash.warnings.map((w, idx) => (
+                  <p key={idx} className="text-[11px] text-gray-600">ℹ️ {w}</p>
+                ))}
+              </>
+            )}
+          </div>
+
           <div className="bg-white border border-gray-200 rounded-lg p-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap">
               <div className="inline-flex rounded border border-gray-300 overflow-hidden text-xs">
-                <button
-                  type="button"
-                  onClick={() => setHorizon('12_months')}
-                  className={`px-2.5 py-1 ${horizon === '12_months' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}
-                >
-                  12 Months
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setHorizon('13_weeks')}
-                  className={`px-2.5 py-1 ${horizon === '13_weeks' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}
-                >
-                  13 Weeks
-                </button>
+                <button type="button" onClick={() => setHorizon('12_months')} className={`px-2.5 py-1 ${horizon === '12_months' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}>12 Months</button>
+                <button type="button" onClick={() => setHorizon('13_weeks')} className={`px-2.5 py-1 ${horizon === '13_weeks' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}>13 Weeks</button>
               </div>
               <label className="flex items-center gap-1 text-[11px] text-gray-600">
                 <span>Inflow ×</span>
-                <input
-                  type="number"
-                  step="0.05"
-                  min="0"
-                  value={state.inflowMultiplier}
-                  onChange={(e) => setState((prev) => ({ ...prev, inflowMultiplier: e.target.value }))}
-                  className="w-16 border border-gray-300 rounded px-1.5 py-1 text-xs tabular-nums"
-                />
+                <input type="number" step="0.05" min="0" value={inflowMultiplier} onChange={(e) => setInflowMultiplier(e.target.value)} className="w-16 border border-gray-300 rounded px-1.5 py-1 text-xs tabular-nums" />
               </label>
               <label className="flex items-center gap-1 text-[11px] text-gray-600">
                 <span>Outflow ×</span>
-                <input
-                  type="number"
-                  step="0.05"
-                  min="0"
-                  value={state.outflowMultiplier}
-                  onChange={(e) => setState((prev) => ({ ...prev, outflowMultiplier: e.target.value }))}
-                  className="w-16 border border-gray-300 rounded px-1.5 py-1 text-xs tabular-nums"
-                />
+                <input type="number" step="0.05" min="0" value={outflowMultiplier} onChange={(e) => setOutflowMultiplier(e.target.value)} className="w-16 border border-gray-300 rounded px-1.5 py-1 text-xs tabular-nums" />
               </label>
             </div>
-            <FinanceButton
-              onClick={handleLoadLiveOpeningCash}
-              disabled={glCashLoading}
-              className="inline-flex items-center gap-1 shrink-0"
-            >
+            <FinanceButton onClick={handleLoadLiveOpeningCash} disabled={glCashLoading} className="inline-flex items-center gap-1 shrink-0">
               <RefreshCw className={`w-3.5 h-3.5 ${glCashLoading ? 'animate-spin' : ''}`} />
               <span>Load GL Cash (Read-Only)</span>
             </FinanceButton>
           </div>
-
-          {lastGlCashNote && (
-            <div className="text-xs text-green-700 bg-green-50 border border-green-200 rounded px-3 py-1.5">{lastGlCashNote}</div>
-          )}
-          {glCashError && (
-            <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">{glCashError}</div>
-          )}
+          {lastGlCashNote && <div className="text-xs text-green-700 bg-green-50 border border-green-200 rounded px-3 py-1.5">{lastGlCashNote}</div>}
+          {glCashError && <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">{glCashError}</div>}
 
           {horizon === '12_months' ? (
             <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-              <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-gray-800">12-Month Rolling Cash Forecast (Planning Only)</h3>
-                <span className="text-[11px] text-gray-500">Separate from actual PSAK 207 Cash Flow Statement</span>
-              </div>
               {calculation.result?.missingOpeningCash ? (
                 <div className="px-3 py-6 text-center text-xs text-amber-700">
-                  No <strong>Opening cash</strong> entry defined for {state.period}. Add an Opening cash row or click &ldquo;Load GL Cash (Read-Only)&rdquo;.
+                  No <strong>Opening cash</strong> row saved for {period}.
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
                       <tr>
-                        <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Month</th>
-                        <th className="text-right px-2.5 py-1.5 font-medium whitespace-nowrap">Opening</th>
-                        <th className="text-right px-2.5 py-1.5 font-medium whitespace-nowrap">Cash In</th>
-                        <th className="text-right px-2.5 py-1.5 font-medium whitespace-nowrap">Cash Out</th>
-                        <th className="text-right px-2.5 py-1.5 font-medium whitespace-nowrap">Net</th>
-                        <th className="text-right px-2.5 py-1.5 font-medium whitespace-nowrap">Closing</th>
+                        <th className="text-left px-2.5 py-1.5 font-medium">Month</th>
+                        <th className="text-right px-2.5 py-1.5 font-medium">Opening</th>
+                        <th className="text-right px-2.5 py-1.5 font-medium">Cash In</th>
+                        <th className="text-right px-2.5 py-1.5 font-medium">Cash Out</th>
+                        <th className="text-right px-2.5 py-1.5 font-medium">Closing</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
                       {(calculation.result?.cashForecast ?? []).map((row) => (
-                        <tr key={row.period} className="hover:bg-gray-50">
-                          <td className="px-2.5 py-1.5 tabular-nums font-medium whitespace-nowrap">{row.period}</td>
-                          <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(row.openingCents)}</td>
-                          <td className="px-2.5 py-1.5 text-right tabular-nums text-green-700 whitespace-nowrap">{formatIdrDisplay(row.inflowCents)}</td>
-                          <td className="px-2.5 py-1.5 text-right tabular-nums text-red-700 whitespace-nowrap">{formatIdrDisplay(row.outflowCents)}</td>
-                          <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{formatIdrDisplay(row.netCents)}</td>
-                          <td className={`px-2.5 py-1.5 text-right tabular-nums font-semibold whitespace-nowrap ${row.closingCents < 0 ? 'text-red-700' : 'text-gray-900'}`}>
-                            {formatIdrDisplay(row.closingCents)}
-                          </td>
+                        <tr key={row.period}>
+                          <td className="px-2.5 py-1.5 tabular-nums font-medium">{row.period}</td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums">{formatIdrDisplay(row.openingCents)}</td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums text-green-700">{formatIdrDisplay(row.inflowCents)}</td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums text-red-700">{formatIdrDisplay(row.outflowCents)}</td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums font-semibold">{formatIdrDisplay(row.closingCents)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1057,59 +1160,24 @@ export function FinancePlanningSuite() {
           ) : (
             <div className="space-y-2">
               <div className="bg-white border border-gray-200 rounded-lg p-3 grid grid-cols-1 sm:grid-cols-5 gap-2">
-                <input
-                  type="text"
-                  placeholder="Opening Balance (IDR)"
-                  value={state.weeklyOpening}
-                  onChange={(e) => setState((prev) => ({ ...prev, weeklyOpening: e.target.value }))}
-                  className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums"
-                />
-                <select
-                  value={wkIndex}
-                  onChange={(e) => setWkIndex(e.target.value)}
-                  className="border border-gray-300 rounded px-2 py-1 text-xs bg-white"
-                >
-                  {Array.from({ length: 13 }, (_, i) => (
-                    <option key={i + 1} value={String(i + 1)}>{`Week ${i + 1}`}</option>
-                  ))}
+                <input type="text" placeholder="Opening Balance (IDR)" value={weeklyOpening} onChange={(e) => setWeeklyOpening(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums" />
+                <select value={wkIndex} onChange={(e) => setWkIndex(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs bg-white">
+                  {Array.from({ length: 13 }, (_, i) => <option key={i + 1} value={String(i + 1)}>{`Week ${i + 1}`}</option>)}
                 </select>
-                <select
-                  value={wkKind}
-                  onChange={(e) => setWkKind(e.target.value as 'Cash in' | 'Cash out')}
-                  className="border border-gray-300 rounded px-2 py-1 text-xs bg-white"
-                >
+                <select value={wkKind} onChange={(e) => setWkKind(e.target.value as 'Cash in' | 'Cash out')} className="border border-gray-300 rounded px-2 py-1 text-xs bg-white">
                   <option value="Cash in">Cash in</option>
                   <option value="Cash out">Cash out</option>
                 </select>
-                <input
-                  type="text"
-                  placeholder="Amount (IDR)"
-                  value={wkAmount}
-                  onChange={(e) => setWkAmount(e.target.value)}
-                  className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums"
-                />
+                <input type="text" placeholder="Amount (IDR)" value={wkAmount} onChange={(e) => setWkAmount(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums" />
                 <FinanceButton
                   variant="primary"
                   onClick={() => {
                     if (!wkAmount.trim()) return;
-                    setState((prev) => ({
-                      ...prev,
-                      weeklyItems: [
-                        ...prev.weeklyItems,
-                        {
-                          id: makeId('wk'),
-                          weekIndex: Number(wkIndex),
-                          kind: wkKind,
-                          label: wkLabel.trim() || wkKind,
-                          amount: wkAmount.trim(),
-                        },
-                      ],
-                    }));
+                    setWeeklyItems((prev) => [...prev, { id: `wk-${Date.now()}`, weekIndex: Number(wkIndex), kind: wkKind, label: wkKind, amount: wkAmount.trim() }]);
                     setWkAmount('');
-                    setWkLabel('');
                   }}
                 >
-                  Add Week Line
+                  Simulate Week
                 </FinanceButton>
               </div>
               {weeklyForecast.error && <p className="text-xs text-red-600">{weeklyForecast.error}</p>}
@@ -1127,14 +1195,12 @@ export function FinancePlanningSuite() {
                     </thead>
                     <tbody className="divide-y divide-gray-100">
                       {weeklyForecast.rows.map((w) => (
-                        <tr key={w.period} className="hover:bg-gray-50">
+                        <tr key={w.period}>
                           <td className="px-2.5 py-1.5 font-medium tabular-nums">{w.period}</td>
                           <td className="px-2.5 py-1.5 text-right tabular-nums">{formatIdrDisplay(w.openingCents)}</td>
                           <td className="px-2.5 py-1.5 text-right tabular-nums text-green-700">{formatIdrDisplay(w.inflowCents)}</td>
                           <td className="px-2.5 py-1.5 text-right tabular-nums text-red-700">{formatIdrDisplay(w.outflowCents)}</td>
-                          <td className={`px-2.5 py-1.5 text-right tabular-nums font-semibold ${w.closingCents < 0 ? 'text-red-700' : 'text-gray-900'}`}>
-                            {formatIdrDisplay(w.closingCents)}
-                          </td>
+                          <td className="px-2.5 py-1.5 text-right tabular-nums font-semibold">{formatIdrDisplay(w.closingCents)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1151,9 +1217,9 @@ export function FinancePlanningSuite() {
         <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
           <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between gap-2 flex-wrap">
             <div>
-              <h3 className="text-xs font-semibold text-gray-800">Month-End Close Sign-Off Checklist ({state.period})</h3>
+              <h3 className="text-xs font-semibold text-gray-800">Month-End Close Sign-Off Checklist ({period})</h3>
               <p className="text-[11px] text-gray-500">
-                Sign-offs invalidate automatically if source version changes. Never auto-locks accounting periods.
+                Bound to live underlying DB signatures (`journal_entries`, `bank_statement_lines`, `sales_invoices`, `purchase_invoices`, `inventory_transactions`, `tax_periods`). Never auto-locks periods.
               </p>
             </div>
             <div className="flex items-center gap-2 text-xs">
@@ -1170,7 +1236,7 @@ export function FinancePlanningSuite() {
               <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
                 <tr>
                   <th className="text-left px-2.5 py-1.5 font-medium">#</th>
-                  <th className="text-left px-2.5 py-1.5 font-medium">Step</th>
+                  <th className="text-left px-2.5 py-1.5 font-medium">Step &amp; Live Signature</th>
                   <th className="text-left px-2.5 py-1.5 font-medium">Status</th>
                   <th className="text-left px-2.5 py-1.5 font-medium">Evidence Ref</th>
                   <th className="text-left px-2.5 py-1.5 font-medium">Reviewer</th>
@@ -1178,23 +1244,20 @@ export function FinancePlanningSuite() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {closeSummary.items.map((item) => (
+                {closeItems.map((item) => (
                   <tr key={item.id} className="hover:bg-gray-50">
                     <td className="px-2.5 py-1.5 tabular-nums">{item.stepOrder}</td>
                     <td className="px-2.5 py-1.5 min-w-[200px]">
                       <div className="font-medium text-gray-800">{item.title}</div>
                       <div className="text-[10px] text-gray-500">{item.description}</div>
+                      {item.liveSourceSignature && (
+                        <div className="text-[10px] font-mono text-gray-400 truncate max-w-[280px]" title={item.liveSourceSignature}>
+                          sig: {item.liveSourceSignature}
+                        </div>
+                      )}
                     </td>
                     <td className="px-2.5 py-1.5 whitespace-nowrap">
-                      <FinanceBadge
-                        status={
-                          item.status === 'signed_off'
-                            ? 'approved'
-                            : item.status === 'invalidated'
-                              ? 'rejected'
-                              : 'pending'
-                        }
-                      >
+                      <FinanceBadge status={item.status === 'signed_off' ? 'approved' : item.status === 'invalidated' ? 'rejected' : 'pending'}>
                         {item.status.replace('_', ' ')}
                       </FinanceBadge>
                     </td>
@@ -1203,25 +1266,28 @@ export function FinancePlanningSuite() {
                         type="text"
                         placeholder="Link / Doc ID"
                         value={item.evidenceRef}
-                        onChange={(e) => handleUpdateCloseItem(item.id, { evidenceRef: e.target.value })}
-                        className="w-full min-w-[120px] border border-gray-300 rounded px-1.5 py-1 text-[11px]"
+                        disabled={!canWrite || schemaPending}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setCloseItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, evidenceRef: val } : x)));
+                        }}
+                        className="w-full min-w-[120px] border border-gray-300 rounded px-1.5 py-1 text-[11px] disabled:bg-gray-50"
                       />
                     </td>
-                    <td className="px-2.5 py-1.5 text-[11px] whitespace-nowrap">
-                      {item.reviewer || '—'}
-                    </td>
+                    <td className="px-2.5 py-1.5 text-[11px] whitespace-nowrap">{item.reviewer || '—'}</td>
                     <td className="px-2.5 py-1.5 text-right whitespace-nowrap space-x-1">
                       <FinanceButton
                         variant="success"
-                        onClick={() => handleSignOffCloseItem(item.id)}
+                        disabled={saving || !canWrite || schemaPending}
+                        onClick={() => handleCloseAction(item, { status: 'signed_off', evidenceRef: item.evidenceRef })}
                         className="text-[11px] px-2 py-0.5"
                       >
                         Sign Off
                       </FinanceButton>
                       <FinanceButton
-                        onClick={() => handleUpdateCloseItem(item.id, { sourceVersion: item.sourceVersion + 1 })}
+                        disabled={saving || !canWrite || schemaPending}
+                        onClick={() => handleCloseAction(item, { status: 'invalidated', bumpVersion: true })}
                         className="text-[11px] px-2 py-0.5"
-                        title="Invalidate existing sign-off after source data change"
                       >
                         Flag Change
                       </FinanceButton>
@@ -1235,42 +1301,37 @@ export function FinancePlanningSuite() {
       )}
 
       {/* Entered Planning Rows Register */}
-      {state.rows.length > 0 && subTab !== 'close' && (
+      {rows.length > 0 && subTab !== 'close' && (
         <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
           <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-gray-800">All Entered Draft Items ({state.rows.length})</h3>
-            <FinanceButton
-              onClick={() => setState((prev) => ({ ...prev, rows: [] }))}
-              className="text-[11px]"
-            >
-              Clear Drafts
-            </FinanceButton>
+            <h3 className="text-xs font-semibold text-gray-800">Persisted Supabase Planning Items ({rows.length})</h3>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
                 <tr>
-                  <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Type</th>
-                  <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Reference</th>
-                  <th className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">Month</th>
-                  <th className="text-right px-2.5 py-1.5 font-medium whitespace-nowrap">Amount</th>
-                  <th className="text-right px-2.5 py-1.5 font-medium whitespace-nowrap">Months</th>
-                  <th className="text-right px-2.5 py-1.5 font-medium whitespace-nowrap">Remove</th>
+                  <th className="text-left px-2.5 py-1.5 font-medium">Type</th>
+                  <th className="text-left px-2.5 py-1.5 font-medium">Reference</th>
+                  <th className="text-left px-2.5 py-1.5 font-medium">Month</th>
+                  <th className="text-right px-2.5 py-1.5 font-medium">Amount</th>
+                  <th className="text-right px-2.5 py-1.5 font-medium">Ver</th>
+                  <th className="text-right px-2.5 py-1.5 font-medium">Delete</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {state.rows.map((r) => (
+                {rows.map((r) => (
                   <tr key={r.id} className="hover:bg-gray-50">
                     <td className="px-2.5 py-1.5 whitespace-nowrap">{r.kind}</td>
                     <td className="px-2.5 py-1.5 font-medium whitespace-nowrap">{r.reference}</td>
                     <td className="px-2.5 py-1.5 tabular-nums whitespace-nowrap">{r.startMonth}</td>
                     <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{r.amount}</td>
-                    <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">{r.lifeMonths ?? 1}</td>
+                    <td className="px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap">v{r.rowVersion}</td>
                     <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => handleDeleteRow(r.id)}
-                        className="text-red-600 hover:text-red-800 p-0.5"
+                        disabled={saving || !canWrite}
+                        onClick={() => handleDeleteRow(r)}
+                        className="text-red-600 hover:text-red-800 disabled:opacity-30 p-0.5"
                         aria-label={`Delete ${r.reference}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
