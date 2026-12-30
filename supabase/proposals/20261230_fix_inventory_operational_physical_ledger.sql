@@ -4,19 +4,19 @@
 --
 -- Fixes four verified reporting defects in public.inventory_operational_physical_ledger
 -- with ZERO hardcoded document IDs:
---   1. PROD-0004 (+20 kg phantom opening): canonical_post_cutover_changes included
---      reference_type = 'delivery_challan_reversal' even though approved_deliveries
---      already excludes reversed delivery challan items -> double-count of +20 kg.
---   2. PROD-0008 (+28,300 kg in-transit): legacy batch_receipts included unreceived
---      in-transit batches (current_stock = 0, no receipt movement, no approved DC).
---   3. Partial / delayed receipts: recognize EACH physical receipt movement
---      (inventory_transactions purchase/receipt) at its OWN transaction_date and
---      OWN quantity — never attributing the full batch import_quantity to the first
---      receipt date. Post-cutover unreceived batches show 0 until received.
---   4. M014 (+175 kg double-return): generically offset sales_invoice_return_adjustment
---      rows where a batch's approved delivery_challan_items were reduced in place
---      below their immutable delivery_challan inventory_transactions deductions.
---      Genuine material_return rows (e.g. GRR-CN-26-0024) are 100% preserved.
+--   1. PROD-0004 (+20 kg phantom opening): canonical_post_cutover_changes excluded
+--      reference_type = 'delivery_challan_reversal' (already excluded by approved_deliveries).
+--   2. PROD-0008 (+28,300 kg in-transit): legacy_precutover_openings excludes unreceived
+--      in-transit batches (no receipt tx, current_stock = 0, no approved DC).
+--   3. Partial / delayed receipts: recognizes EACH physical receipt movement — BOTH
+--      transaction_type IN ('purchase','receipt') AND incremental receiving rows stored
+--      as (transaction_type = 'adjustment' AND reference_type = 'purchase_invoice_receiving')
+--      — at its OWN transaction_date and OWN quantity.
+--   4. Return double-count deduplication (e.g. M014 +175 kg): matches EACH individual
+--      sales_invoice_return_adjustment event chronologically at its own transaction_date
+--      against the batch's in-place DC reduction (dc_tx_qty - dc_curr_qty) via a running
+--      window allocation (NO MAX(transaction_date), NO hardcoded document IDs).
+--      Genuine material_return rows (e.g. GRR-CN-*) are 100% preserved.
 -- =============================================================================
 
 BEGIN;
@@ -27,7 +27,8 @@ CREATE OR REPLACE VIEW public.inventory_operational_physical_ledger AS
            FROM inventory_engine_certification
           WHERE inventory_engine_certification.singleton
         ), tx_receipts AS (
-         -- Each physical receipt movement recognized ONLY for its own quantity and date
+         -- Each physical receipt movement recognized ONLY for its own quantity and date,
+         -- including canonical incremental purchase_invoice_receiving adjustments.
          SELECT it.id AS source_id,
             it.product_id,
             it.batch_id,
@@ -38,7 +39,13 @@ CREATE OR REPLACE VIEW public.inventory_operational_physical_ledger AS
            FROM inventory_transactions it
              JOIN batches b ON b.id = it.batch_id
           WHERE it.batch_id IS NOT NULL
-            AND (it.transaction_type = ANY (ARRAY['purchase'::text, 'receipt'::text]))
+            AND (
+              it.transaction_type = ANY (ARRAY['purchase'::text, 'receipt'::text])
+              OR (
+                it.transaction_type = 'adjustment'::text
+                AND it.reference_type = 'purchase_invoice_receiving'::text
+              )
+            )
             AND COALESCE(it.quantity, 0::numeric) > 0::numeric
             AND COALESCE((it.metadata ->> 'superseded'::text)::boolean, false) = false
         ), tx_receipt_totals AS (
@@ -86,9 +93,6 @@ CREATE OR REPLACE VIEW public.inventory_operational_physical_ledger AS
           WHERE dc.approval_status = 'approved'::dc_approval_status
             AND COALESCE(dci.quantity, 0::numeric) > 0::numeric
         ), dc_in_place_reductions AS (
-         -- Generic detection: where immutable DC tx deductions exceed current edited
-         -- delivery_challan_items quantities on the same batch, compute the exact
-         -- in-place reduction already reflected in approved_deliveries (zero hardcoded IDs).
          SELECT b.id AS batch_id,
             b.product_id,
             GREATEST(0::numeric, COALESCE(tx.dc_tx_qty, 0::numeric) - COALESCE(cur.dc_curr_qty, 0::numeric)) AS reduced_qty
@@ -129,29 +133,40 @@ CREATE OR REPLACE VIEW public.inventory_operational_physical_ledger AS
               'historical_stock_repair'::text,
               'delivery_challan_reversal'::text
             ]))
+        ), return_adj_events_ranked AS (
+         -- Allocate in-place DC reductions per individual return event in chronological
+         -- order so each offset keeps the exact effective date of its own return event.
+         SELECT it.id AS source_id,
+            it.product_id,
+            it.batch_id,
+            it.transaction_date,
+            it.quantity AS event_qty,
+            r.reduced_qty,
+            COALESCE(
+              SUM(it.quantity) OVER (
+                PARTITION BY it.batch_id
+                ORDER BY it.transaction_date, it.created_at, it.id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+              ),
+              0::numeric
+            ) AS prior_adj_qty,
+            it.reference_number
+           FROM inventory_transactions it
+             JOIN dc_in_place_reductions r ON r.batch_id = it.batch_id
+          WHERE it.reference_type = 'sales_invoice_return_adjustment'::text
+            AND it.quantity > 0::numeric
+            AND COALESCE((it.metadata ->> 'superseded'::text)::boolean, false) = false
+            AND r.reduced_qty > 0::numeric
         ), return_adj_dedup_offsets AS (
-         -- Offset sales_invoice_return_adjustment rows ONLY up to the exact in-place
-         -- reduction already applied on approved delivery_challan_items for that batch.
-         -- Genuine material_return rows (e.g. GRR-CN-*) are never offset.
-         SELECT r.batch_id AS source_id,
-            r.product_id,
-            r.batch_id,
-            ra.last_adj_date AS transaction_date,
-            - LEAST(ra.ret_adj_qty, r.reduced_qty) AS quantity,
+         SELECT e.source_id,
+            e.product_id,
+            e.batch_id,
+            e.transaction_date,
+            - LEAST(e.event_qty, GREATEST(0::numeric, e.reduced_qty - e.prior_adj_qty)) AS quantity,
             'return_adjustment_dedup'::text AS source_type,
-            'DC-REDUCTION-DEDUP'::text AS reference_number
-           FROM dc_in_place_reductions r
-             JOIN (
-               SELECT it.batch_id,
-                  SUM(it.quantity) AS ret_adj_qty,
-                  MAX(it.transaction_date) AS last_adj_date
-               FROM inventory_transactions it
-               WHERE it.reference_type = 'sales_invoice_return_adjustment'::text
-                 AND it.quantity > 0::numeric
-                 AND COALESCE((it.metadata ->> 'superseded'::text)::boolean, false) = false
-               GROUP BY it.batch_id
-             ) ra ON ra.batch_id = r.batch_id
-          WHERE r.reduced_qty > 0::numeric
+            COALESCE(e.reference_number, 'DC-REDUCTION-DEDUP'::text) AS reference_number
+           FROM return_adj_events_ranked e
+          WHERE GREATEST(0::numeric, e.reduced_qty - e.prior_adj_qty) > 0::numeric
         )
  SELECT tx_receipts.source_id,
     tx_receipts.product_id,

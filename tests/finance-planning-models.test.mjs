@@ -242,9 +242,13 @@ test('SQL proposals enforce temporal receipt date guard, OCC row_version, and ap
   );
   assert.match(invSql, /tx_receipts/);
   assert.match(invSql, /partial_receipt/);
+  assert.match(invSql, /purchase_invoice_receiving/);
+  assert.match(invSql, /return_adj_events_ranked/);
+  assert.doesNotMatch(invSql, /MAX\(it\.transaction_date\)/);
   assert.match(invSql, /return_adjustment_dedup/);
   assert.doesNotMatch(invSql, /SAPJ-26-057|SAPJ-26-066|EX\/PG\/26-27\/M014/);
   assert.match(planSql, /finance_planning_audit_log/);
+  assert.match(planSql, /user_permission_overrides/);
   assert.match(planSql, /tg_finance_planning_version_and_audit/);
   assert.match(planSql, /signed_off_source_signature/);
   assert.match(planSql, /REVOKE UPDATE, DELETE ON public\.finance_planning_audit_log FROM authenticated/);

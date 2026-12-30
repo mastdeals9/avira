@@ -287,6 +287,37 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - Both SQL proposals await owner approval before production execution.
 - `BCA IDR 111101` (`Rp 945,000.00`) opening balance remains preserved untouched pending documentary verification against the 1 Jan 2025 BCA statement.
 - End-to-end live-DB persistence writes on `/finance/planning` in production will activate automatically once `20261230_finance_planning_modules.sql` is applied; until then, read-only live GL actuals and live cash sources operate without any browser `localStorage` fallback.
+
+---
+
+## 15. Final Production Parity Correction: Zero Regressions Across ALL Products & DB-Level Explicit Denial Enforcement (2026-12-30)
+
+### A. Root Cause & Fix of All 4 Regressions (`PROD-0005`, `PROD-033`, `PROD-035`, `PROD-037`)
+- **Root cause:** Incremental canonical receiving movements in Avira ERP are stored as `transaction_type = 'adjustment' AND reference_type = 'purchase_invoice_receiving'` (NOT `'purchase'`/`'receipt'`). Because the previous `tx_receipts` CTE only matched `('purchase','receipt')`, those incremental receipts were dropped:
+  - `PROD-0005` (`BDM/2609056`): `-24.890 kg` (`E0000244/2627`)
+  - `PROD-033` (`DFS/126030158` `-500` + `DFS/126010053` `-850`): `-1,350.000 kg`
+  - `PROD-035` (`2610892`): `-500.000 kg` (`FJ1-2610003`)
+  - `PROD-037` (`MA2604122`): `-200.000 kg` (`4255676`)
+- **Fix applied in `supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql`:**
+  1. `tx_receipts` now recognizes both `transaction_type IN ('purchase','receipt')` AND `(transaction_type = 'adjustment' AND reference_type = 'purchase_invoice_receiving')` at each row's own `transaction_date` and `quantity`.
+  2. `return_adj_events_ranked` allocates in-place DC reductions chronologically per individual `sales_invoice_return_adjustment` event at its own effective `transaction_date` via a SQL window function (**no `MAX(transaction_date)`, no hardcoded document IDs**).
+  3. Genuine `material_return` rows (`GRR-CN-26-0024`, `+25.000 kg`) are preserved untouched.
+
+### B. ALL-Products Read-Only Production Parity Result
+| Product | Physical (`batches`) | Existing Ledger | Proposed Ledger | Diff vs Physical | `tx_sum` |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `PROD-0004` | `0.000` | `20.000` | **`0.000`** | **`0.000`** | `-30.000` |
+| `PROD-0005` | `124.890` | `124.890` | **`124.890`** | **`0.000`** | `124.890` |
+| `PROD-0008` | `9,175.000` | `37,650.000` | **`9,175.000`** | **`0.000`** | `9,150.000` |
+| `PROD-033` | `3,075.000` | `3,075.000` | **`3,075.000`** | **`0.000`** | `3,075.000` |
+| `PROD-035` | `16,675.000` | `16,675.000` | **`16,675.000`** | **`0.000`** | `16,675.000` |
+| `PROD-037` | `0.000` | `0.000` | **`0.000`** | **`0.000`** | `0.000` |
+
+- **`NON_ZERO_PROPOSED_VS_PHYSICAL_COUNT: 0`** across **ALL** production products!
+
+### C. DB-Level Explicit Individual Permission Denial Enforcement (`20261230_finance_planning_modules.sql`)
+- Every RLS policy on all 6 planning tables + `finance_planning_audit_log` now enforces `NOT EXISTS (SELECT 1 FROM public.user_permission_overrides upo WHERE upo.user_id = auth.uid() AND upo.permission_key = 'finance.planning' AND upo.effect = 'deny')`.
+- Local QA proof (`SET LOCAL ROLE authenticated`): **`{ deniedSaw: 0, deniedAuditSaw: 0, deniedInsertBlocked: true, auditUpdateBlocked: true }`** → **`ALL_EXPLICIT_DENY_ASSERTIONS_PASSED`**.
     - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
     - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).

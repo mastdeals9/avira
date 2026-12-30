@@ -202,11 +202,19 @@ REVOKE UPDATE, DELETE ON public.finance_planning_audit_log FROM authenticated;
 
 CREATE POLICY finance_planning_audit_log_select ON public.finance_planning_audit_log
   FOR SELECT TO authenticated
-  USING (EXISTS (
-    SELECT 1 FROM public.user_profiles up
-    WHERE up.id = auth.uid() AND up.is_active = true
-      AND up.role IN ('admin', 'accounts', 'auditor_ca')
-  ));
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.user_profiles up
+      WHERE up.id = auth.uid() AND up.is_active = true
+        AND up.role IN ('admin', 'accounts', 'auditor_ca')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM public.user_permission_overrides upo
+      WHERE upo.user_id = auth.uid()
+        AND upo.permission_key = 'finance.planning'
+        AND upo.effect = 'deny'
+    )
+  );
 
 DO $$
 DECLARE
@@ -229,40 +237,80 @@ BEGIN
 
     EXECUTE format('
       CREATE POLICY %I ON public.%I FOR SELECT TO authenticated
-      USING (EXISTS (
-        SELECT 1 FROM public.user_profiles up
-        WHERE up.id = auth.uid() AND up.is_active = true
-          AND up.role IN (''admin'', ''accounts'', ''auditor_ca'')
-      ))', tbl || '_finance_select', tbl);
+      USING (
+        EXISTS (
+          SELECT 1 FROM public.user_profiles up
+          WHERE up.id = auth.uid() AND up.is_active = true
+            AND up.role IN (''admin'', ''accounts'', ''auditor_ca'')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.user_permission_overrides upo
+          WHERE upo.user_id = auth.uid()
+            AND upo.permission_key = ''finance.planning''
+            AND upo.effect = ''deny''
+        )
+      )', tbl || '_finance_select', tbl);
 
     EXECUTE format('
       CREATE POLICY %I ON public.%I FOR INSERT TO authenticated
-      WITH CHECK (EXISTS (
-        SELECT 1 FROM public.user_profiles up
-        WHERE up.id = auth.uid() AND up.is_active = true
-          AND up.role IN (''admin'', ''accounts'')
-      ))', tbl || '_finance_insert', tbl);
+      WITH CHECK (
+        EXISTS (
+          SELECT 1 FROM public.user_profiles up
+          WHERE up.id = auth.uid() AND up.is_active = true
+            AND up.role IN (''admin'', ''accounts'')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.user_permission_overrides upo
+          WHERE upo.user_id = auth.uid()
+            AND upo.permission_key = ''finance.planning''
+            AND upo.effect = ''deny''
+        )
+      )', tbl || '_finance_insert', tbl);
 
     EXECUTE format('
       CREATE POLICY %I ON public.%I FOR UPDATE TO authenticated
-      USING (EXISTS (
-        SELECT 1 FROM public.user_profiles up
-        WHERE up.id = auth.uid() AND up.is_active = true
-          AND up.role IN (''admin'', ''accounts'')
-      ))
-      WITH CHECK (EXISTS (
-        SELECT 1 FROM public.user_profiles up
-        WHERE up.id = auth.uid() AND up.is_active = true
-          AND up.role IN (''admin'', ''accounts'')
-      ))', tbl || '_finance_update', tbl);
+      USING (
+        EXISTS (
+          SELECT 1 FROM public.user_profiles up
+          WHERE up.id = auth.uid() AND up.is_active = true
+            AND up.role IN (''admin'', ''accounts'')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.user_permission_overrides upo
+          WHERE upo.user_id = auth.uid()
+            AND upo.permission_key = ''finance.planning''
+            AND upo.effect = ''deny''
+        )
+      )
+      WITH CHECK (
+        EXISTS (
+          SELECT 1 FROM public.user_profiles up
+          WHERE up.id = auth.uid() AND up.is_active = true
+            AND up.role IN (''admin'', ''accounts'')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.user_permission_overrides upo
+          WHERE upo.user_id = auth.uid()
+            AND upo.permission_key = ''finance.planning''
+            AND upo.effect = ''deny''
+        )
+      )', tbl || '_finance_update', tbl);
 
     EXECUTE format('
       CREATE POLICY %I ON public.%I FOR DELETE TO authenticated
-      USING (EXISTS (
-        SELECT 1 FROM public.user_profiles up
-        WHERE up.id = auth.uid() AND up.is_active = true
-          AND up.role IN (''admin'', ''accounts'')
-      ))', tbl || '_finance_delete', tbl);
+      USING (
+        EXISTS (
+          SELECT 1 FROM public.user_profiles up
+          WHERE up.id = auth.uid() AND up.is_active = true
+            AND up.role IN (''admin'', ''accounts'')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.user_permission_overrides upo
+          WHERE upo.user_id = auth.uid()
+            AND upo.permission_key = ''finance.planning''
+            AND upo.effect = ''deny''
+        )
+      )', tbl || '_finance_delete', tbl);
   END LOOP;
 END $$;
 
