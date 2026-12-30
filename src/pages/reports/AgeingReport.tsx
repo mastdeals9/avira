@@ -24,7 +24,7 @@ interface InvoiceDetail {
   total_amount: number;
   paid_amount: number;
   balance: number;
-  days_overdue: number;
+  days_overdue: number | null;
 }
 
 interface CustomerAgeing {
@@ -68,7 +68,7 @@ export function AgeingReport() {
     invoice_total: number;
     paid_to_date: number;
     historical_balance: number;
-    days_overdue: number;
+    days_overdue: number | null;
     bucket: AgeingBucketKey;
   }>>([]);
   const [expandedCustomers, setExpandedCustomers] = useState<Set<string>>(new Set());
@@ -208,12 +208,14 @@ export function AgeingReport() {
             customer_phone: custInfo?.phone || '',
             total_outstanding: 0,
             invoice_count: 0,
-            oldest_overdue_days: signedDays,
+            oldest_overdue_days: signedDays ?? -999,
             invoices: [],
           };
           existing.total_outstanding += bal;
           existing.invoice_count += 1;
-          existing.oldest_overdue_days = Math.max(existing.oldest_overdue_days, signedDays);
+          if (signedDays !== null) {
+            existing.oldest_overdue_days = Math.max(existing.oldest_overdue_days, signedDays);
+          }
           existing.invoices.push({
             id: r.invoice_id,
             invoice_number: r.invoice_number,
@@ -357,7 +359,7 @@ export function AgeingReport() {
           inv.total_amount.toString(),
           inv.paid_amount.toString(),
           inv.balance.toString(),
-          inv.days_overdue.toString()
+          inv.days_overdue === null ? 'Due Date Missing' : inv.days_overdue.toString()
         ]);
       });
       rows.push(['']);
@@ -375,7 +377,7 @@ export function AgeingReport() {
 
   const openReminderModal = (customer: CustomerAgeing) => {
     const overdueList = customer.invoices
-      .filter(i => i.days_overdue > 0)
+      .filter(i => i.days_overdue !== null && i.days_overdue > 0)
       .map(i => `- Invoice ${i.invoice_number} (${i.days_overdue} days overdue, balance: Rp ${i.balance.toLocaleString('id-ID')})`)
       .join('\n');
 
@@ -433,7 +435,7 @@ export function AgeingReport() {
       return;
     }
 
-    const overdueInvoices = customer.invoices.filter(i => i.days_overdue > 0);
+    const overdueInvoices = customer.invoices.filter(i => i.days_overdue !== null && i.days_overdue > 0);
     const invoiceLines = overdueInvoices
       .map(i => `• ${i.invoice_number} — Rp ${i.balance.toLocaleString('id-ID')} (${i.days_overdue}d overdue)`)
       .join('\n');
@@ -483,7 +485,8 @@ export function AgeingReport() {
     }
   };
 
-  const getDaysOverdueColor = (days: number) => {
+  const getDaysOverdueColor = (days: number | null) => {
+    if (days === null) return 'text-amber-700 font-medium';
     if (days < 0) return 'text-green-600';
     if (days === 0) return 'text-gray-600';
     if (days <= 30) return 'text-yellow-600';
@@ -492,7 +495,8 @@ export function AgeingReport() {
     return 'text-red-900 font-bold';
   };
 
-  const getDaysOverdueBadge = (days: number) => {
+  const getDaysOverdueBadge = (days: number | null) => {
+    if (days === null) return { text: 'Due Date Missing', color: 'bg-amber-100 text-amber-800' };
     if (days < 0) return { text: t('not_due', 'Not Due'), color: 'bg-green-100 text-green-800' };
     if (days === 0) return { text: t('due_today', 'Due Today'), color: 'bg-gray-100 text-gray-800' };
     if (days <= 30) return { text: `${days}d ${t('overdue', 'Overdue')}`, color: 'bg-yellow-100 text-yellow-800' };
@@ -516,7 +520,7 @@ export function AgeingReport() {
       r.invoice_total.toFixed(2),
       r.paid_to_date.toFixed(2),
       r.historical_balance.toFixed(2),
-      String(r.days_overdue),
+      r.days_overdue === null ? '' : String(r.days_overdue),
       AGEING_BUCKET_LABELS[r.bucket],
     ]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -600,6 +604,7 @@ export function AgeingReport() {
           ) : (() => {
             const byCurrency = new Map<string, {
               total: number;
+              due_date_missing: number;
               not_yet_due: number;
               due_today: number;
               days_1_30: number;
@@ -615,13 +620,13 @@ export function AgeingReport() {
               supplier_name: string;
               currency: string;
               total: number;
-              oldest_days: number;
+              oldest_days: number | null;
               invoices: typeof historicalApRows;
             }>();
             for (const row of historicalApRows) {
               const cur = row.currency || 'IDR';
               const g = byCurrency.get(cur) || {
-                total: 0, not_yet_due: 0, due_today: 0, days_1_30: 0, days_31_60: 0, days_61_90: 0, days_91_plus: 0, count: 0, suppliers: new Set<string>(),
+                total: 0, due_date_missing: 0, not_yet_due: 0, due_today: 0, days_1_30: 0, days_31_60: 0, days_61_90: 0, days_91_plus: 0, count: 0, suppliers: new Set<string>(),
               };
               g.total += row.historical_balance;
               g.count += 1;
@@ -634,7 +639,9 @@ export function AgeingReport() {
                 key: sk, supplier_id: row.supplier_id, supplier_name: row.supplier_name, currency: cur, total: 0, oldest_days: row.days_overdue, invoices: [],
               };
               sg.total += row.historical_balance;
-              sg.oldest_days = Math.max(sg.oldest_days, row.days_overdue);
+              if (row.days_overdue !== null) {
+                sg.oldest_days = sg.oldest_days === null ? row.days_overdue : Math.max(sg.oldest_days, row.days_overdue);
+              }
               sg.invoices.push(row);
               bySupplierCurrency.set(sk, sg);
             }
@@ -656,6 +663,7 @@ export function AgeingReport() {
                             <th className="px-2.5 py-1.5 text-left">Currency</th>
                             <th className="px-2.5 py-1.5 text-right">Suppliers</th>
                             <th className="px-2.5 py-1.5 text-right">Open PIs</th>
+                            <th className="px-2.5 py-1.5 text-right">Due Date Missing</th>
                             <th className="px-2.5 py-1.5 text-right">Not Yet Due</th>
                             <th className="px-2.5 py-1.5 text-right">Due Today</th>
                             <th className="px-2.5 py-1.5 text-right">1–30d</th>
@@ -671,6 +679,7 @@ export function AgeingReport() {
                               <td className="px-2.5 py-1.5 font-semibold text-slate-900">{cur}</td>
                               <td className="px-2.5 py-1.5 text-right tabular-nums">{g.suppliers.size}</td>
                               <td className="px-2.5 py-1.5 text-right tabular-nums">{g.count}</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums text-amber-700">{g.due_date_missing.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                               <td className="px-2.5 py-1.5 text-right tabular-nums">{g.not_yet_due.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                               <td className="px-2.5 py-1.5 text-right tabular-nums">{g.due_today.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                               <td className="px-2.5 py-1.5 text-right tabular-nums">{g.days_1_30.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
@@ -725,16 +734,18 @@ export function AgeingReport() {
                                     <tr key={inv.purchase_invoice_id}>
                                       <td className="py-1 px-2 font-mono text-blue-700">{inv.invoice_number}</td>
                                       <td className="py-1 px-2">{inv.invoice_date}</td>
-                                      <td className="py-1 px-2">{inv.due_date}</td>
+                                      <td className="py-1 px-2">{inv.due_date || 'Due Date Missing'}</td>
                                       <td className="py-1 px-2 text-right tabular-nums">{inv.invoice_total.toLocaleString('id-ID', { minimumFractionDigits: 2 })}</td>
                                       <td className="py-1 px-2 text-right tabular-nums text-green-700">{inv.paid_to_date.toLocaleString('id-ID', { minimumFractionDigits: 2 })}</td>
                                       <td className="py-1 px-2 text-right tabular-nums font-semibold">{inv.historical_balance.toLocaleString('id-ID', { minimumFractionDigits: 2 })}</td>
                                       <td className="py-1 px-2 text-center">
-                                        {inv.days_overdue < 0
-                                          ? `Due in ${Math.abs(inv.days_overdue)}d`
-                                          : inv.days_overdue === 0
-                                            ? 'Due Today'
-                                            : `${inv.days_overdue}d (${AGEING_BUCKET_LABELS[inv.bucket]})`}
+                                        {inv.days_overdue === null
+                                          ? 'Due Date Missing'
+                                          : inv.days_overdue < 0
+                                            ? `Due in ${Math.abs(inv.days_overdue)}d`
+                                            : inv.days_overdue === 0
+                                              ? 'Due Today'
+                                              : `${inv.days_overdue}d (${AGEING_BUCKET_LABELS[inv.bucket]})`}
                                       </td>
                                     </tr>
                                   ))}
@@ -766,8 +777,8 @@ export function AgeingReport() {
         </div>
       )}
 
-      {/* AR Stats & Table — strictly hidden when viewing Historical AP */}
-      {!isHistoricalAp && (
+      {/* AR Stats & Table — strictly mutually exclusive with Historical AP and loadError */}
+      {!isHistoricalAp && !loadError && (
       <>
       {/* Stats */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -900,7 +911,7 @@ export function AgeingReport() {
                               <tr key={invoice.id} className="hover:bg-gray-100">
                                 <td className="py-1.5 px-2 font-mono text-blue-600">{invoice.invoice_number}</td>
                                 <td className="py-1.5 px-2">{new Date(invoice.invoice_date).toLocaleDateString('id-ID')}</td>
-                                <td className="py-1.5 px-2">{new Date(invoice.due_date).toLocaleDateString('id-ID')}</td>
+                                <td className="py-1.5 px-2">{invoice.due_date ? new Date(invoice.due_date).toLocaleDateString('id-ID') : 'Due Date Missing'}</td>
                                 <td className="py-1.5 px-2 text-right">
                                   Rp {invoice.total_amount.toLocaleString('id-ID', { minimumFractionDigits: 2 })}
                                 </td>
@@ -912,7 +923,7 @@ export function AgeingReport() {
                                 </td>
                                 <td className="py-1.5 px-2 text-center">
                                   <span className={`font-medium ${getDaysOverdueColor(invoice.days_overdue)}`}>
-                                    {invoice.days_overdue < 0 ? `${t('due_in', 'Due in')} ${Math.abs(invoice.days_overdue)}d` : invoice.days_overdue === 0 ? t('today', 'Today') : `${invoice.days_overdue}d`}
+                                    {invoice.days_overdue === null ? 'Due Date Missing' : invoice.days_overdue < 0 ? `${t('due_in', 'Due in')} ${Math.abs(invoice.days_overdue)}d` : invoice.days_overdue === 0 ? t('today', 'Today') : `${invoice.days_overdue}d`}
                                   </span>
                                 </td>
                               </tr>

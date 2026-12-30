@@ -1,4 +1,5 @@
 export type AgeingBucketKey =
+  | 'due_date_missing'
   | 'not_yet_due'
   | 'due_today'
   | 'days_1_30'
@@ -7,6 +8,7 @@ export type AgeingBucketKey =
   | 'days_91_plus';
 
 export const AGEING_BUCKET_LABELS: Record<AgeingBucketKey, string> = {
+  due_date_missing: 'Due Date Missing',
   not_yet_due: 'Not Yet Due',
   due_today: 'Due Today',
   days_1_30: '1–30d',
@@ -15,23 +17,29 @@ export const AGEING_BUCKET_LABELS: Record<AgeingBucketKey, string> = {
   days_91_plus: '91+d',
 };
 
-function parseIsoDayUtc(iso: string): number {
-  const clean = String(iso).slice(0, 10);
+function parseIsoDayUtc(iso: string): number | null {
+  const clean = String(iso).trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
   const [y, m, d] = clean.split('-').map(Number);
-  return Date.UTC(y || 1970, (m || 1) - 1, d || 1);
+  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  return Date.UTC(y, m - 1, d);
 }
 
 /**
  * Signed calendar-day difference: (asOfDate - dueDate).
- * Negative = future due date (NOT YET DUE), 0 = DUE TODAY, positive = days past due.
- * Never clamps future-due invoices to zero.
+ * Returns `null` when dueDate is missing/blank/invalid — NEVER returns 0 (Due Today).
+ * Negative = future due date (Not Yet Due), 0 = Due Today, positive = days past due.
  */
-export function computeDaysPastDue(dueDate: string | null | undefined, asOfDate: string): number {
-  if (!dueDate) return 0;
-  return Math.round((parseIsoDayUtc(asOfDate) - parseIsoDayUtc(dueDate)) / 86_400_000);
+export function computeDaysPastDue(dueDate: string | null | undefined, asOfDate: string): number | null {
+  if (!dueDate || !String(dueDate).trim()) return null;
+  const dueMs = parseIsoDayUtc(dueDate);
+  const asOfMs = parseIsoDayUtc(asOfDate);
+  if (dueMs === null || asOfMs === null) return null;
+  return Math.round((asOfMs - dueMs) / 86_400_000);
 }
 
-export function classifyAgeingBucket(daysPastDue: number): AgeingBucketKey {
+export function classifyAgeingBucket(daysPastDue: number | null): AgeingBucketKey {
+  if (daysPastDue === null || !Number.isFinite(daysPastDue)) return 'due_date_missing';
   if (daysPastDue < 0) return 'not_yet_due';
   if (daysPastDue === 0) return 'due_today';
   if (daysPastDue <= 30) return 'days_1_30';

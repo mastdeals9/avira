@@ -24,6 +24,60 @@ test('future-due invoices return negative days and Not Yet Due bucket (never Due
   assert.equal(classifyAgeingBucket(d), 'not_yet_due');
 });
 
+test('missing/blank/invalid due_date returns null and Due Date Missing bucket (never Due Today)', () => {
+  assert.equal(computeDaysPastDue(null, '2026-12-30'), null);
+  assert.equal(computeDaysPastDue(undefined, '2026-12-30'), null);
+  assert.equal(computeDaysPastDue('', '2026-12-30'), null);
+  assert.equal(computeDaysPastDue('not-a-date', '2026-12-30'), null);
+  assert.equal(classifyAgeingBucket(null), 'due_date_missing');
+  assert.equal(classifyAgeingBucket(NaN), 'due_date_missing');
+});
+
+test('explicit finance.cash_flow denial takes precedence over inherited finance.balance_sheet access', async () => {
+  const permSrc = fs.readFileSync(
+    new URL('../src/utils/permissions.ts', import.meta.url),
+    'utf8',
+  );
+  const fnMatch = permSrc.match(/export function canInheritCashFlowFromBalanceSheet[\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'canInheritCashFlowFromBalanceSheet must be exported from src/utils/permissions.ts');
+  const transpiled = ts.transpileModule(fnMatch[0], {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const { canInheritCashFlowFromBalanceSheet } = await import(
+    `data:text/javascript;base64,${Buffer.from(transpiled).toString('base64')}`
+  );
+  const deniedMap = new Map([
+    ['finance.balance_sheet', { allowed: true, source: 'role' }],
+    ['finance.cash_flow', { allowed: false, source: 'user_override' }],
+  ]);
+  const allowedOverrideMap = new Map([
+    ['finance.balance_sheet', { allowed: true, source: 'role' }],
+    ['finance.cash_flow', { allowed: true, source: 'user_override' }],
+  ]);
+  const legacyRoleMap = new Map([
+    ['finance.balance_sheet', { allowed: true, source: 'role' }],
+  ]);
+  assert.equal(canInheritCashFlowFromBalanceSheet(deniedMap, true), false);
+  assert.equal(canInheritCashFlowFromBalanceSheet(allowedOverrideMap, true), true);
+  assert.equal(canInheritCashFlowFromBalanceSheet(legacyRoleMap, true), true);
+  assert.equal(canInheritCashFlowFromBalanceSheet(legacyRoleMap, false), false);
+
+  const financeSrc = fs.readFileSync(
+    new URL('../src/pages/Finance.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(financeSrc, /canInheritCashFlowFromBalanceSheet\(effectivePermissions,\s*tabs\.has\('balance_sheet'\)\)/);
+});
+
+test('AgeingReport hides AR KPIs and empty-state when loadError exists', () => {
+  const src = fs.readFileSync(
+    new URL('../src/pages/reports/AgeingReport.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(src, /!isHistoricalAp && !loadError/);
+  assert.match(src, /Due Date Missing/);
+});
+
 test('non-overlapping ageing bucket boundaries cover all integers cleanly', () => {
   assert.equal(classifyAgeingBucket(-1), 'not_yet_due');
   assert.equal(classifyAgeingBucket(0), 'due_today');

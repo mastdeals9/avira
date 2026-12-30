@@ -395,6 +395,21 @@ export function hasEffectivePermission(
   return entry ? entry.allowed : fallback;
 }
 
+/**
+ * Explicit permission denials ALWAYS take precedence over inherited access.
+ * Only inherit `finance.cash_flow` from `finance.balance_sheet` when no explicit
+ * `finance.cash_flow` entry exists in the user's effective permission map.
+ */
+export function canInheritCashFlowFromBalanceSheet(
+  effective: ReadonlyMap<string, ResolvedPermissionEntry> | null | undefined,
+  hasBalanceSheetAccess: boolean
+): boolean {
+  if (!hasBalanceSheetAccess) return false;
+  const explicitEntry = effective?.get('finance.cash_flow');
+  if (explicitEntry) return explicitEntry.allowed;
+  return true;
+}
+
 export const INTERNAL_PRICING_PAGES = new Set([
   'pricing-desk',
   'pricing-worksheet',

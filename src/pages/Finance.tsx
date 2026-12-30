@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, useMemo, lazy, Suspense } from 'react
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { useAuth } from '../contexts/AuthContext';
+import { canInheritCashFlowFromBalanceSheet } from '../utils/permissions';
 import { useLanguage } from '../contexts/LanguageContext';
 import type { TFunction } from '../contexts/LanguageContext';
 import { useNavigation } from '../contexts/NavigationContext';
@@ -143,7 +144,7 @@ const getFinanceMenu = (t: TFunction): MenuGroup[] => [
 ];
 
 function FinanceContent() {
-  const { profile, accessibleModules, hasPermission, canAccessPage } = useAuth();
+  const { profile, accessibleModules, effectivePermissions, hasPermission, canAccessPage } = useAuth();
   const { t } = useLanguage();
   const { navigationData, clearNavigationData, setNavigationData, setCurrentPage } = useNavigation();
   const location = useLocation();
@@ -248,11 +249,13 @@ function FinanceContent() {
     }
     if (hasPurchaseInvoices) tabs.add('purchase');
     if (hasTaxCompliance) tabs.add('tax');
-    // Match Cash Flow Statement authorization to Balance Sheet for existing DB role_permissions rows
-    // without expanding access to unauthorized roles (sales, warehouse, etc.).
-    if (tabs.has('balance_sheet')) tabs.add('cash_flow');
+    // Match Cash Flow Statement authorization to Balance Sheet for existing DB role_permissions rows,
+    // while ensuring explicit `finance.cash_flow` denials ALWAYS take precedence.
+    if (canInheritCashFlowFromBalanceSheet(effectivePermissions, tabs.has('balance_sheet'))) {
+      tabs.add('cash_flow');
+    }
     return tabs;
-  }, [hasPermission, hasFullFinance, hasPurchaseInvoices, hasTaxCompliance]);
+  }, [effectivePermissions, hasPermission, hasFullFinance, hasPurchaseInvoices, hasTaxCompliance]);
   const canApprovePurchase = hasPermission('action.finance.purchase.approve');
   const canManagePurchaseInvoices =
     hasPermission('action.finance.purchase.create') ||
