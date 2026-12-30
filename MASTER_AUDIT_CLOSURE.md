@@ -178,23 +178,81 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 ## 12. Phase 1–9 Full Discrepancy Closure & Benchmark (2026-12-30)
 - **Synced deployed migration (NOT reapplied):** `supabase/migrations/20261230153900_ca_active_journals_exclude_cancelled.sql` verified live (`778` rows, `0` cancelled `JE2611-0648` lines, `3,835,804,711.72` DR === CR).
 - **All 4 Live Discrepancies Root-Caused to Exact Penny / Kilogram (Read-Only):**
-  1. **`BCA IDR 111101` (`Rp 945,000.00` diff):** `private.calculate_bank_account_book_balance_impl_188070` adds `bank_accounts.opening_balance` (`Rp 945,000.00`) on top of `vw_bank_ledger_effective` (`Rp 380,901,076.61` = active GL `111101`), producing `Rp 381,846,076.61`. **Reporting double-count — zero journal adjustment needed.**
+  1. **`BCA IDR 111101` (`Rp 945,000.00` diff) — *SUPERSEDED BY SECTION 13 FORENSIC PROOF*:** Prior note calling this a "reporting double-count" was **RETRACTED**. Zero active or inactive opening balance JE exists for `945,000.00` anywhere in GL. See Section 13.
   2. **`PROD-0004` (`+20 kg` phantom opening):** `inventory_operational_physical_ledger` includes `reference_type = 'delivery_challan_reversal'` (`+20 kg`) even though `approved_deliveries` already excludes reversed DC items (`200 - 200 = 0.000 kg` physical).
-  3. **`PROD-0008` (`37,650 kg` vs `9,175 kg`):** `inventory_operational_physical_ledger` includes unreceived in-transit batch `EX/PG/26-27/M056` (`28,300.000 kg`, `current_stock = 0`). Excluding `M056` leaves `9,350 kg` vs `9,175 kg` (`175 kg` historical pre-cutover variance across `1699/2025` `25`, `B109/2026` `25`, `B108/2026` `100`, `E441/2026` `25`).
+  3. **`PROD-0008` (`37,650 kg` vs `9,175 kg`):** `inventory_operational_physical_ledger` includes unreceived in-transit batch `EX/PG/26-27/M056` (`28,300.000 kg`, `current_stock = 0`). Excluding `M056` leaves `9,350 kg` vs `9,175 kg` — **exact `175 kg` batch-level root cause proven in Section 13**.
   4. **`Faktur Pajak Register` empty:** `faktur_pajak` has **`96`** real rows (incl. Dec 2026 rows `04002600530662493`, `04002600530652708`), but `tax_period_id` is `NULL` on newer uploads. `TaxReportsPanel.tsx` previously filtered strictly by `.in('tax_period_id', ppnPeriodIds)`. **Fixed** with `issue_date` fallback + `Period Link` column (`Assigned` / `Unassigned Period`).
 - **Additional Fixes Shipped:**
   - `src/components/finance/tax/TaxReportsPanel.tsx`: fixed `faktur_register` `tax_period_id IS NULL` fallback, added explicit error throwing, replaced raw `month`/`fiscal_year`/`period_month` headers in `monthly_summary` with professional labels.
   - `src/components/finance/CAReports.tsx` (committed `d2b8fc1a`): Excel `Cover Sheet` tab, explicit `cancelled`/`draft` exclusions on sales/purchase registers, accurate row-count footer, and current-state Stock Report disclaimer.
-  - `supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql` (unapplied proposal, compiled OK in local QA): fixes BOTH `PROD-0004` (`delivery_challan_reversal`) and `PROD-0008` (`EX/PG/26-27/M056` in-transit exclusion).
-- **TallyPrime / Zoho Books Benchmark Summary:**
-  - **Implemented & Verified:** Double-entry GL, Trial Balance, P&L, Balance Sheet, Cash Flow (PSAK 207), Account & Party Ledgers, Historical Point-in-Time AR/AP (`20261229174930`), Independent Control Reconciliation (`20261230101118`), Multi-currency Purchase Invoices + FX, PPN/PPh/Nota Retur/Tax Locks (`42` triggers), CA Report Excel Cover Sheet & pagination.
-  - **Implemented but Needs SQL Approval:** `20261230_fix_inventory_operational_physical_ledger.sql` (`PROD-0004` / `PROD-0008`), `calculate_bank_account_book_balance` opening-balance double-count fix (verify whether `opening_balance_date` should exclude opening JE first).
-  - **Missing (Phase 5 Native Modules — require accountant policy decisions before auto-posting):** Individual Fixed Asset Register & Depreciation, Prepaid/Accrual Schedules, Budget vs Actual, Rolling 13-week/12-month Cash Forecast, Month-End Close Sign-off Checklist (`planner/` prototype passed `11/11` offline tests).
-- **Exact Pending SQL Review / Approval:**
-  1. `supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql` (NOT applied to prod).
-  2. Review `private.calculate_bank_account_book_balance_impl_188070` (`opening_balance` `Rp 945,000.00` double-count).
-- **Already Applied in Prod (DO NOT REAPPLY):** `20261229174930`, `20261230101118`, `20261230153900`.
-- **OCR Worker v15:** Heavy OCR disabled (`edcccd09` preserved); Gmail sync, attachment saving, manual review, and Kunal Pricing AI untouched.
+  - `supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql` (unapplied proposal, **verified in local QA**): fixes BOTH `PROD-0004` (`delivery_challan_reversal`) and `PROD-0008` (`EX/PG/26-27/M056` in-transit exclusion).
+
+---
+
+## 13. Native Finance Planning Modules, Forensic Corrections & Tally/Zoho Benchmark (2026-12-30)
+
+### A. Retracted `BCA IDR 111101` (`Rp 945,000.00`) Finding — Verified Root Cause
+- **Prior claim RETRACTED:** `private.calculate_bank_account_book_balance_impl_188070` is **NOT** double-counting `opening_balance`. **Do NOT remove `v_opening` from that function.**
+- **Read-only production evidence (`dkrtsqienlhpouohmfki`):**
+  - Queried all `journal_entry_lines` across all accounts, dates, and statuses: **`0` rows match `945,000.00`**.
+  - Earliest GL `111101` entry: `JE2501-0001` on `2025-01-02` (`-Rp 300,000.00`).
+  - Earliest BCA IDR `bank_statement_lines` row: `2025-01-02` (`running_balance = 0.00`).
+  - `bank_accounts` (`bfe79829-07d1-48ed-8965-ff9d367d758e`): `opening_balance = 945000`, `opening_balance_date = 2025-01-01`.
+  - Function returns `opening_balance (945,000.00) + vw_bank_ledger_effective (380,901,076.61) = Rp 381,846,076.61`.
+- **Conclusion (Owner/Accountant Decision Required):** GL `111101` (`Rp 380,901,076.61`) has **no `2025-01-01` opening balance JE**. Owner/accountant must confirm the actual 1 Jan 2025 BCA bank statement balance before deciding whether to post an opening balance journal entry. Zero production records modified.
+
+### B. Exact `PROD-0008` (`Corn Starch BP`) `175 kg` Batch-by-Batch Proof
+| Batch | Received | Approved DCs | Returns / Adj | Ledger Balance | Physical Stock | Diff |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `1699/2025` | `3,000` | `-2,975` | `0` | `25` | `25` | `0` |
+| `B108/2026` | `10,000` | `-10,000` | `+100` (`CN-26-0001`) | `100` | `100` | `0` |
+| `B109/2026` | `9,000` | `-9,000` | `+25` (`CN-26-0001`) | `25` | `25` | `0` |
+| `E441/2026` | `9,000` | `-9,000` | `+25` (`GRR-CN-26-0023`) | `25` | `25` | `0` |
+| `1790/2026` | `10,000` | `-1,000` | `0` | `9,000` | `9,000` | `0` |
+| **`EX/PG/26-27/M014`** | `18,500` | `-18,525` | `+200` (`50` `SAPJ-26-057-RET-50KG` + `125` `SAPJ-26-066-RET-125KG` on `2026-10-08` + `25` `GRR-CN-26-0024` on `2026-10-30`) | **`175`** | **`0`** | **`+175`** |
+| **`EX/PG/26-27/M056`** | `28,300` | `0` | `0` | **`28,300`** | **`0`** | **`+28,300` (in-transit)** |
+
+- **Exact total variance:** `37,650 - 9,175 = 28,475 kg` = **`28,300 kg`** (in-transit `M056`) + **`175 kg`** (`SAPJ-26-057-RET-50KG` `50 kg` + `SAPJ-26-066-RET-125KG` `125 kg` recorded as canonical `sales_invoice_return_adjustment` rows on `M014` without remaining physical batch stock). Preserved for accountant review — NOT silently filtered out.
+
+### C. Local QA Proof of `20261230_fix_inventory_operational_physical_ledger.sql`
+- Executed inside rolled-back transaction (`127.0.0.1:54322`) using real `sales_orders`, `sales_order_items`, `delivery_challans`, `delivery_challan_items`, and `operation_id` (**zero trigger bypasses**):
+  - `NOV_CUTOFF_RESULT`: `inflow = 250.000`, `outflow = 250`, `closing = 0.000` (`QA-CONSUMED` + `QA-CONS-NOTX` included even with `current_stock = 0`; `QA-TRANSIT`, `QA-DC-REV-01` reversal, and `QA-FUTURE` excluded).
+  - `DEC_CUTOFF_RESULT`: `inflow = 750.000`, `outflow = 250`, `closing = 500.000` (`QA-FUTURE` included only from Dec).
+  - **`ALL_INVENTORY_LEDGER_ASSERTIONS_PASSED`**.
+
+### D. Native Implementation of 5 Remaining Finance Planning Modules (Draft-Only)
+- **Calculation Engine:** `src/utils/financePlanningModels.ts` (exact integer-cent math, zero floating-point drift, blocks loan `1310` & liquid prefixes on fixed assets, safe formula-injection-neutralized CSV export).
+- **UI Workspace:** `src/components/finance/planning/FinancePlanningSuite.tsx` mounted at `/finance/planning` (explicit `finance.planning` permission with explicit denial precedence over inherited `finance.balance_sheet`), draft-only with clear *"Draft / Review Only — No Automatic GL Posting or Period Locking"* banner, read-only GL opening cash snapshot loader, and 6-sheet Excel export (`Cover Sheet`, `Draft Entries`, `Budget vs Actual`, `Budget YTD`, `Cash Forecast 12M`, `Close Checklist`).
+- **Optional DB Persistence Proposal (UNAPPLIED):** `supabase/proposals/20261230_finance_planning_modules.sql` (6 tables, least-privilege RLS, audit columns, zero auto-posting triggers).
+- **Unit Tests:** `tests/finance-planning-models.test.mjs` covering all 5 modules, disposal gain/loss, accrual matching, 13-week multipliers, close invalidation, CSV sanitization, and explicit permission denial.
+
+### E. TallyPrime / Zoho Books Capability Comparison
+| Capability | Status | Notes |
+| :--- | :--- | :--- |
+| Double-Entry GL, Trial Balance, P&L, Balance Sheet | **Implemented & Verified** | Active posted journals balanced (`diff = Rp 0.00`). |
+| Standalone Cash Flow Statement (PSAK 207 / IAS 7) | **Implemented & Verified** | `/finance/cash-flow`, internal transfers excluded, comparative periods, GL cash tie-out. |
+| Account, Bank & Party Ledgers + Exports | **Implemented & Verified** | Deterministic `.order('id')` pagination, currency separation, safe Excel export. |
+| Historical Point-in-Time AR/AP & Ageing | **Implemented & Verified** | Live migration `20261229174930`, `Due Date Missing` bucket, fail-closed error handling. |
+| Independent Control Account Reconciliation | **Implemented & Verified** | Live migration `20261230101118` + `IntegrityMonitor.tsx` (`RED`/`AMBER`/`INFORMATIONAL`). |
+| Multi-Currency Purchases, Landed Cost & FX | **Implemented & Verified** | Historical FX preserved; GL `5100` credit-note COGS fixed (`FXBusinessDashboard.tsx`). |
+| Indonesian Tax (PPN/PPh/Faktur/Nota Retur/Locks) | **Implemented & Verified** | `42` active triggers; `TaxReportsPanel.tsx` `tax_period_id IS NULL` fallback fixed. |
+| CA Reports Active Journals + Excel Cover Sheet | **Implemented & Verified** | Live migration `20261230153900` + `CAReports.tsx` paginated loaders & Cover Sheet. |
+| Inventory Physical Ledger Cutoff & In-Transit Fix | **Implemented Needs SQL Approval** | `supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql` (QA-proven). |
+| Fixed Asset Register & Depreciation Roll-Forward | **Draft-Only Native Module Added** | `/finance/planning` (disposal gain/loss, `1310` loan guard, DB proposal unapplied). |
+| Prepaid Amortization & Accrual/Reversal Schedules | **Draft-Only Native Module Added** | `/finance/planning` (exact cent conservation 1..600 months, invoice match check). |
+| Budget vs Actual (Monthly & YTD) | **Draft-Only Native Module Added** | `/finance/planning` (missing actuals kept `—`, never fabricated zeros). |
+| Rolling Cash Flow Forecast (12M & 13W + Scenarios) | **Draft-Only Native Module Added** | `/finance/planning` (read-only GL cash loader; separate from actual Cash Flow). |
+| Month-End Close Checklist & Sign-Off Invalidation | **Draft-Only Native Module Added** | `/finance/planning` (never auto-locks accounting periods). |
+| `BCA IDR 111101` `Rp 945,000` Opening JE (`2025-01-01`) | **Business Decision Required** | Verify 1 Jan 2025 BCA statement before deciding whether to post an opening JE. |
+| `PROD-0008` `M014` `175 kg` Return Adjustments | **Business Decision Required** | Accountant review of `SAPJ-26-057-RET-50KG` & `SAPJ-26-066-RET-125KG` vs physical stock. |
+| Tax Filing Verification Dates (`20` periods / `10` NTPN) | **Business Decision Required** | Supply genuine filing/NTPN evidence — never backfill invented dates. |
+| Scanned-Document Import OCR (`import-gmail-sync-worker`) | **Closed (Gracefully Disabled)** | Worker v15 live; manual review required; Kunal Pricing AI & Gmail sync intact. |
+
+### F. Exact Pending SQL Proposals (NOT Applied to Production)
+1. `supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql` (local QA proven).
+2. `supabase/proposals/20261230_finance_planning_modules.sql` (additive draft-only tables, local QA compile-checked).
+
+*(Already applied in production — DO NOT reapply: `20261227152604`, `20261227153015`, `20261227172138`, `20261229033309`, `20261229174930`, `20261230101118`, `20261230153900`.)*
     - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
     - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).

@@ -410,6 +410,19 @@ export function canInheritCashFlowFromBalanceSheet(
   return true;
 }
 
+/**
+ * Explicit permission denials ALWAYS take precedence over inherited access for Planning & Close.
+ */
+export function canInheritPlanningFromBalanceSheet(
+  effective: ReadonlyMap<string, ResolvedPermissionEntry> | null | undefined,
+  hasBalanceSheetAccess: boolean
+): boolean {
+  if (!hasBalanceSheetAccess) return false;
+  const explicitEntry = effective?.get('finance.planning');
+  if (explicitEntry) return explicitEntry.allowed;
+  return true;
+}
+
 export const INTERNAL_PRICING_PAGES = new Set([
   'pricing-desk',
   'pricing-worksheet',
