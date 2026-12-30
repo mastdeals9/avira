@@ -10,22 +10,34 @@ type IntegrityKey =
   | 'duplicate_postings'
   | 'orphan_lines'
   | 'missing_petty_cash_links'
-  | 'negative_cash_anomalies';
+  | 'negative_cash_anomalies'
+  | 'pi_missing_fx'
+  | 'pi_missing_due_date'
+  | 'si_missing_due_date'
+  | 'unmatched_bank_lines';
+
+type IntegritySeverity = 'red' | 'amber' | 'info';
 
 interface IntegrityMetric {
   key: IntegrityKey;
   label: string;
   viewName: string;
   count: number;
+  defaultSeverity: IntegritySeverity;
   historicalOnly?: boolean;
+  drillUrl?: string;
 }
 
 const INITIAL_METRICS: IntegrityMetric[] = [
-  { key: 'unbalanced_journals', label: 'Unbalanced Journals', viewName: 'unbalanced_journal_entries', count: 0 },
-  { key: 'duplicate_postings', label: 'Duplicate Postings', viewName: 'duplicate_postings', count: 0 },
-  { key: 'orphan_lines', label: 'Orphan Lines', viewName: 'orphan_journal_lines', count: 0 },
-  { key: 'missing_petty_cash_links', label: 'Missing Petty Cash Links', viewName: 'missing_petty_cash_links', count: 0 },
-  { key: 'negative_cash_anomalies', label: 'Negative Cash Anomalies', viewName: 'negative_cash_anomalies', count: 0 },
+  { key: 'unbalanced_journals', label: 'Unbalanced Journals', viewName: 'unbalanced_journal_entries', count: 0, defaultSeverity: 'red' },
+  { key: 'duplicate_postings', label: 'Duplicate Postings', viewName: 'duplicate_postings', count: 0, defaultSeverity: 'red' },
+  { key: 'orphan_lines', label: 'Orphan Lines', viewName: 'orphan_journal_lines', count: 0, defaultSeverity: 'red' },
+  { key: 'missing_petty_cash_links', label: 'Missing Petty Cash Links', viewName: 'missing_petty_cash_links', count: 0, defaultSeverity: 'red' },
+  { key: 'pi_missing_fx', label: 'USD Purchase Invoices Missing FX Rate', viewName: 'purchase_invoices', count: 0, defaultSeverity: 'red', drillUrl: '/finance/payables' },
+  { key: 'negative_cash_anomalies', label: 'Negative Cash Anomalies', viewName: 'negative_cash_anomalies', count: 0, defaultSeverity: 'amber' },
+  { key: 'pi_missing_due_date', label: 'AP Invoices Missing Due Date', viewName: 'purchase_invoices', count: 0, defaultSeverity: 'amber', drillUrl: '/finance/payables' },
+  { key: 'si_missing_due_date', label: 'AR Invoices Missing Due Date', viewName: 'sales_invoices', count: 0, defaultSeverity: 'amber', drillUrl: '/finance/receivables' },
+  { key: 'unmatched_bank_lines', label: 'Unmatched Bank Statement Lines', viewName: 'bank_statement_lines', count: 0, defaultSeverity: 'info', drillUrl: '/finance/bank-reconciliation?filter=unmatched' },
 ];
 
 export function IntegrityMonitor() {
@@ -45,9 +57,30 @@ export function IntegrityMonitor() {
     try {
       const results = await Promise.all(
         INITIAL_METRICS.map(async metric => {
-          const { count, error: queryError } = await supabase
+          let query = supabase
             .from(metric.viewName)
             .select('*', { count: 'exact', head: true });
+
+          if (metric.key === 'pi_missing_fx') {
+            query = query
+              .neq('status', 'cancelled')
+              .eq('currency', 'USD')
+              .or('exchange_rate.is.null,exchange_rate.lte.0');
+          } else if (metric.key === 'pi_missing_due_date') {
+            query = query
+              .neq('status', 'cancelled')
+              .is('due_date', null)
+              .gt('balance_amount', 0);
+          } else if (metric.key === 'si_missing_due_date') {
+            query = query
+              .neq('payment_status', 'cancelled')
+              .is('due_date', null)
+              .gt('balance_amount', 0);
+          } else if (metric.key === 'unmatched_bank_lines') {
+            query = query.or('reconciliation_status.eq.unmatched,reconciliation_status.is.null');
+          }
+
+          const { count, error: queryError } = await query;
 
           if (queryError) {
             throw new Error(`Failed loading ${metric.label}: ${queryError.message}`);
@@ -148,15 +181,36 @@ export function IntegrityMonitor() {
           <tbody className="divide-y divide-gray-200 bg-white">
             {metrics.map(metric => {
               const hasIssue = metric.count > 0;
-              const classification = hasIssue
-                ? metric.historicalOnly
-                  ? 'Historical Warning'
-                  : 'Technical / Accounting Defect'
-                : 'Clean';
+              const effectiveSeverity: IntegritySeverity | 'clean' = !hasIssue
+                ? 'clean'
+                : metric.historicalOnly
+                  ? 'info'
+                  : metric.defaultSeverity;
+              const classification = !hasIssue
+                ? 'Clean'
+                : effectiveSeverity === 'red'
+                  ? 'RED — Confirmed Defect'
+                  : effectiveSeverity === 'amber'
+                    ? 'AMBER — Review / Pending Action'
+                    : metric.historicalOnly
+                      ? 'INFORMATIONAL — Historical Warning'
+                      : 'INFORMATIONAL — Ongoing Work';
+              const badgeStatus = effectiveSeverity === 'clean'
+                ? 'approved'
+                : effectiveSeverity === 'red'
+                  ? 'rejected'
+                  : effectiveSeverity === 'amber'
+                    ? 'pending'
+                    : 'info';
               return (
                 <tr key={metric.key}>
                   <td className="px-2 py-1.5 text-sm text-gray-900">
-                    {hasIssue ? (
+                    {hasIssue && metric.drillUrl ? (
+                      <a href={metric.drillUrl} className="inline-flex items-center gap-1 font-medium text-blue-700 underline-offset-2 hover:underline">
+                        {metric.label}
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : hasIssue ? (
                       <button type="button" onClick={() => openDetails(metric)} className="font-medium text-blue-700 underline-offset-2 hover:underline">
                         {metric.label}
                       </button>
@@ -165,13 +219,17 @@ export function IntegrityMonitor() {
                   <td className="px-2 py-1.5 text-xs text-gray-600">{classification}</td>
                   <td className="px-2 py-1.5 text-right text-sm font-semibold tabular-nums text-gray-900">{metric.count || '0'}</td>
                   <td className="px-2 py-1.5 text-sm">
-                    <FinanceBadge status={hasIssue ? (metric.historicalOnly ? 'info' : 'pending') : 'approved'}>
+                    <FinanceBadge status={badgeStatus}>
                       {hasIssue ? <AlertTriangle className="h-3 w-3" /> : <ShieldCheck className="h-3 w-3" />}
-                      {hasIssue
-                        ? metric.historicalOnly
-                          ? 'Historical warning (closing positive)'
-                          : 'Issue detected'
-                        : 'Clean'}
+                      {!hasIssue
+                        ? 'Clean'
+                        : effectiveSeverity === 'red'
+                          ? 'Defect'
+                          : effectiveSeverity === 'amber'
+                            ? 'Needs review'
+                            : metric.historicalOnly
+                              ? 'Historical warning'
+                              : 'Ongoing work'}
                     </FinanceBadge>
                   </td>
                 </tr>

@@ -118,6 +118,24 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - **Historical AR/AP SQL Proposal Fixed Against Live Schema:** Updated `supabase/proposals/20261229_historical_ar_ap_point_in_time.sql` to use `rv.is_posted = true`, `pv.is_posted = true + pv.status`, `va.status`, and `COALESCE(cn.sales_invoice_id, cn.original_invoice_id)`. **NOT applied to production.**
 - **Historical AR/AP SQL Proposal — Local Postgres Proof (`127.0.0.1:54322`, `ROLLBACK`, real triggers enabled):**
   - `ALL_HIST_AR_SQL_ASSERTIONS_PASSED` (`post_sales_invoice_journal()`, `_sec_check_finance_role()`, `prevent_receipt_allocation_overpayment()`, `recalculate_invoice_payment_status()` all active):
+
+---
+
+## 9. Final Accounting Foundation & Stabilization (2026-12-30)
+- **Phase 1 — Independent Control-Account Reconciliation (Read-Only Verified + Proposal Drafted):**
+  - Confirmed production `private.get_control_account_reconciliation_impl_170074` compares AP (`2110`) categories (`SUPPLIER`, `PAYEE`, `STATUTORY`, `OTHER`) against themselves and hardcodes `'reconciled'`.
+  - Drafted **unapplied SQL proposal** `supabase/proposals/20261230_independent_control_account_reconciliation.sql`: compares `1120` AR against `get_historical_ar_balances`, `2110-SUPPLIER` against `get_historical_ap_balances` converted at each invoice's historical `exchange_rate`, `1130` Inventory against `inventory_gl_valuation_reconciliation`, and labels non-supplier GL 2110 sub-categories honestly as `'breakdown_only'`. **Requires owner approval before production execution.**
+  - Verified live production baseline (`2026-12-30`, read-only): `unbalanced_headers = 0`, `orphan_lines = 0`, `pi_usd_missing_fx = 0`, `approved_unposted_expenses = 0`, `si_missing_due_date = 0`, `pi_missing_due_date = 1` (`E0000120/2627`, USD 9,065), `unmatched_bank_lines = 7` (ongoing recon).
+  - Inventory `1130` live check: `inventory_gl = Rp 4,182,524,618.28`, `total_supported_valuation = Rp 4,158,417,631.92`, difference `Rp 24,106,986.36` — traced to **`-200 kg`** live Delivery Challans on `2026-12-29` (`DFS/126080450`: `-125 kg`, `260903W1`: `-75 kg`) awaiting invoicing, plus prior `Rp 0.83` historical rounding variance.
+- **Phase 4 — Period Controls & Audit Trail:**
+  - Confirmed `24` `accounting_periods` (`2025-01` → `2026-12`) are `open` (left untouched per rule).
+  - Confirmed `42` active `audit_*`, `trg_lock_*_by_period`, and `trg_auto_attribute_*` triggers protecting `tax_periods` (`82 open`, `16 paid`, `9 payment_pending`), `journal_entries`, `sales_invoices`, `purchase_invoices`, `payment_vouchers`, `finance_expenses`, `credit_notes`, `faktur_pajak`, and `tax_payments`.
+- **Phase 5 — Professional Accounting Capability Review:**
+  - No dedicated tables currently exist for Fixed Asset Register/Depreciation, Prepaid Expense Schedules, Accruals/Reversing Journals, Recurring Transactions, Cost Centres, Budget vs Actual, Cash Flow Forecasting, Customer Credit Limits, or Month-End Closing Checklist. Documented as future additive design items — zero speculative posting engines added.
+- **Phase 6 — Integrity Monitor Extended:**
+  - Extended `src/components/finance/IntegrityMonitor.tsx` with `RED` / `AMBER` / `INFORMATIONAL` classifications and 4 new read-only checks (`pi_missing_fx`, `pi_missing_due_date`, `si_missing_due_date`, `unmatched_bank_lines`) with drill-down links.
+- **Phase 9 — OCR Closure Preserved:**
+  - Commit `edcccd09` preserved: scanned-document OCR disabled gracefully in `import-gmail-sync-worker/index.ts`, UI shows `Manual Review`, Gmail sync & attachment saving & Kunal Pricing AI extraction remain intact. Edge Function deployment from authorized account still pending (local CLI returns HTTP 403).
     - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
     - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).
