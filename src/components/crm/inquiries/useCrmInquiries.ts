@@ -316,9 +316,11 @@ function applyStatusFilter(query: any, statusFilter: string) {
     case 'closed':
       return query.in('pipeline_status', ['won', 'lost']);
     case 'price_ready':
+      // Only canonical pipeline_status_enum (new,in_progress,follow_up,won,lost,on_hold)
+      // and inquiry_status (new,price_quoted,coa_pending,sample_sent,negotiation,po_received,won,lost,on_hold).
       return query
-        .not('pipeline_status', 'in', '(won,lost,deal_won,deal_lost,quoted,quote_sent,price_submitted)')
-        .or('status.is.null,status.not.in.(won,lost,deal_won,deal_lost,price_quoted)')
+        .not('pipeline_status', 'in', '(won,lost)')
+        .or('status.is.null,status.not.in.(won,lost,price_quoted)')
         .is('canonical_inquiry_id', null)
         .eq('price_ready', true)
         .is('quote_sent_at', null)
@@ -329,10 +331,12 @@ function applyStatusFilter(query: any, statusFilter: string) {
     case 'waiting_customer':
       return query
         .not('pipeline_status', 'in', '(won,lost)')
+        .is('canonical_inquiry_id', null)
         .or('quote_sent_at.not.is.null,price_quoted.eq.true,quote_status.in.(sent,follow_up_due)');
     case 'waiting_india':
       return query
         .not('pipeline_status', 'in', '(won,lost)')
+        .is('canonical_inquiry_id', null)
         .or('last_sourcing_sent_at.not.is.null,source_status.in.(sent,waiting_reply),and(supplier_name.is.null,purchase_price.is.null)');
     case 'needs_sourcing':
       return query
