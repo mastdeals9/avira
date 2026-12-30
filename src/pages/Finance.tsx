@@ -248,6 +248,9 @@ function FinanceContent() {
     }
     if (hasPurchaseInvoices) tabs.add('purchase');
     if (hasTaxCompliance) tabs.add('tax');
+    // Match Cash Flow Statement authorization to Balance Sheet for existing DB role_permissions rows
+    // without expanding access to unauthorized roles (sales, warehouse, etc.).
+    if (tabs.has('balance_sheet')) tabs.add('cash_flow');
     return tabs;
   }, [hasPermission, hasFullFinance, hasPurchaseInvoices, hasTaxCompliance]);
   const canApprovePurchase = hasPermission('action.finance.purchase.approve');

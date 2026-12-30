@@ -143,6 +143,19 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - **Populated-Table Honesty Note (55-cell Playwright Matrix):** In the local QA synthetic database, `trial-balance` (`1` table), `profit-and-loss` (`1` table), `balance-sheet` (`2` tables), `journal-register` (`1` table), `payables` (`1` table), `fx-report` (`2` tables), and `integrity-monitor` (`1` table) rendered real DOM tables; `cash-flow`, `ledger`, `party-ledger`, and `receivables` had `0` rendered tables in the sparse local fixture (`0` errors, `0` page overflow on all 55 cells). Full multi-row production-density table visual verification should be spot-checked after Bolt publishes `main`.
 - **Regression Gate:** `46/46` unit/regression tests PASS, ESLint (`--quiet`) 0 errors, `npm run typecheck` PASS, `npm run build` PASS.
 
+## 9. Live Finance Defect Rectification (2026-12-30)
+- **Cash Flow Access Restricted Fixed (`src/utils/permissionCatalog.ts`, `src/pages/Finance.tsx`):**
+  - Root cause: `finance.cash_flow` was missing from `PERMISSION_CATALOG` and default role mappings, causing `/finance/cash-flow` to return Access Restricted even for owner/admin.
+  - Fix: Registered `finance.cash_flow` right below `finance.balance_sheet` in `permissionCatalog.ts` (catalog + `auditor_ca` defaults) and inherited `cash_flow` when a user already holds `finance.balance_sheet` in `Finance.tsx`. Unauthorized roles (`sales`, `warehouse`, etc.) remain restricted.
+- **Historical AR/AP Ageing Defects Fixed (`src/utils/historicalAgeing.ts`, `src/pages/reports/AgeingReport.tsx`):**
+  - Historical AR now batch-resolves real **customer company names** (including inactive customers — no `is_active` filter) instead of raw UUIDs.
+  - Historical AR disables/hides `Email`, `WA`, and `Task` reminder buttons on historical snapshots.
+  - Historical AP now **completely suppresses** AR KPI cards, AR customer list, and AR `"All invoices are fully paid!"` empty state (`!isHistoricalAp`).
+  - Historical AP batch-resolves **supplier company names**, shows native-currency summary cards (never mixing currencies), expandable supplier → PI rows, `Purchase Invoice AP only (excludes expense bills)` notice, and **AP CSV export**.
+  - Future-due invoices no longer show as `Due Today`: signed `computeDaysPastDue(due_date, asOfDate)` drives **6 non-overlapping buckets** (`Not Yet Due`, `Due Today`, `1–30d`, `31–60d`, `61–90d`, `91+d`).
+  - Regression test: `tests/historical-ageing.test.mjs` (`4/4 PASS`).
+- **Applied Production Migration Sync:** `20261229174930_historical_ar_ap_point_in_time.sql` already synced at commit `3997855c` (zero SQL reapplied).
+
 ## 4. Genuine Owner / Accountant / Pharmacist Decisions
 1. **Tax Filing Metadata:** Actual `filed_at` / `filed_by` / `filing_verified` evidence for 20 filed `tax_periods` and `ntpn_verified` for 10 NTPN-bearing `tax_payments`.
 2. **Loan Classification:** `BS_LONGTERM_GROUPS` classification depends on actual loan repayment terms.

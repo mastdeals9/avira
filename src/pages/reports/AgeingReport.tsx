@@ -9,6 +9,12 @@ import { useFinance } from '../../contexts/FinanceContext';
 import { FloatingField, FLOAT_INPUT, FLOAT_TEXTAREA } from '../../components/finance/FloatingField';
 import { SapRow } from '../../components/finance/SapLayout';
 import { showToast } from '../../components/ToastNotification';
+import {
+  AGEING_BUCKET_LABELS,
+  classifyAgeingBucket,
+  computeDaysPastDue,
+  type AgeingBucketKey,
+} from '../../utils/historicalAgeing';
 
 interface InvoiceDetail {
   id: string;
@@ -55,6 +61,7 @@ export function AgeingReport() {
     purchase_invoice_id: string;
     invoice_number: string;
     supplier_id: string;
+    supplier_name: string;
     invoice_date: string;
     due_date: string;
     currency: string;
@@ -62,8 +69,10 @@ export function AgeingReport() {
     paid_to_date: number;
     historical_balance: number;
     days_overdue: number;
+    bucket: AgeingBucketKey;
   }>>([]);
   const [expandedCustomers, setExpandedCustomers] = useState<Set<string>>(new Set());
+  const [expandedSuppliers, setExpandedSuppliers] = useState<Set<string>>(new Set());
   const [reminderModal, setReminderModal] = useState<ReminderModal | null>(null);
   const [taskModal, setTaskModal] = useState<TaskModal | null>(null);
   const [reminderSending, setReminderSending] = useState(false);
@@ -115,18 +124,35 @@ export function AgeingReport() {
             setLoadError(`Historical AP point-in-time RPC unavailable: ${apErr.message}. Current balances are intentionally NOT shown as historical.`);
             return;
           }
-          setHistoricalApRows((apRows || []).map((r: any) => ({
-            purchase_invoice_id: r.purchase_invoice_id,
-            invoice_number: r.invoice_number,
-            supplier_id: r.supplier_id,
-            invoice_date: r.invoice_date,
-            due_date: r.due_date,
-            currency: r.currency || 'IDR',
-            invoice_total: Number(r.invoice_total || 0),
-            paid_to_date: Number(r.paid_to_date || 0),
-            historical_balance: Number(r.historical_balance || 0),
-            days_overdue: Number(r.days_overdue || 0),
-          })));
+          const rawAp = (apRows || []) as Array<any>;
+          const supplierIds = Array.from(new Set(rawAp.map((r) => String(r.supplier_id || '')).filter(Boolean)));
+          const supplierNameMap = new Map<string, string>();
+          if (supplierIds.length > 0) {
+            const { data: supps } = await supabase
+              .from('suppliers')
+              .select('id, company_name')
+              .in('id', supplierIds);
+            for (const s of (supps || []) as Array<{ id: string; company_name?: string | null }>) {
+              if (s.company_name) supplierNameMap.set(s.id, s.company_name);
+            }
+          }
+          setHistoricalApRows(rawAp.map((r) => {
+            const signedDays = computeDaysPastDue(r.due_date, asOfDate);
+            return {
+              purchase_invoice_id: r.purchase_invoice_id,
+              invoice_number: r.invoice_number,
+              supplier_id: r.supplier_id,
+              supplier_name: supplierNameMap.get(r.supplier_id) || 'Unknown Supplier',
+              invoice_date: r.invoice_date,
+              due_date: r.due_date,
+              currency: r.currency || 'IDR',
+              invoice_total: Number(r.invoice_total || 0),
+              paid_to_date: Number(r.paid_to_date || 0),
+              historical_balance: Number(r.historical_balance || 0),
+              days_overdue: signedDays,
+              bucket: classifyAgeingBucket(signedDays),
+            };
+          }));
           setAgeingData([]);
           return;
         }
@@ -141,8 +167,7 @@ export function AgeingReport() {
           setLoadError(`Historical AR point-in-time RPC unavailable: ${histErr.message}. Current balances are intentionally NOT shown as historical.`);
           return;
         }
-        const grouped = new Map<string, CustomerAgeing>();
-        for (const r of (histRows || []) as Array<{
+        const rawAr = (histRows || []) as Array<{
           invoice_id: string;
           invoice_number: string;
           customer_id: string;
@@ -153,22 +178,42 @@ export function AgeingReport() {
           credited_to_date: number;
           historical_balance: number;
           days_overdue: number;
-        }>) {
+        }>;
+        const customerIds = Array.from(new Set(rawAr.map((r) => String(r.customer_id || '')).filter(Boolean)));
+        const customerMap = new Map<string, { name: string; email: string; phone: string }>();
+        if (customerIds.length > 0) {
+          // Do NOT filter is_active=true so inactive historical customers keep their real names.
+          const { data: custs } = await supabase
+            .from('customers')
+            .select('id, company_name, email, phone')
+            .in('id', customerIds);
+          for (const c of (custs || []) as Array<{ id: string; company_name?: string | null; email?: string | null; phone?: string | null }>) {
+            customerMap.set(c.id, {
+              name: c.company_name || 'Unknown Customer',
+              email: c.email || '',
+              phone: c.phone || '',
+            });
+          }
+        }
+        const grouped = new Map<string, CustomerAgeing>();
+        for (const r of rawAr) {
           const bal = Number(r.historical_balance || 0);
           if (bal <= 0.01) continue;
+          const custInfo = customerMap.get(r.customer_id);
+          const signedDays = computeDaysPastDue(r.due_date, asOfDate);
           const existing = grouped.get(r.customer_id) || {
             customer_id: r.customer_id,
-            customer_name: r.customer_id,
-            customer_email: '',
-            customer_phone: '',
+            customer_name: custInfo?.name || 'Unknown Customer',
+            customer_email: custInfo?.email || '',
+            customer_phone: custInfo?.phone || '',
             total_outstanding: 0,
             invoice_count: 0,
-            oldest_overdue_days: 0,
+            oldest_overdue_days: signedDays,
             invoices: [],
           };
           existing.total_outstanding += bal;
           existing.invoice_count += 1;
-          existing.oldest_overdue_days = Math.max(existing.oldest_overdue_days, Number(r.days_overdue || 0));
+          existing.oldest_overdue_days = Math.max(existing.oldest_overdue_days, signedDays);
           existing.invoices.push({
             id: r.invoice_id,
             invoice_number: r.invoice_number,
@@ -177,7 +222,7 @@ export function AgeingReport() {
             total_amount: Number(r.invoice_total || 0),
             paid_amount: Number(r.paid_to_date || 0) + Number(r.credited_to_date || 0),
             balance: bal,
-            days_overdue: Number(r.days_overdue || 0),
+            days_overdue: signedDays,
           });
           grouped.set(r.customer_id, existing);
         }
@@ -460,6 +505,41 @@ export function AgeingReport() {
   const totalInvoices = ageingData.reduce((sum, c) => sum + c.invoice_count, 0);
   const criticalCustomers = ageingData.filter(c => c.oldest_overdue_days > 90).length;
 
+  const exportHistoricalApToCSV = () => {
+    const headers = ['Supplier', 'Invoice #', 'Currency', 'Invoice Date', 'Due Date', 'Total', 'Paid to Date', 'Balance', 'Days Past Due', 'Bucket'];
+    const rows = historicalApRows.map((r) => [
+      `"${r.supplier_name.replace(/"/g, '""')}"`,
+      r.invoice_number,
+      r.currency,
+      r.invoice_date,
+      r.due_date,
+      r.invoice_total.toFixed(2),
+      r.paid_to_date.toFixed(2),
+      r.historical_balance.toFixed(2),
+      String(r.days_overdue),
+      AGEING_BUCKET_LABELS[r.bucket],
+    ]);
+    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `historical_ap_ageing_${asOfDate}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const toggleSupplier = (key: string) => {
+    setExpandedSuppliers((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const isHistoricalAp = historicalMode && historicalTab === 'ap';
+
   return (
     <div className="space-y-4">
       {/* Header */}
@@ -501,66 +581,173 @@ export function AgeingReport() {
           )}
         </div>
         <button
-          onClick={exportToCSV}
-          disabled={loading || !!loadError || ageingData.length === 0}
+          onClick={isHistoricalAp ? exportHistoricalApToCSV : exportToCSV}
+          disabled={loading || !!loadError || (isHistoricalAp ? historicalApRows.length === 0 : ageingData.length === 0)}
           className="inline-flex min-h-[32px] items-center gap-2 bg-green-600 text-white px-3 py-1.5 rounded-md text-xs font-medium hover:bg-green-700 transition disabled:opacity-50"
         >
           <FileDown className="w-3.5 h-3.5" />
-          {t('export_csv', 'Export CSV')}
+          {isHistoricalAp ? 'Export AP CSV' : t('export_csv', 'Export CSV')}
         </button>
       </div>
 
-      {historicalMode && historicalTab === 'ap' && !loadError && !loading && (
-        <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-          <div className="px-3 py-2 bg-slate-50 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-slate-900">Historical AP As of {asOfDate} (Native Currency Separated)</span>
-            <span className="text-slate-500">Note: purchase_invoices lacks cancelled_at; post-cutoff cancellations cannot be reconstructed automatically.</span>
-          </div>
-          {(() => {
-            const byCurrency = new Map<string, { total: number; b0: number; b31: number; b61: number; b90: number; count: number }>();
+      {isHistoricalAp && !loadError && (
+        <div className="space-y-3">
+          {loading ? (
+            <div className="bg-white border border-gray-200 rounded-lg p-8 text-center">
+              <div className="inline-block animate-spin rounded-full h-6 w-6 border-b-2 border-blue-600" />
+              <p className="mt-2 text-xs text-gray-500">Loading historical AP snapshot…</p>
+            </div>
+          ) : (() => {
+            const byCurrency = new Map<string, {
+              total: number;
+              not_yet_due: number;
+              due_today: number;
+              days_1_30: number;
+              days_31_60: number;
+              days_61_90: number;
+              days_91_plus: number;
+              count: number;
+              suppliers: Set<string>;
+            }>();
+            const bySupplierCurrency = new Map<string, {
+              key: string;
+              supplier_id: string;
+              supplier_name: string;
+              currency: string;
+              total: number;
+              oldest_days: number;
+              invoices: typeof historicalApRows;
+            }>();
             for (const row of historicalApRows) {
               const cur = row.currency || 'IDR';
-              const g = byCurrency.get(cur) || { total: 0, b0: 0, b31: 0, b61: 0, b90: 0, count: 0 };
+              const g = byCurrency.get(cur) || {
+                total: 0, not_yet_due: 0, due_today: 0, days_1_30: 0, days_31_60: 0, days_61_90: 0, days_91_plus: 0, count: 0, suppliers: new Set<string>(),
+              };
               g.total += row.historical_balance;
               g.count += 1;
-              if (row.days_overdue <= 30) g.b0 += row.historical_balance;
-              else if (row.days_overdue <= 60) g.b31 += row.historical_balance;
-              else if (row.days_overdue <= 90) g.b61 += row.historical_balance;
-              else g.b90 += row.historical_balance;
+              g[row.bucket] += row.historical_balance;
+              g.suppliers.add(row.supplier_id);
               byCurrency.set(cur, g);
+
+              const sk = `${row.supplier_id}::${cur}`;
+              const sg = bySupplierCurrency.get(sk) || {
+                key: sk, supplier_id: row.supplier_id, supplier_name: row.supplier_name, currency: cur, total: 0, oldest_days: row.days_overdue, invoices: [],
+              };
+              sg.total += row.historical_balance;
+              sg.oldest_days = Math.max(sg.oldest_days, row.days_overdue);
+              sg.invoices.push(row);
+              bySupplierCurrency.set(sk, sg);
             }
-            if (byCurrency.size === 0) {
-              return <div className="p-4 text-xs text-slate-500">No historical AP balances open as of {asOfDate}.</div>;
-            }
+            const supplierList = Array.from(bySupplierCurrency.values()).sort((a, b) => a.currency.localeCompare(b.currency) || b.total - a.total);
             return (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
-                  <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
-                    <tr>
-                      <th className="px-2.5 py-1.5 text-left">Currency</th>
-                      <th className="px-2.5 py-1.5 text-right">Open PIs</th>
-                      <th className="px-2.5 py-1.5 text-right">0–30d</th>
-                      <th className="px-2.5 py-1.5 text-right">31–60d</th>
-                      <th className="px-2.5 py-1.5 text-right">61–90d</th>
-                      <th className="px-2.5 py-1.5 text-right">90+d</th>
-                      <th className="px-2.5 py-1.5 text-right">Total Historical AP</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Array.from(byCurrency.entries()).map(([cur, g]) => (
-                      <tr key={cur} className="border-t border-slate-100">
-                        <td className="px-2.5 py-1.5 font-semibold text-slate-900">{cur}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums">{g.count}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums">{g.b0.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums">{g.b31.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums">{g.b61.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums">{g.b90.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                        <td className="px-2.5 py-1.5 text-right tabular-nums font-bold text-slate-900">{g.total.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <>
+                <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-50 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-900">Historical Purchase Invoice AP as of {asOfDate} (Excludes Expense Bills)</span>
+                    <span className="text-slate-500">purchase_invoices lacks cancelled_at; post-cutoff cancellations cannot be reconstructed automatically.</span>
+                  </div>
+                  {byCurrency.size === 0 ? (
+                    <div className="p-6 text-center text-xs text-slate-500">No historical purchase-invoice AP balances open as of {asOfDate}.</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs border-collapse">
+                        <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                          <tr>
+                            <th className="px-2.5 py-1.5 text-left">Currency</th>
+                            <th className="px-2.5 py-1.5 text-right">Suppliers</th>
+                            <th className="px-2.5 py-1.5 text-right">Open PIs</th>
+                            <th className="px-2.5 py-1.5 text-right">Not Yet Due</th>
+                            <th className="px-2.5 py-1.5 text-right">Due Today</th>
+                            <th className="px-2.5 py-1.5 text-right">1–30d</th>
+                            <th className="px-2.5 py-1.5 text-right">31–60d</th>
+                            <th className="px-2.5 py-1.5 text-right">61–90d</th>
+                            <th className="px-2.5 py-1.5 text-right">91+d</th>
+                            <th className="px-2.5 py-1.5 text-right">Total Historical AP</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {Array.from(byCurrency.entries()).map(([cur, g]) => (
+                            <tr key={cur} className="border-t border-slate-100">
+                              <td className="px-2.5 py-1.5 font-semibold text-slate-900">{cur}</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums">{g.suppliers.size}</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums">{g.count}</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums">{g.not_yet_due.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums">{g.due_today.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums">{g.days_1_30.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums">{g.days_31_60.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums">{g.days_61_90.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums">{g.days_91_plus.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums font-bold text-slate-900">{g.total.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {supplierList.length > 0 && (
+                  <div className="bg-white border border-gray-200 rounded-lg divide-y divide-gray-200 overflow-hidden">
+                    {supplierList.map((sup) => {
+                      const isOpen = expandedSuppliers.has(sup.key);
+                      return (
+                        <div key={sup.key}>
+                          <button
+                            type="button"
+                            onClick={() => toggleSupplier(sup.key)}
+                            className="w-full px-3 py-2 hover:bg-gray-50 flex items-center justify-between gap-3 text-left text-xs"
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              {isOpen ? <ChevronUp className="w-3.5 h-3.5 text-gray-400 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 text-gray-400 shrink-0" />}
+                              <span className="font-medium text-gray-900 truncate">{sup.supplier_name}</span>
+                              <span className="text-gray-500 shrink-0">{sup.invoices.length} PI(s)</span>
+                            </span>
+                            <span className="font-bold tabular-nums text-gray-900 shrink-0">
+                              {sup.currency} {sup.total.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
+                          </button>
+                          {isOpen && (
+                            <div className="bg-gray-50 px-3 pb-2 overflow-x-auto">
+                              <table className="w-full text-xs">
+                                <thead className="border-b border-gray-300 text-[11px] text-gray-600">
+                                  <tr>
+                                    <th className="py-1 px-2 text-left">PI #</th>
+                                    <th className="py-1 px-2 text-left">Invoice Date</th>
+                                    <th className="py-1 px-2 text-left">Due Date</th>
+                                    <th className="py-1 px-2 text-right">Total ({sup.currency})</th>
+                                    <th className="py-1 px-2 text-right">Paid</th>
+                                    <th className="py-1 px-2 text-right">Balance</th>
+                                    <th className="py-1 px-2 text-center">Ageing</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-200">
+                                  {sup.invoices.map((inv) => (
+                                    <tr key={inv.purchase_invoice_id}>
+                                      <td className="py-1 px-2 font-mono text-blue-700">{inv.invoice_number}</td>
+                                      <td className="py-1 px-2">{inv.invoice_date}</td>
+                                      <td className="py-1 px-2">{inv.due_date}</td>
+                                      <td className="py-1 px-2 text-right tabular-nums">{inv.invoice_total.toLocaleString('id-ID', { minimumFractionDigits: 2 })}</td>
+                                      <td className="py-1 px-2 text-right tabular-nums text-green-700">{inv.paid_to_date.toLocaleString('id-ID', { minimumFractionDigits: 2 })}</td>
+                                      <td className="py-1 px-2 text-right tabular-nums font-semibold">{inv.historical_balance.toLocaleString('id-ID', { minimumFractionDigits: 2 })}</td>
+                                      <td className="py-1 px-2 text-center">
+                                        {inv.days_overdue < 0
+                                          ? `Due in ${Math.abs(inv.days_overdue)}d`
+                                          : inv.days_overdue === 0
+                                            ? 'Due Today'
+                                            : `${inv.days_overdue}d (${AGEING_BUCKET_LABELS[inv.bucket]})`}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             );
           })()}
         </div>
@@ -579,6 +766,9 @@ export function AgeingReport() {
         </div>
       )}
 
+      {/* AR Stats & Table — strictly hidden when viewing Historical AP */}
+      {!isHistoricalAp && (
+      <>
       {/* Stats */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="bg-white rounded-lg shadow-sm p-4 border-l-4 border-blue-500">
@@ -650,31 +840,35 @@ export function AgeingReport() {
                         </span>
                       </div>
 
-                      {/* Action Buttons */}
-                      <button
-                        onClick={(e) => { e.stopPropagation(); openReminderModal(customer); }}
-                        className="flex items-center gap-1 px-2 py-1 text-[11px] bg-blue-50 text-blue-700 rounded hover:bg-blue-100 transition border border-blue-200"
-                        title="Send payment reminder via Gmail"
-                      >
-                        <Mail className="w-3 h-3" />
-                        <span className="hidden sm:inline">Email</span>
-                      </button>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); handleWhatsAppReminder(customer); }}
-                        className="flex items-center gap-1 px-2 py-1 text-[11px] bg-green-50 text-green-700 rounded hover:bg-green-100 transition border border-green-200"
-                        title="Send payment reminder via WhatsApp"
-                      >
-                        <MessageCircle className="w-3 h-3" />
-                        <span className="hidden sm:inline">WA</span>
-                      </button>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); openTaskModal(customer); }}
-                        className="flex items-center gap-1 px-2 py-1 text-[11px] bg-orange-50 text-orange-700 rounded hover:bg-orange-100 transition border border-orange-200"
-                        title="Create follow-up task"
-                      >
-                        <CheckSquare className="w-3 h-3" />
-                        <span className="hidden sm:inline">Task</span>
-                      </button>
+                      {/* Action Buttons — hidden on historical snapshots */}
+                      {!historicalMode && (
+                        <>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); openReminderModal(customer); }}
+                            className="flex items-center gap-1 px-2 py-1 text-[11px] bg-blue-50 text-blue-700 rounded hover:bg-blue-100 transition border border-blue-200"
+                            title="Send payment reminder via Gmail"
+                          >
+                            <Mail className="w-3 h-3" />
+                            <span className="hidden sm:inline">Email</span>
+                          </button>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); handleWhatsAppReminder(customer); }}
+                            className="flex items-center gap-1 px-2 py-1 text-[11px] bg-green-50 text-green-700 rounded hover:bg-green-100 transition border border-green-200"
+                            title="Send payment reminder via WhatsApp"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            <span className="hidden sm:inline">WA</span>
+                          </button>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); openTaskModal(customer); }}
+                            className="flex items-center gap-1 px-2 py-1 text-[11px] bg-orange-50 text-orange-700 rounded hover:bg-orange-100 transition border border-orange-200"
+                            title="Create follow-up task"
+                          >
+                            <CheckSquare className="w-3 h-3" />
+                            <span className="hidden sm:inline">Task</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -734,6 +928,8 @@ export function AgeingReport() {
           </div>
         )}
       </div>
+      </>
+      )}
 
       {/* Send Reminder Modal */}
       {reminderModal && (
