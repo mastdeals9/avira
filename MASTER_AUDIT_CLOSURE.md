@@ -318,6 +318,21 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 ### C. DB-Level Explicit Individual Permission Denial Enforcement (`20261230_finance_planning_modules.sql`)
 - Every RLS policy on all 6 planning tables + `finance_planning_audit_log` now enforces `NOT EXISTS (SELECT 1 FROM public.user_permission_overrides upo WHERE upo.user_id = auth.uid() AND upo.permission_key = 'finance.planning' AND upo.effect = 'deny')`.
 - Local QA proof (`SET LOCAL ROLE authenticated`): **`{ deniedSaw: 0, deniedAuditSaw: 0, deniedInsertBlocked: true, auditUpdateBlocked: true }`** → **`ALL_EXPLICIT_DENY_ASSERTIONS_PASSED`**.
+
+---
+
+## 16. Historical Dispatch & Return Date Preservation — Zero Global Diff (2026-12-30)
+- **Replaced batch-level pooled return offsets** in `supabase/proposals/20261230_fix_inventory_operational_physical_ledger.sql` with **per-dispatch immutable `inventory_transactions` linkage** (`tx_dispatches` + `legacy_dc_deliveries` fallback ONLY for individual `(challan_number, batch_id)` pairs lacking a canonical dispatch tx row).
+- **Paired reversal pairing:** `delivery_challan_reversal` rows are included **strictly when** their paired original `delivery_challan` dispatch row is present in `tx_dispatches` (fixes `DX/L/25/0048` / `DO-26-0073` `-20 + 20 - 30 = -30`).
+- **Global Read-Only Production Proof (`dkrtsqienlhpouohmfki`):**
+  - **`ZERO_DIFF_GLOBAL_PROOF: { totalProducts: 37, prodDiff: 0, totalBatches: 88, batchDiff: 0, m014Mismatch: 0 }`**
+  - **`M014` exact dated movements preserved:**
+    - `2026-09-07`: **`-3,500.000`** (`DO-26-0058` original dispatch)
+    - `2026-10-02`: **`-5,000.000`** (`DO-26-0067` original dispatch)
+    - `2026-10-08`: **`+50.000`** (`SAPJ-26-057-RET-50KG`) & **`+125.000`** (`SAPJ-26-066-RET-125KG`)
+    - `2026-10-30`: **`+25.000`** (`GRR-CN-26-0024`)
+  - **`M014` historical cutoffs match `inventory_transactions` 100%:** `2026-06-30 = 18,500`, `2026-08-31 = 16,500`, `2026-09-30 = 5,000`, `2026-10-05 = 0`, `2026-10-08 = 175`, `2026-10-31 = 50`, `2026-11-30 = 25`, `2026-12-31 = 0`.
+  - **Zero hardcoded IDs, zero production writes, zero applied migrations.**
     - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
     - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).
