@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { ChevronDown, ChevronRight, Download, Printer, RefreshCw } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useFinance } from '../../contexts/FinanceContext';
+import { useErpSyncListener } from '../../utils/erpSyncBus';
 import { fmtAccounting } from '../../utils/financialReportModel';
 import {
   buildCashFlowModel,
@@ -131,22 +132,37 @@ export function CashFlowStatement({ onDrillDown }: CashFlowStatementProps) {
     setLoadError(null);
     try {
       const openDate = prevDayIso(dateRange.startDate);
-      const [openingCash, closingCash, lines] = await Promise.all([
-        fetchCashBalanceAsOf(openDate),
-        fetchCashBalanceAsOf(dateRange.endDate),
-        fetchCashJournalLines(dateRange.startDate, dateRange.endDate),
-      ]);
-      const built = buildCashFlowModel({ openingCash, closingCash, periodJournalLines: lines });
+      const fetchSnapshot = async () => {
+        const [openingCash, closingCash, lines] = await Promise.all([
+          fetchCashBalanceAsOf(openDate),
+          fetchCashBalanceAsOf(dateRange.endDate),
+          fetchCashJournalLines(dateRange.startDate, dateRange.endDate),
+        ]);
+        return buildCashFlowModel({ openingCash, closingCash, periodJournalLines: lines });
+      };
+
+      // Non-atomic REST queries can capture a concurrent posting mid-read (e.g., -9,500,000 variance).
+      // Retry once automatically when reconciliationDiff exceeds tolerance to obtain a coherent snapshot.
+      let built = await fetchSnapshot();
+      if (!built.isReconciled && Math.abs(built.reconciliationDiff) > 0.05) {
+        built = await fetchSnapshot();
+      }
 
       let builtComp: ReturnType<typeof buildCashFlowModel> | null = null;
       if (compRange) {
         const cOpen = prevDayIso(compRange.startDate);
-        const [co, cc, cl] = await Promise.all([
-          fetchCashBalanceAsOf(cOpen),
-          fetchCashBalanceAsOf(compRange.endDate),
-          fetchCashJournalLines(compRange.startDate, compRange.endDate),
-        ]);
-        builtComp = buildCashFlowModel({ openingCash: co, closingCash: cc, periodJournalLines: cl });
+        const fetchCompSnapshot = async () => {
+          const [co, cc, cl] = await Promise.all([
+            fetchCashBalanceAsOf(cOpen),
+            fetchCashBalanceAsOf(compRange.endDate),
+            fetchCashJournalLines(compRange.startDate, compRange.endDate),
+          ]);
+          return buildCashFlowModel({ openingCash: co, closingCash: cc, periodJournalLines: cl });
+        };
+        builtComp = await fetchCompSnapshot();
+        if (!builtComp.isReconciled && Math.abs(builtComp.reconciliationDiff) > 0.05) {
+          builtComp = await fetchCompSnapshot();
+        }
       }
 
       if (seq !== loadSeqRef.current) return;
@@ -162,6 +178,11 @@ export function CashFlowStatement({ onDrillDown }: CashFlowStatementProps) {
 
   useEffect(() => { void loadData(); }, [loadData]);
 
+  // Auto-refresh whenever journals, vouchers, receipts, expenses, invoices, or bank transactions change
+  useErpSyncListener(['expenses', 'petty_cash', 'bank_transactions', 'vouchers', 'sales_invoices', 'purchases', 'credit_notes'], () => {
+    void loadData();
+  });
+
   const toggle = (id: string) => {
     setCollapsed(prev => {
       const next = new Set(prev);
@@ -172,6 +193,7 @@ export function CashFlowStatement({ onDrillDown }: CashFlowStatementProps) {
   };
 
   const handleExportExcel = async () => {
+    if (loading || loadError || !model.isReconciled) return;
     const ExcelJS = (await import('exceljs')).default;
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Cash Flow (PSAK 207)');
@@ -275,10 +297,10 @@ export function CashFlowStatement({ onDrillDown }: CashFlowStatementProps) {
           <button type="button" onClick={() => void loadData()} disabled={loading} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-gray-300 rounded bg-white hover:bg-gray-50">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
           </button>
-          <button type="button" onClick={() => window.print()} disabled={loading || !!loadError} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-slate-800 text-white rounded hover:bg-slate-700 disabled:opacity-50">
+          <button type="button" onClick={() => window.print()} disabled={loading || !!loadError || !model.isReconciled} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-slate-800 text-white rounded hover:bg-slate-700 disabled:opacity-50">
             <Printer className="w-3.5 h-3.5" /> Print
           </button>
-          <button type="button" onClick={() => void handleExportExcel()} disabled={loading || !!loadError} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-emerald-700 text-white rounded hover:bg-emerald-600 disabled:opacity-50">
+          <button type="button" onClick={() => void handleExportExcel()} disabled={loading || !!loadError || !model.isReconciled} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-emerald-700 text-white rounded hover:bg-emerald-600 disabled:opacity-50">
             <Download className="w-3.5 h-3.5" /> Excel
           </button>
         </div>

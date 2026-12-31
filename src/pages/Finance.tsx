@@ -659,7 +659,7 @@ function FinanceContent() {
                         {group.items.map((item) => (
                           <Link
                             key={item.id}
-                            to={`/finance/${FINANCE_ROUTE_BY_TAB[item.id]}${location.search}`}
+                            to={`/finance/${FINANCE_ROUTE_BY_TAB[item.id]}`}
                             onClick={() => { if (window.innerWidth < 768) setSidebarCollapsed(true); }}
                             className={`relative w-full text-left px-2 py-1.5 text-xs font-medium transition-colors flex items-center ${
                               activeTab === item.id

@@ -361,6 +361,22 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 
 ### C. Local QA `EXP/26/457` Synthetic Proof (`BEGIN ... ROLLBACK`, Real Triggers Enabled)
 - **`EXP_457_QA_PROOF`:** `alen: 4`, `linked_sales_invoice_id: null`, `prof: { comm: '9270893.00', other: '0.00' }`, **`glUnchanged: true`**, **`stockUnchanged: true`**, `auditCnt1: 1`, **`dupBlocked: true`**, **`negBlocked: true`**, `profCleared: '0.00'`, `auditCnt2: 2` → **`ALL_EXP_457_MULTI_INVOICE_ASSERTIONS_PASSED`**.
+
+---
+
+## 18. Finance Closure Sync, Stale Reports & Live Verification (2026-12-31)
+- **Synced 3 verbatim already-deployed migrations into `supabase/migrations/` (NEVER rerun in prod):**
+  - `20261230165606_fix_inventory_operational_physical_ledger.sql` (`WITH (security_invoker=true)`)
+  - `20261230165623_finance_planning_modules.sql` (`REVOKE TRUNCATE` + `REVOKE INSERT` on audit log)
+  - `20261231160216_multi_invoice_expense_allocation.sql` (`ON DELETE RESTRICT`, posted invoice-line verification, explicit `REVOKE`/`GRANT`)
+- **Live Read-Only Production Confirmation (`dkrtsqienlhpouohmfki`):**
+  - All 3 versions confirmed in `supabase_migrations.schema_migrations`.
+  - **`PROD_CA_SAMPLE_2026_11_30_TO_12_31`:** `lines: 806`, `dr: '3896803104.72'`, `cr: '3896803104.72'` (exact balanced match — zero hardcoded totals in code).
+  - **`PROD_LIVE_INV_DIFF_PRODUCTS: 0`**, **`PROD_NEW_TABLES_COUNT: 8 ALL_RLS: true`**, **`PROD_BREAKDOWN_RPC_EXISTS: true`**.
+- **Stale Finance Report & Navigation Fixes:**
+  1. `src/pages/Finance.tsx`: Removed stale `${location.search}` carry-over from Finance sidebar `<Link>` elements so `?filter=unmatched` never leaks onto unrelated Finance tabs.
+  2. `src/components/finance/CashFlowStatement.tsx`: Added automatic single retry on non-atomic concurrent snapshot variance (`!built.isReconciled && Math.abs(built.reconciliationDiff) > 0.05`), subscribed to `useErpSyncListener` across all Finance domains, and disabled Print/Excel export whenever `loading || !!loadError || !model.isReconciled`.
+  3. `src/services/salesProfitabilityEngine.ts`: Wired `get_sales_profitability_line_expense_breakdown(startDate, endDate)` into invoice-line drilldown (`sales_commission`, `other_selling_expense`, `sales_expense`) without altering certified COGS or GL totals.
     - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
     - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).

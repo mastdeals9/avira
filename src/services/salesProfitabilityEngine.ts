@@ -315,8 +315,13 @@ export async function fetchCanonicalSalesProfitability(options: {
 
   onProgress?.('Fetching sales profitability summary & inventory stock...', 10);
 
-  // 1. Fetch Profitability Summary, Canonical Stock & Post-Cutoff GL 5100 Corrections
-  const [{ data: summaryRes, error: summaryErr }, { data: stockData, error: stockErr }, postCutoffGl5100Corrections] =
+  // 1. Fetch Profitability Summary, Canonical Stock, Line Expense Breakdown & Post-Cutoff GL 5100 Corrections
+  const [
+    { data: summaryRes, error: summaryErr },
+    { data: stockData, error: stockErr },
+    { data: expenseBreakdownData, error: expenseBreakdownErr },
+    postCutoffGl5100Corrections,
+  ] =
     await Promise.all([
       supabase.rpc('get_sales_profitability_summary', {
         p_start_date: startDate,
@@ -325,8 +330,31 @@ export async function fetchCanonicalSalesProfitability(options: {
       supabase
         .from('inventory_v1_stock_summary')
         .select('product_id, total_current_stock, reserved_stock, available_quantity'),
+      supabase.rpc('get_sales_profitability_line_expense_breakdown', {
+        p_start_date: startDate,
+        p_end_date: endDate,
+      }),
       fetchPostCutoffGl5100Corrections(startDate, endDate),
     ]);
+
+  if (expenseBreakdownErr) {
+    console.warn('Could not load get_sales_profitability_line_expense_breakdown:', expenseBreakdownErr);
+  }
+  const expenseBreakdownMap = new Map<
+    string,
+    { sales_commission: number; other_selling_expense: number; sales_expense: number }
+  >();
+  if (Array.isArray(expenseBreakdownData)) {
+    for (const row of expenseBreakdownData as any[]) {
+      if (row?.line_id) {
+        expenseBreakdownMap.set(row.line_id, {
+          sales_commission: Number(row.sales_commission ?? 0),
+          other_selling_expense: Number(row.other_selling_expense ?? 0),
+          sales_expense: Number(row.sales_expense ?? 0),
+        });
+      }
+    }
+  }
 
   if (summaryErr) {
     throw new Error(`Failed to load sales profitability summary: ${summaryErr.message}`);
@@ -507,7 +535,12 @@ export async function fetchCanonicalSalesProfitability(options: {
       const grossSales = Number(ord.gross_sales ?? Math.round(qty * sellPrice * 100) / 100);
       const lineCost = costResolution.lineCost;
       const unitCost = costResolution.unitCost;
-      const salesExp = Number(ord.line_sales_expense ?? (ord as any).sales_expense ?? 0);
+      const breakdown = expenseBreakdownMap.get(ord.line_id);
+      const salesCommission = breakdown ? breakdown.sales_commission : 0;
+      const otherSellingExpense = breakdown ? breakdown.other_selling_expense : 0;
+      const salesExp = breakdown
+        ? breakdown.sales_expense
+        : Number(ord.line_sales_expense ?? (ord as any).sales_expense ?? 0);
       const netRealization = Math.round((grossSales - salesExp) * 100) / 100;
       const grossProfit = lineCost != null ? Math.round((grossSales - lineCost) * 100) / 100 : null;
       const netProfit = grossProfit != null ? Math.round((grossProfit - salesExp) * 100) / 100 : null;
@@ -519,6 +552,8 @@ export async function fetchCanonicalSalesProfitability(options: {
         unit_cost: unitCost,
         line_cost: lineCost,
         line_sales_expense: salesExp,
+        sales_commission: salesCommission,
+        other_selling_expense: otherSellingExpense,
         net_selling_realization: netRealization,
         gross_profit: grossProfit,
         profit: netProfit,
