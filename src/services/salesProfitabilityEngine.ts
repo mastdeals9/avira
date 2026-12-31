@@ -338,7 +338,9 @@ export async function fetchCanonicalSalesProfitability(options: {
     ]);
 
   if (expenseBreakdownErr) {
-    console.warn('Could not load get_sales_profitability_line_expense_breakdown:', expenseBreakdownErr);
+    throw new Error(
+      `Failed to load canonical sales expense breakdown: ${expenseBreakdownErr.message}`
+    );
   }
   const expenseBreakdownMap = new Map<
     string,

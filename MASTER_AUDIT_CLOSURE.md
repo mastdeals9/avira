@@ -377,6 +377,18 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   1. `src/pages/Finance.tsx`: Removed stale `${location.search}` carry-over from Finance sidebar `<Link>` elements so `?filter=unmatched` never leaks onto unrelated Finance tabs.
   2. `src/components/finance/CashFlowStatement.tsx`: Added automatic single retry on non-atomic concurrent snapshot variance (`!built.isReconciled && Math.abs(built.reconciliationDiff) > 0.05`), subscribed to `useErpSyncListener` across all Finance domains, and disabled Print/Excel export whenever `loading || !!loadError || !model.isReconciled`.
   3. `src/services/salesProfitabilityEngine.ts`: Wired `get_sales_profitability_line_expense_breakdown(startDate, endDate)` into invoice-line drilldown (`sales_commission`, `other_selling_expense`, `sales_expense`) without altering certified COGS or GL totals.
+
+---
+
+## 19. Canonical Profitability Unification & Fail-Closed Guards (2027-01-01)
+- **Root gap found:** Deployed `20261231160216` created `get_sales_profitability_line_expense_breakdown`, but `summary`/`product_batches`/`batch_orders` still read `private.get_sales_profitability_line_expenses_impl_205418`, and `breakdown` omitted `petty_cash_transactions` + `sales_order_id` legacy paths.
+- **Forward SQL Proposal (UNAPPLIED — ready for owner approval):** `supabase/proposals/20270101_unify_canonical_sales_expense_allocation.sql`
+  - Unifies `finance_expenses` + non-mirrored `petty_cash_transactions` with 6 strict non-overlapping precedence tiers (`sales_invoice_item_id` → `delivery_challan_item_id` → `sales_order_id` in allocs → header `delivery_challan_id` → header `linked_sales_invoice_id` → header `sales_order_id`).
+  - Delegates `private.get_sales_profitability_line_expenses_impl_205418` directly to `public.get_sales_profitability_line_expense_breakdown` so **every** consumer (invoice, product, batch, customer, monthly, company, dashboards, exports) returns identical totals to the penny.
+- **Fail-closed frontend guard:** `src/services/salesProfitabilityEngine.ts` now **throws** instead of logging `console.warn` when `get_sales_profitability_line_expense_breakdown` fails, preventing misleading profitability displays or exports.
+- **Live Read-Only 2026 Unified Totals Check (`dkrtsqienlhpouohmfki`):**
+  - `invoice_lines: 131`, **`sales_commission: Rp 42,620,126.00`** (exact sum of all 7 linked commission vouchers: `EXP/26/236, 237, 238, 239, 240, 226, 403`), **`other_selling_expense: Rp 37,836,463.00`**.
+- **Environment note:** Local Docker Postgres (`127.0.0.1:54322`) was stopped (`DOCKER_DOWN`) after server restart; local write/rollback re-execution of `20270101` should be run once Docker Desktop is started or during owner migration review.
     - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
     - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).
