@@ -92,6 +92,14 @@ import {
   isConfirmedExpenseBankLink,
   partitionExpenseBankLinks,
 } from '../../utils/expenseBankLinks';
+import { SalesInvoiceExpenseAllocator } from './SalesInvoiceExpenseAllocator';
+import {
+  extractSalesInvoiceAllocations,
+  isSalesInvoiceAllocationLine,
+  resolveSingleHeaderInvoiceId,
+  validateSalesInvoiceAllocations,
+  type SalesInvoiceAllocationLine,
+} from '../../utils/salesInvoiceExpenseAllocation';
 
 // Tiny inline helper used inside the SAP header PPN cell — a 3-state
 // selector rendered as a right-side chip so it doesn't consume a column.
@@ -790,6 +798,7 @@ export function ExpenseManager({
   >([]);
   const [soAllocations, setSoAllocations] = useState<SalesOrderAllocation[]>([]);
   const [doAllocations, setDoAllocations] = useState<DoProductAllocationLine[]>([]);
+  const [salesInvoiceAllocations, setSalesInvoiceAllocations] = useState<SalesInvoiceAllocationLine[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [reconciledExpenseIds, setReconciledExpenseIds] = useState<Set<string>>(new Set());
   const [selectedBankTransactionId, setSelectedBankTransactionId] = useState<string>('');
@@ -2577,7 +2586,11 @@ export function ExpenseManager({
             ? formData.payee_id || null
             : null,
         linked_sales_invoice_id:
-          rules.salesInvoice === 'show' ? formData.linked_sales_invoice_id || null : null,
+          rules.salesInvoice === 'show'
+            ? salesInvoiceAllocations.length > 0
+              ? resolveSingleHeaderInvoiceId(salesInvoiceAllocations)
+              : formData.linked_sales_invoice_id || null
+            : null,
         pph_calculation_regime: formData.pph_calculation_regime || null,
         pph_dpp_ratio: formData.pph_dpp_ratio != null ? formData.pph_dpp_ratio : null,
         pph_dpp_amount: formData.pph_dpp_amount != null ? formData.pph_dpp_amount : null,
@@ -2620,13 +2633,16 @@ export function ExpenseManager({
         exchange_rate: exchangeRate,
         bank_account_currency: selectedExpenseBank?.currency || transactionCurrency,
         payment_currency: transactionCurrency,
-        sales_order_allocations: requiresDC
-          ? doAllocations.length > 0
-            ? doAllocations
-            : soAllocations.length > 0
-              ? soAllocations
-              : []
-          : [],
+        sales_order_allocations:
+          rules.salesInvoice === 'show'
+            ? salesInvoiceAllocations
+            : requiresDC
+              ? doAllocations.length > 0
+                ? doAllocations
+                : soAllocations.length > 0
+                  ? soAllocations
+                  : []
+              : [],
         bpjs_employee_deduction:
           formData.expense_category === 'salary'
             ? Number(formData.bpjs_employee_deduction || salaryCalculation?.bpjs_amount || 0)
@@ -2642,6 +2658,22 @@ export function ExpenseManager({
       console.log('=== EXPENSE DATA TO SAVE ===');
       console.log('document_urls:', expenseData.document_urls);
       console.log('Full expense data:', expenseData);
+
+      if (rules.salesInvoice === 'show' && salesInvoiceAllocations.length > 0) {
+        const siAllocValidation = validateSalesInvoiceAllocations(
+          formData.amount,
+          salesInvoiceAllocations
+        );
+        if (!siAllocValidation.isBalanced) {
+          alert(
+            siAllocValidation.errorMessage ||
+              'Sales invoice allocated total must equal expense amount.'
+          );
+          isSubmittingRef.current = false;
+          setIsSubmitting(false);
+          return;
+        }
+      }
 
       if (requiresDC && doAllocations.length > 0) {
         const allocValidation = validateExpenseAllocations(formData.amount, doAllocations);
@@ -2673,7 +2705,7 @@ export function ExpenseManager({
         const editingApprovedExpense = editingExpense.approval_status === 'approved';
         const isAnalyticalAllocationOnlyEdit = Boolean(
           editingApprovedExpense &&
-          requiresDC &&
+          (requiresDC || rules.salesInvoice === 'show') &&
           Number(editingExpense.amount) === Number(expenseData.amount) &&
           editingExpense.expense_category === expenseData.expense_category &&
           editingExpense.expense_date === expenseData.expense_date &&
@@ -3280,12 +3312,19 @@ export function ExpenseManager({
     const rawAllocs = Array.isArray(expense.sales_order_allocations)
       ? expense.sales_order_allocations
       : [];
+    const siItems = extractSalesInvoiceAllocations(rawAllocs);
     const doItems = rawAllocs.filter(
-      (a: any) => a?.allocation_type === 'do_item' || !!a?.delivery_challan_item_id
+      (a: any) =>
+        !isSalesInvoiceAllocationLine(a) &&
+        (a?.allocation_type === 'do_item' || !!a?.delivery_challan_item_id)
     );
     const legacySoItems = rawAllocs.filter(
-      (a: any) => a?.allocation_type !== 'do_item' && !a?.delivery_challan_item_id
+      (a: any) =>
+        !isSalesInvoiceAllocationLine(a) &&
+        a?.allocation_type !== 'do_item' &&
+        !a?.delivery_challan_item_id
     );
+    setSalesInvoiceAllocations(siItems);
     setDoAllocations(doItems as DoProductAllocationLine[]);
     setSoAllocations(
       legacySoItems.map((a: SalesOrderAllocation) => ({
@@ -3771,6 +3810,7 @@ export function ExpenseManager({
     setBrokerItems([]);
     setSoAllocations([]);
     setDoAllocations([]);
+    setSalesInvoiceAllocations([]);
     setSelectedStaffId('');
     setSalaryAdvances([]);
     setSalaryCalculation(null);
@@ -6209,18 +6249,19 @@ export function ExpenseManager({
                     </FloatingField>
                     </>
                     {rules.salesInvoice === 'show' && (
-                      <FloatingField
-                        label="Linked Sales Invoice"
-                        span={3}
-                        filled={!!formData.linked_sales_invoice_id}
-                      >
-                        <SearchableSelect
-                          value={formData.linked_sales_invoice_id}
-                          onChange={(val) => handleSalesInvoiceSelect(val)}
-                          options={salesInvoiceOptions}
-                          placeholder="Search sales invoice..."
-                        />
-                      </FloatingField>
+                      <SalesInvoiceExpenseAllocator
+                        expenseAmount={Number(formData.amount || 0)}
+                        currency={expenseFormCurrency}
+                        allocations={salesInvoiceAllocations}
+                        onChange={({ allocations: nextAllocs }) => {
+                          setSalesInvoiceAllocations(nextAllocs);
+                          const singleSiId = resolveSingleHeaderInvoiceId(nextAllocs);
+                          setFormData((prev) => ({
+                            ...prev,
+                            linked_sales_invoice_id: singleSiId ?? '',
+                          }));
+                        }}
+                      />
                     )}
                     {rules.workingDays === 'show' && (
                       <FloatingField label="Working Days (for TER)" span={3} filled={!!workingDays}>

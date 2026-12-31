@@ -333,6 +333,34 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
     - `2026-10-30`: **`+25.000`** (`GRR-CN-26-0024`)
   - **`M014` historical cutoffs match `inventory_transactions` 100%:** `2026-06-30 = 18,500`, `2026-08-31 = 16,500`, `2026-09-30 = 5,000`, `2026-10-05 = 0`, `2026-10-08 = 175`, `2026-10-31 = 50`, `2026-11-30 = 25`, `2026-12-31 = 0`.
   - **Zero hardcoded IDs, zero production writes, zero applied migrations.**
+
+---
+
+## 17. P0 — Multiple Sales Invoice Expense Allocation Restored (2026-12-31)
+
+### A. Implementation Shipped
+- **Allocation engine:** `src/utils/salesInvoiceExpenseAllocation.ts` supporting `manual`, `per_kg_rate`, `proportional_qty`, and `proportional_value` modes (cent-exact remainder conservation), duplicate/negative/over-allocation/unbalanced guards, intentionally unallocated preservation, `resolveSingleHeaderInvoiceId()`, and `computeCommercialProfitability()` (separating `inventoryCogs`, `salesCommission`, `otherSellingExpenses`, `totalCommercialCost`, `grossProfit`, `contributionAfterSellingExpenses`, and margins).
+- **Compact UI:** `src/components/finance/SalesInvoiceExpenseAllocator.tsx` replacing the single-select `Linked Sales Invoice` dropdown in `src/components/finance/ExpenseManager.tsx` (`Invoice | Customer | Product | Qty | Invoice Rate | Commission/kg | Allocated Amount | Remove` + searchable picker + `Expense Total | Allocated Total | Remaining Amount`).
+- **Audited analytical save path:** Extended `isAnalyticalAllocationOnlyEdit` in `ExpenseManager.tsx` to include `rules.salesInvoice === 'show'`, routing approved `marketing_advertising` / sales commission edits through `update_finance_expense_analytical_allocation` without reposting GL journals or altering payment status.
+- **Unapplied SQL proposal:** `supabase/proposals/20261231_multi_invoice_expense_allocation.sql` (adds append-only `finance_expense_allocation_audit_log`, duplicate/negative/balance guards on `update_finance_expense_analytical_allocation`, and `public.get_sales_profitability_line_expense_breakdown(date, date)` separating `sales_commission` from `other_selling_expense` without double counting).
+
+### B. Read-Only Production Audit — All Historical Faizah / Marketing & Sales Commission Expenses
+| Voucher | Date | Amount (IDR) | `SI` | `DC` | `alloc_len` | Status / Note |
+| :--- | :--- | ---: | :---: | :---: | :---: | :--- |
+| `EXP/26/236` | `2026-06-24` | `2,957,626.00` | Y | Y | `0` | Linked via header SI+DC (`SAPJ 26-025`, Vitamin B6, Faizah) |
+| `EXP/26/237` | `2026-07-21` | `2,700,000.00` | Y | Y | `0` | Linked via header SI+DC (`SAPJ 26-030`, Diclofenac, Faizah) |
+| `EXP/26/238` | `2026-07-21` | `3,240,000.00` | Y | Y | `0` | Linked via header SI+DC (`SAPJ 26-032`, Diclofenac, Faizah) |
+| `EXP/26/239` | `2026-07-24` | `1,350,000.00` | Y | Y | `1` | Linked via header SI+DC + 1 allocation (`SAPJ 26-033`, Faizah) |
+| `EXP/26/240` | `2026-07-24` | `675,000.00` | Y | Y | `0` | Linked via header SI+DC (`SAPJ 26-034`, Diclofenac, Faizah) |
+| `EXP/26/226` | `2026-08-19` | `17,880,000.00` | Y | Y | `0` | Linked via header SI+DC (`SAPJ-26-035`) |
+| `EXP/26/223` | `2026-08-31` | `2,000,000.00` | N | N | `0` | General marketing (`ROSLINA for PBF`) — intentionally unallocated |
+| `EXP/26/403` | `2026-11-30` | `13,817,500.00` | N | Y | `0` | Indirectly linked via `DO-26-0055` → `SAPJ-26-054` (PT Rania, Faizah) |
+| `EXP/26/457` | `2026-12-31` | `9,270,893.00` | N | N | `0` | **Unlinked — pending owner approval of allocation split** (`SAPJ-26-065 = 2,908,750`, `SAPJ-26-068 = 4,072,250`, `SAPJ-26-069 = 1,745,250`, `SAPJ-26-073 = 544,643`) |
+
+*(Zero live historical records modified.)*
+
+### C. Local QA `EXP/26/457` Synthetic Proof (`BEGIN ... ROLLBACK`, Real Triggers Enabled)
+- **`EXP_457_QA_PROOF`:** `alen: 4`, `linked_sales_invoice_id: null`, `prof: { comm: '9270893.00', other: '0.00' }`, **`glUnchanged: true`**, **`stockUnchanged: true`**, `auditCnt1: 1`, **`dupBlocked: true`**, **`negBlocked: true`**, `profCleared: '0.00'`, `auditCnt2: 2` → **`ALL_EXP_457_MULTI_INVOICE_ASSERTIONS_PASSED`**.
     - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
     - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).
