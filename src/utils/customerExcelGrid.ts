@@ -334,6 +334,146 @@ export function computeVirtualWindow(params: {
   return { startIndex, endIndex, topPadding, bottomPadding, totalHeight };
 }
 
+export interface PendingCutSnapshot {
+  tsv: string;
+  cells: Array<{
+    rOff: number;
+    cOff: number;
+    rowId: string;
+    field: string;
+    prevValue: string;
+  }>;
+}
+
+/**
+ * Resolves a safe internal cut+paste plan.
+ *
+ * Guarantees:
+ * - Only consumes pendingCut when `pastedText` matches `pendingCut.tsv` verbatim
+ *   (external clipboard replacement cancels cut and never clears sources).
+ * - Never clears a source cell if its corresponding destination is protected,
+ *   out-of-bounds, or skipped.
+ * - Same-cell paste is a no-op (never clears or overwrites itself).
+ * - Separates same-row atomic moves from cross-row moves so callers can persist
+ *   all destination writes BEFORE clearing any cross-row source cells.
+ */
+export function resolveSafeCutPastePlan<T extends { id: string }>(params: {
+  rows: T[];
+  colKeys: string[];
+  anchor: CellCoord;
+  pastedText: string;
+  pendingCut: PendingCutSnapshot | null;
+  getValue: (row: T, field: string) => string | null;
+}): {
+  cutConsumed: boolean;
+  destinationPatches: CellPatch[];
+  sourceClearPatches: CellPatch[];
+  crossRowMove: boolean;
+  overwrittenCount: number;
+  skippedProtectedCount: number;
+  outOfBoundsCount: number;
+} {
+  const { rows, colKeys, anchor, pastedText, pendingCut, getValue } = params;
+  const matrix = parseTsvClipboard(pastedText);
+  if (!matrix.length) {
+    return {
+      cutConsumed: false,
+      destinationPatches: [],
+      sourceClearPatches: [],
+      crossRowMove: false,
+      overwrittenCount: 0,
+      skippedProtectedCount: 0,
+      outOfBoundsCount: 0,
+    };
+  }
+
+  const normalizeNl = (s: string) => s.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n$/, '');
+  const cutMatchesClipboard =
+    pendingCut !== null && normalizeNl(pendingCut.tsv) === normalizeNl(pastedText);
+
+  const destinationPatches: CellPatch[] = [];
+  const sourceClearPatches: CellPatch[] = [];
+  const destinationKeys = new Set<string>();
+  const destinationRowIds = new Set<string>();
+  let overwrittenCount = 0;
+  let skippedProtectedCount = 0;
+  let outOfBoundsCount = 0;
+
+  // Map validated destinations by (rOff, cOff)
+  const validDestByOffset = new Map<string, { rowId: string; field: string }>();
+
+  for (let rOff = 0; rOff < matrix.length; rOff++) {
+    const targetRowIdx = anchor.rowIndex + rOff;
+    if (targetRowIdx < 0 || targetRowIdx >= rows.length) {
+      outOfBoundsCount += matrix[rOff].length;
+      continue;
+    }
+    const row = rows[targetRowIdx];
+    const srcRow = matrix[rOff];
+
+    for (let cOff = 0; cOff < srcRow.length; cOff++) {
+      const targetColIdx = anchor.colIndex + cOff;
+      if (targetColIdx < 0 || targetColIdx >= colKeys.length) {
+        outOfBoundsCount++;
+        continue;
+      }
+      const field = colKeys[targetColIdx];
+      if (!isFieldEditable(field)) {
+        skippedProtectedCount++;
+        continue;
+      }
+      const rawNext = srcRow[cOff];
+      const nextValue = rawNext === '' ? null : rawNext;
+      const prevValue = getValue(row, field);
+      const cellKey = `${row.id}::${field}`;
+      validDestByOffset.set(`${rOff}::${cOff}`, { rowId: row.id, field });
+      destinationKeys.add(cellKey);
+      destinationRowIds.add(row.id);
+
+      if ((prevValue ?? null) === (nextValue ?? null)) continue;
+      if (prevValue !== null && prevValue !== '' && prevValue !== nextValue) {
+        overwrittenCount++;
+      }
+      destinationPatches.push({
+        rowId: row.id,
+        field,
+        prevValue: prevValue ?? null,
+        nextValue,
+      });
+    }
+  }
+
+  let crossRowMove = false;
+  if (cutMatchesClipboard && pendingCut) {
+    for (const src of pendingCut.cells) {
+      const dest = validDestByOffset.get(`${src.rOff}::${src.cOff}`);
+      // NEVER clear source if destination was protected, skipped, or out-of-bounds
+      if (!dest) continue;
+      // Same-cell paste: never clear itself!
+      if (dest.rowId === src.rowId && dest.field === src.field) continue;
+      // Skip if another destination write already targets this exact cell
+      if (destinationKeys.has(`${src.rowId}::${src.field}`)) continue;
+      if (dest.rowId !== src.rowId) crossRowMove = true;
+      sourceClearPatches.push({
+        rowId: src.rowId,
+        field: src.field,
+        prevValue: src.prevValue,
+        nextValue: null,
+      });
+    }
+  }
+
+  return {
+    cutConsumed: cutMatchesClipboard,
+    destinationPatches,
+    sourceClearPatches,
+    crossRowMove,
+    overwrittenCount,
+    skippedProtectedCount,
+    outOfBoundsCount,
+  };
+}
+
 /**
  * Preserves stable row order by customer ID across ordinary edits.
  * Rows not yet in `orderIds` (newly added rows) are placed at the start (or end).

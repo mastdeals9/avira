@@ -38,15 +38,15 @@ import {
   CellCoord,
   CellPatch,
   CellRange,
+  PendingCutSnapshot,
   UndoRedoStack,
-  computeBulkPastePatches,
   computeVirtualWindow,
   formatTsvClipboard,
   groupPatchesByRowId,
   isFieldEditable,
   normalizeCellRange,
   orderRowsByStableIds,
-  parseTsvClipboard,
+  resolveSafeCutPastePlan,
 } from '../../utils/customerExcelGrid';
 import { ColumnDef, CustomerExcelRecord, CustomerExcelRow } from './CustomerExcelCell';
 
@@ -201,8 +201,8 @@ export function CustomerDatabaseExcel({
   const [editorSeedValue, setEditorSeedValue] = useState('');
   const draggingRef = useRef(false);
 
-  // Internal clipboard marker so Cmd/Ctrl+X -> Cmd/Ctrl+V executes atomically
-  const internalCutRef = useRef<CellPatch[] | null>(null);
+  // Internal clipboard snapshot so Cmd/Ctrl+X -> Cmd/Ctrl+V verifies clipboard parity
+  const internalCutRef = useRef<PendingCutSnapshot | null>(null);
 
   // Undo/Redo stack
   const undoStackRef = useRef(new UndoRedoStack(100));
@@ -258,19 +258,52 @@ export function CustomerDatabaseExcel({
 
   const loadCustomers = useCallback(async () => {
     try {
-      const [contactsRes, assignmentsRes, userMap] = await Promise.all([
-        supabase.from('crm_contacts').select('*').order('company_name'),
-        supabase
-          .from('customer_assignments')
-          .select('crm_contact_id, sales_member_id, sales_team_members(name)')
-          .eq('is_active', true)
-          .not('crm_contact_id', 'is', null),
+      // Deterministic unlimited pagination (> 1,000 rows without silent truncation)
+      const fetchAllContacts = async () => {
+        const PAGE = 1000;
+        const all: any[] = [];
+        for (let offset = 0; ; offset += PAGE) {
+          const { data, error } = await supabase
+            .from('crm_contacts')
+            .select('*')
+            .order('company_name', { ascending: true })
+            .order('id', { ascending: true })
+            .range(offset, offset + PAGE - 1);
+          if (error) throw error;
+          if (!data || data.length === 0) break;
+          all.push(...data);
+          if (data.length < PAGE) break;
+        }
+        return all;
+      };
+
+      const fetchAllAssignments = async () => {
+        const PAGE = 1000;
+        const all: any[] = [];
+        for (let offset = 0; ; offset += PAGE) {
+          const { data, error } = await supabase
+            .from('customer_assignments')
+            .select('crm_contact_id, sales_member_id, sales_team_members(name)')
+            .eq('is_active', true)
+            .not('crm_contact_id', 'is', null)
+            .order('id', { ascending: true })
+            .range(offset, offset + PAGE - 1);
+          if (error) throw error;
+          if (!data || data.length === 0) break;
+          all.push(...data);
+          if (data.length < PAGE) break;
+        }
+        return all;
+      };
+
+      const [allContacts, allAssignments, userMap] = await Promise.all([
+        fetchAllContacts(),
+        fetchAllAssignments(),
         getUserDisplayMap(),
       ]);
-      if (contactsRes.error) throw contactsRes.error;
 
       const assignmentMap: Record<string, { names: string[]; ids: string[] }> = {};
-      (assignmentsRes.data || []).forEach((a: any) => {
+      allAssignments.forEach((a: any) => {
         if (a.crm_contact_id && a.sales_team_members?.name) {
           if (!assignmentMap[a.crm_contact_id]) assignmentMap[a.crm_contact_id] = { names: [], ids: [] };
           assignmentMap[a.crm_contact_id].names.push(a.sales_team_members.name);
@@ -278,7 +311,7 @@ export function CustomerDatabaseExcel({
         }
       });
 
-      const enriched: CustomerExcelRecord[] = (contactsRes.data || []).map((c: any) => {
+      const enriched: CustomerExcelRecord[] = allContacts.map((c: any) => {
         expectedUpdatedAtRef.current.set(c.id, c.updated_at || null);
         return {
           ...c,
@@ -335,6 +368,22 @@ export function CustomerDatabaseExcel({
     };
     window.addEventListener('mouseup', onUp);
     return () => window.removeEventListener('mouseup', onUp);
+  }, []);
+
+  // Navigation guard when unsaved, in-flight, or failed edits exist
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (
+        pendingPatchesRef.current.size > 0 ||
+        inFlightRowsRef.current.size > 0 ||
+        failedPatchesRef.current.size > 0
+      ) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, []);
 
   // Column resize listener
@@ -815,7 +864,7 @@ export function CustomerDatabaseExcel({
       if (!selectionRange) return;
       const { minRow, maxRow, minCol, maxCol } = normalizeCellRange(selectionRange);
       const matrix: string[][] = [];
-      const cutPatches: CellPatch[] = [];
+      const cutCells: PendingCutSnapshot['cells'] = [];
 
       for (let r = minRow; r <= maxRow; r++) {
         const row = filteredRef.current[r];
@@ -826,7 +875,13 @@ export function CustomerDatabaseExcel({
           const val = (row[field as keyof CustomerExcelRecord] as string) ?? '';
           line.push(val);
           if (isCut && isFieldEditable(field) && val !== '') {
-            cutPatches.push({ rowId: row.id, field, prevValue: val, nextValue: null });
+            cutCells.push({
+              rOff: r - minRow,
+              cOff: c - minCol,
+              rowId: row.id,
+              field,
+              prevValue: val,
+            });
           }
         }
         matrix.push(line);
@@ -836,13 +891,19 @@ export function CustomerDatabaseExcel({
       try {
         await navigator.clipboard.writeText(tsv);
       } catch {
-        // Fallback when clipboard API unavailable in headless contexts
+        // NEVER arm a pending cut if clipboard write failed
+        internalCutRef.current = null;
+        showToast({
+          type: 'warning',
+          title: 'Clipboard Unavailable',
+          message: 'Could not write to clipboard. Cut was cancelled to prevent data loss.',
+        });
+        return;
       }
 
-      if (isCut) {
-        // Defer clear until internal paste so Cut+Paste commits atomically as 1 step!
-        internalCutRef.current = cutPatches;
-        showToast({ type: 'info', title: 'Cut Ready', message: `${cutPatches.length} cell(s) ready to move.` });
+      if (isCut && cutCells.length > 0) {
+        internalCutRef.current = { tsv, cells: cutCells };
+        showToast({ type: 'info', title: 'Cut Ready', message: `${cutCells.length} cell(s) ready to move. Press Esc to cancel.` });
       } else {
         internalCutRef.current = null;
       }
@@ -853,40 +914,84 @@ export function CustomerDatabaseExcel({
   const handlePasteText = useCallback(
     async (text: string) => {
       if (!activeCell || !text) return;
-      const matrix = parseTsvClipboard(text);
-      if (!matrix.length) return;
+      const pendingCut = internalCutRef.current;
 
-      const { patches, overwrittenCount } = computeBulkPastePatches({
+      const plan = resolveSafeCutPastePlan({
         rows: filteredRef.current,
         colKeys: COL_KEYS,
         anchor: activeCell,
-        matrix,
+        pastedText: text,
+        pendingCut,
         getValue: (r, f) => ((r[f as keyof CustomerExcelRecord] as string) ?? null),
       });
 
-      const cutClear = internalCutRef.current || [];
+      // Always consume/cancel pending cut once inspected
       internalCutRef.current = null;
 
-      // Merge internal cut clears + paste writes atomically (destination wins if same cell)
-      const mergedMap = new Map<string, CellPatch>();
-      for (const p of cutClear) mergedMap.set(`${p.rowId}::${p.field}`, p);
-      for (const p of patches) mergedMap.set(`${p.rowId}::${p.field}`, p);
-      const finalPatches = Array.from(mergedMap.values());
-      if (!finalPatches.length) return;
+      if (plan.destinationPatches.length === 0) {
+        if (plan.skippedProtectedCount > 0 || plan.outOfBoundsCount > 0) {
+          showToast({
+            type: 'warning',
+            title: 'Paste Blocked',
+            message: 'Destination is protected or out of bounds. Source cells were preserved.',
+          });
+        }
+        return;
+      }
 
-      if (overwrittenCount >= 5) {
+      if (plan.overwrittenCount >= 5) {
         const confirmed = await showConfirm({
           title: 'Confirm Bulk Overwrite',
-          message: `This paste will overwrite ${overwrittenCount} existing non-empty cell(s). Continue?`,
+          message: `This paste will overwrite ${plan.overwrittenCount} existing non-empty cell(s). Continue?`,
           variant: 'danger',
           confirmLabel: 'Overwrite',
         });
         if (!confirmed) return;
       }
 
-      enqueuePatches(finalPatches, true, cutClear.length ? 'Cut & Paste' : 'Paste');
+      if (plan.crossRowMove && plan.sourceClearPatches.length > 0) {
+        // Two-phase safe cross-customer move:
+        // Phase 1: Save & CONFIRM all destination rows first!
+        const destGrouped = groupPatchesByRowId(plan.destinationPatches);
+        const destRowIds = Array.from(destGrouped.keys());
+        enqueuePatches(plan.destinationPatches, false);
+        if (flushTimerRef.current !== null) {
+          window.clearTimeout(flushTimerRef.current);
+          flushTimerRef.current = null;
+        }
+        await flushSaveQueue(false);
+
+        const anyDestFailed = destRowIds.some((id) => failedPatchesRef.current.has(id));
+        if (anyDestFailed) {
+          showToast({
+            type: 'error',
+            title: 'Move Incomplete — Sources Preserved',
+            message: 'Destination save failed or conflicted. Original source cells were NOT cleared.',
+          });
+          return;
+        }
+
+        // Phase 2: All destinations confirmed saved — now clear sources and record combined undo!
+        enqueuePatches(plan.sourceClearPatches, false);
+        undoStackRef.current.push({
+          label: 'Cross-Row Cut & Paste',
+          patches: [...plan.destinationPatches, ...plan.sourceClearPatches],
+        });
+        setUndoMeta({
+          canUndo: undoStackRef.current.canUndo(),
+          canRedo: undoStackRef.current.canRedo(),
+        });
+        return;
+      }
+
+      // Same-row atomic move or regular paste
+      enqueuePatches(
+        [...plan.destinationPatches, ...plan.sourceClearPatches],
+        true,
+        plan.cutConsumed && plan.sourceClearPatches.length ? 'Cut & Paste' : 'Paste',
+      );
     },
-    [activeCell, enqueuePatches],
+    [activeCell, enqueuePatches, flushSaveQueue],
   );
 
   const handleGridKeyDown = useCallback(
@@ -920,6 +1025,14 @@ export function CustomerDatabaseExcel({
       if (mod && e.key.toLowerCase() === 'x') {
         e.preventDefault();
         void handleCopyOrCut(true);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (internalCutRef.current) {
+          internalCutRef.current = null;
+          showToast({ type: 'info', title: 'Cut Cancelled', message: 'Pending cut cleared.' });
+        }
         return;
       }
 

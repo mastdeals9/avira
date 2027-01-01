@@ -9,6 +9,7 @@ import {
   isFieldEditable,
   orderRowsByStableIds,
   parseTsvClipboard,
+  resolveSafeCutPastePlan,
 } from '../src/utils/customerExcelGrid.ts';
 
 test('TSV clipboard preserves leading zeros, +62 phone numbers, emails, and quotes', () => {
@@ -118,4 +119,72 @@ test('100-row TSV paste generates accurate patches quickly', () => {
   assert.equal(res.patches.length, 200);
   assert.equal(res.overwrittenCount, 100);
   assert.ok(elapsed < 25, `100-row paste calc too slow: ${elapsed}ms`);
+});
+
+test('safe cut/paste NEVER clears source on clipboard replacement, protected dest, out-of-bounds, or same-cell', () => {
+  const rows = [
+    { id: 'r1', company_name: 'PT One', contact_person: '+6281200001111', mobile: null, updated_at: '2026-01-01' },
+    { id: 'r2', company_name: 'PT Two', contact_person: 'Buyer', mobile: null, updated_at: '2026-01-02' },
+  ];
+  const colKeys = ['company_name', 'contact_person', 'mobile', 'updated_at'];
+  const getValue = (r, f) => r[f] ?? null;
+
+  const pendingCut = {
+    tsv: '+6281200001111',
+    cells: [{ rOff: 0, cOff: 0, rowId: 'r1', field: 'contact_person', prevValue: '+6281200001111' }],
+  };
+
+  // 1. Clipboard replaced externally -> do NOT clear source
+  const replaced = resolveSafeCutPastePlan({
+    rows, colKeys, anchor: { rowIndex: 0, colIndex: 2 },
+    pastedText: 'OTHER_VALUE', pendingCut, getValue,
+  });
+  assert.equal(replaced.cutConsumed, false);
+  assert.equal(replaced.sourceClearPatches.length, 0);
+  assert.equal(replaced.destinationPatches[0].nextValue, 'OTHER_VALUE');
+
+  // 2. Destination is protected column (updated_at) -> do NOT clear source
+  const prot = resolveSafeCutPastePlan({
+    rows, colKeys, anchor: { rowIndex: 0, colIndex: 3 },
+    pastedText: '+6281200001111', pendingCut, getValue,
+  });
+  assert.equal(prot.skippedProtectedCount, 1);
+  assert.equal(prot.destinationPatches.length, 0);
+  assert.equal(prot.sourceClearPatches.length, 0);
+
+  // 3. Destination is out-of-bounds -> do NOT clear source
+  const oob = resolveSafeCutPastePlan({
+    rows, colKeys, anchor: { rowIndex: 5, colIndex: 2 },
+    pastedText: '+6281200001111', pendingCut, getValue,
+  });
+  assert.equal(oob.outOfBoundsCount, 1);
+  assert.equal(oob.sourceClearPatches.length, 0);
+
+  // 4. Same-cell paste -> no-op, never clear itself
+  const same = resolveSafeCutPastePlan({
+    rows, colKeys, anchor: { rowIndex: 0, colIndex: 1 },
+    pastedText: '+6281200001111', pendingCut, getValue,
+  });
+  assert.equal(same.destinationPatches.length, 0);
+  assert.equal(same.sourceClearPatches.length, 0);
+
+  // 5. Same-row move (Contact Person -> Mobile) -> atomic, crossRowMove = false
+  const sameRow = resolveSafeCutPastePlan({
+    rows, colKeys, anchor: { rowIndex: 0, colIndex: 2 },
+    pastedText: '+6281200001111', pendingCut, getValue,
+  });
+  assert.equal(sameRow.cutConsumed, true);
+  assert.equal(sameRow.crossRowMove, false);
+  assert.equal(sameRow.destinationPatches.length, 1);
+  assert.equal(sameRow.sourceClearPatches.length, 1);
+
+  // 6. Cross-row move (r1 Contact Person -> r2 Mobile) -> crossRowMove = true (two-phase save)
+  const crossRow = resolveSafeCutPastePlan({
+    rows, colKeys, anchor: { rowIndex: 1, colIndex: 2 },
+    pastedText: '+6281200001111', pendingCut, getValue,
+  });
+  assert.equal(crossRow.cutConsumed, true);
+  assert.equal(crossRow.crossRowMove, true);
+  assert.equal(crossRow.destinationPatches[0].rowId, 'r2');
+  assert.equal(crossRow.sourceClearPatches[0].rowId, 'r1');
 });
