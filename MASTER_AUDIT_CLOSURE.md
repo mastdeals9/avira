@@ -446,3 +446,36 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 3. **Import Regulatory Rules:** Pharmacist review/approval of `16` `under_review` rows in `import_regulatory_rules` and `62` `pending_review` OCR extractions.
 4. **Customer Master:** Name-variant deduplication policy & decision on inactive synthetic customer `e2e-customer-TEST-1780479381949`.
 5. **Paused Reconciliation:** Historical bank, AP, and COGS reconciliation remains paused pending business bank reconciliation.
+
+---
+
+## 11. Final Finance Architecture, Reliability & Release Closure (2027-01-01)
+
+### A. Verified Deployed Migrations (Read-Only Confirmed — DO NOT Reapply)
+| Production Version | Name | Repo File | Status |
+| :--- | :--- | :--- | :--- |
+| `20261230165606` | `fix_inventory_operational_physical_ledger` | `supabase/migrations/20261230165606_fix_inventory_operational_physical_ledger.sql` | APPLIED & SYNCED |
+| `20261230165623` | `finance_planning_modules` | `supabase/migrations/20261230165623_finance_planning_modules.sql` | APPLIED & SYNCED |
+| `20261231160216` | `multi_invoice_expense_allocation` | `supabase/migrations/20261231160216_multi_invoice_expense_allocation.sql` | APPLIED & SYNCED |
+| `20270101064147` | `unify_canonical_sales_expense_allocation` | `supabase/migrations/20270101064147_unify_canonical_sales_expense_allocation.sql` | APPLIED & SYNCED |
+
+### B. Unapplied Proposal Ready for Separate Owner Approval
+- `supabase/proposals/20270101_add_finance_expenses_ppn_inclusive.sql`:
+  - Adds `public.finance_expenses.ppn_inclusive boolean NOT NULL DEFAULT false`.
+  - Updates `private.save_finance_expense_impl_170836` (`INSERT` defaults `false`; `UPDATE` preserves existing value when omitted/null).
+  - Updates `private.edit_approved_finance_expense_atomic_impl_181265` (`UPDATE` preserves `v_exp.ppn_inclusive` when omitted/null).
+  - Verified in local Docker Postgres (`127.0.0.1:54322`) and authenticated Playwright round-trip (`EXP/26/441`: Gross `405,150` → Base `365,000` + PPN `40,150` + Bank Charges `3,000` = Settlement `408,150`; `0%` rate preserved; manual PPN `40,100` → Base `365,050`; active JE count `1`, `DR === CR === 408,150`; hard reload preserved `− Included`). **NOT deployed to production.**
+
+### C. Live Production Read-Only Integrity Snapshot (2027-01-01)
+- **Active Posted Journals:** `3,154` | **Unbalanced:** `0` | **Debit === Credit:** `Rp 61,965,400,970.21` (`diff = Rp 0.00`).
+- **Accounting Periods:** `24` (`2025-01-01` → `2026-12-31`), all `open` (zero auto-locking).
+- **PPN Column Status:** `ppn_inclusive` confirmed absent in production (`f`); historical rows remain untouched.
+
+### D. Month-End Review (No Locking)
+- Renamed `Month-End Close` → **`Month-End Review`** in `src/components/finance/planning/FinancePlanningSuite.tsx` (`Review Required` badge on live-signature invalidation, `Reviewed` status, explicit non-locking description). Never auto-locks periods or blocks authorized historical corrections.
+
+### E. Local Verification Proofs (Docker Postgres `127.0.0.1:54322`)
+- **5,200-line deterministic pagination:** `PAGINATION_5200_PASSED: seen=5200, distinct=5200, dr=2600000.00, cr=2600000.00`.
+- **Permission guard:** `PERMISSION_GUARD_PASSED: sales_blocked_from_save_finance_expense=true`.
+- **PPN inclusive/exclusive RPC + GL:** `ALL_LOCAL_DB_PPN_TESTS_PASSED` (`default_false=true`, `441_base=365000`, `441_ppn=40150`, `bc=3000`, `je_dr_cr=408150`, `zero_rate_preserved=true`, `omit_preserved_draft=true`, `omit_preserved_approved=true`, `manual_incl_sum=405150`, `active_je_count=1`).
+- **Cross-period profitability conservation (deployed `20270101064147`):** Verified read-only across all `131` 2026 production lines (`annual_comm = 42,620,126.00 === sum_monthly_comm`, `annual_other = 37,836,463.00 === sum_monthly_other`).

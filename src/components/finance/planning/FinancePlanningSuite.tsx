@@ -572,7 +572,7 @@ export function FinancePlanningSuite() {
     { id: 'prepaids_accruals', label: 'Prepaids & Accruals', icon: CalendarCheck2 },
     { id: 'budget', label: 'Budget vs Actual', icon: TrendingUp },
     { id: 'forecast', label: 'Cash Forecast', icon: FileSpreadsheet },
-    { id: 'close', label: 'Month-End Close', icon: CheckCircle2 },
+    { id: 'close', label: 'Month-End Review', icon: CheckCircle2 },
   ];
 
   return (
@@ -1222,22 +1222,22 @@ export function FinancePlanningSuite() {
         </div>
       )}
 
-      {/* TAB 5: Month-End Close Checklist */}
+      {/* TAB 5: Month-End Review Checklist (Optional, No Locking) */}
       {subTab === 'close' && (
         <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
           <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between gap-2 flex-wrap">
             <div>
-              <h3 className="text-xs font-semibold text-gray-800">Month-End Close Sign-Off Checklist ({period})</h3>
+              <h3 className="text-xs font-semibold text-gray-800">Month-End Review Checklist ({period})</h3>
               <p className="text-[11px] text-gray-500">
-                Bound to live underlying DB signatures (`journal_entries`, `bank_statement_lines`, `sales_invoices`, `purchase_invoices`, `inventory_transactions`, `tax_periods`). Never auto-locks periods.
+                Optional financial health &amp; review dashboard bound to live DB signatures (`journal_entries`, `bank_statement_lines`, `sales_invoices`, `purchase_invoices`, `inventory_transactions`, `tax_periods`). Never auto-locks periods or blocks authorized historical corrections.
               </p>
             </div>
             <div className="flex items-center gap-2 text-xs">
               <FinanceBadge status={closeSummary.readyForOwnerReview ? 'approved' : 'pending'}>
-                {closeSummary.signedOff} / {closeSummary.total} Signed Off
+                {closeSummary.signedOff} / {closeSummary.total} Reviewed
               </FinanceBadge>
               {closeSummary.invalidated > 0 && (
-                <FinanceBadge status="rejected">{closeSummary.invalidated} Invalidated</FinanceBadge>
+                <FinanceBadge status="rejected">{closeSummary.invalidated} Review Required</FinanceBadge>
               )}
             </div>
           </div>
@@ -1268,7 +1268,7 @@ export function FinancePlanningSuite() {
                     </td>
                     <td className="px-2.5 py-1.5 whitespace-nowrap">
                       <FinanceBadge status={item.status === 'signed_off' ? 'approved' : item.status === 'invalidated' ? 'rejected' : 'pending'}>
-                        {item.status.replace('_', ' ')}
+                        {item.status === 'invalidated' ? 'review required' : item.status === 'signed_off' ? 'reviewed' : item.status.replace('_', ' ')}
                       </FinanceBadge>
                     </td>
                     <td className="px-2.5 py-1.5">
