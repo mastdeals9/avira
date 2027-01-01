@@ -14,6 +14,7 @@ export interface FinanceExpensePayload {
   payment_method?: string | null;
   bank_account_id?: string | null;
   payment_reference?: string | null;
+  ppn_inclusive?: boolean;
   approval_status?: string;
   created_by?: string;
   [key: string]: unknown;

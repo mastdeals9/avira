@@ -22,6 +22,33 @@ export interface PpnSplitResult {
 const roundIdr = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
 
 /**
+ * Nullish-safe PPN rate resolver.
+ * Explicit 0% MUST remain 0% (never use `rate || 11`).
+ */
+export function resolvePpnRate(
+  rate: number | null | undefined,
+  fallback = 11,
+): number {
+  if (rate === null || rate === undefined) return fallback;
+  const n = Number(rate);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return n;
+}
+
+/**
+ * Reconstructs the visible gross amount for a saved inclusive expense from
+ * its canonical base amount and positive PPN amount.
+ */
+export function deriveInclusiveGross(
+  baseAmount: number | null | undefined,
+  ppnAmount: number | null | undefined,
+): number {
+  const base = Math.max(0, Number(baseAmount) || 0);
+  const ppn = Math.max(0, Number(ppnAmount) || 0);
+  return roundIdr(base + ppn);
+}
+
+/**
  * Computes `{ baseAmount, ppnAmount }` from an entered amount and rate (%).
  *
  * Example (EXP/26/441):
