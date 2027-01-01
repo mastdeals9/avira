@@ -330,7 +330,9 @@ async function fetchReport(id: ReportId, startDate: string, endDate: string): Pr
       });
       return rows.map(r => ({
         'Period':           formatFinancePeriod(Number(r.fiscal_year), Number(r.period_month)),
-        'PPh Type':         r.tax_type as string,
+        'PPh Type':         r.tax_type === 'PPh_Unifikasi'
+          ? 'Internal Consolidated PPh Summary (Do Not Sum With Individual Types)'
+          : (r.tax_type as string),
         'PPh Total (Rp)':   Number(r.pph_total ?? 0),
         'Actual Payment (Rp)': Number(r.pph_paid_total ?? 0),
         'Outstanding (Rp)': Number(r.pph_outstanding ?? 0),

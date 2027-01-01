@@ -51,7 +51,15 @@ export function TaxComplianceDashboardCards({ variant = 'grid' }: Props) {
       // paid/closed, but settlement (Tax Payment or a reconciled PIB expense)
       // can drive outstanding_amount to 0 first — so gate on a real balance.
       const ppnDueSoon = outRows.filter(r => Number(r.outstanding_amount ?? 0) > 0.01 && r.tax_type === 'PPN' && r.payment_due_date && r.payment_due_date <= in7);
-      const pphOverdue = outRows.filter(r => Number(r.outstanding_amount ?? 0) > 0.01 && r.tax_type !== 'PPN' && r.payment_due_date && r.payment_due_date < today);
+      // Exclude internal consolidated PPh_Unifikasi row to avoid double-counting sibling individual PPh types
+      const pphOverdue = outRows.filter(
+        r =>
+          Number(r.outstanding_amount ?? 0) > 0.01 &&
+          r.tax_type !== 'PPN' &&
+          r.tax_type !== 'PPh_Unifikasi' &&
+          r.payment_due_date &&
+          r.payment_due_date < today
+      );
 
       // Missing faktur across all open PPN periods
       const { data: status } = await supabase
