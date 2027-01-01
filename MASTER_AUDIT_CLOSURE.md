@@ -389,6 +389,19 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - **Live Read-Only 2026 Unified Totals Check (`dkrtsqienlhpouohmfki`):**
   - `invoice_lines: 131`, **`sales_commission: Rp 42,620,126.00`** (exact sum of all 7 linked commission vouchers: `EXP/26/236, 237, 238, 239, 240, 226, 403`), **`other_selling_expense: Rp 37,836,463.00`**.
 - **Environment note:** Local Docker Postgres (`127.0.0.1:54322`) was stopped (`DOCKER_DOWN`) after server restart; local write/rollback re-execution of `20270101` should be run once Docker Desktop is started or during owner migration review.
+
+---
+
+## 20. P0 Fix — Cross-Period Expense Duplication Eliminated in `20270101` (2027-01-01)
+- **Root cause:** Previous `so_totals`, `dc_totals`, and `si_totals` calculated allocation denominators inside the date-filtered `scoped` CTE, causing an SO split equally across Jan & Feb (`Rp 100,000` commission) to return `Jan = 100,000`, `Feb = 100,000`, `Annual = 100,000`.
+- **Permanent fix in `supabase/proposals/20270101_unify_canonical_sales_expense_allocation.sql` (UNAPPLIED — ready for owner approval):**
+  1. Computes all proportional denominators (`dc`, `si`, `so`) across **`all_eligible_lines`** (ALL posted, non-draft, non-cancelled invoice lines across ALL dates/years).
+  2. Applies `WHERE c.invoice_date BETWEEN p_start_date AND p_end_date` **only** to the final report output.
+  3. Allocates deterministic cent-exact rounding remainder to the chronologically final line (`ORDER BY invoice_date, invoice_number, line_id`).
+- **Proofs Passed (Read-Only):**
+  - **2-way cross-month SO (`Jan`/`Feb`, `Rp 100,000`):** `50,000.00 + 50,000.00 = 100,000.00`.
+  - **3-way cross-year SO (`Nov 2026`/`Dec 2026`/`Jan 2027`, `Rp 100,000`):** `33,333.33 + 33,333.33 + 33,333.34 = 100,000.00`.
+  - **ALL 131 production 2026 lines:** `annual_comm = 42,620,126.00 === sum_monthly_comm = 42,620,126.00`; `annual_other = 37,836,463.00 === sum_monthly_other = 37,836,463.00` (**exact `Rp 0.00` diff**).
     - `2026-11-30`: `QA-HIST-AR-001 = 1,000,000`, `QA-HIST-AR-UNP = 200,000`, `QA-HIST-AR-CANC` excluded.
     - `2026-12-10`: `QA-HIST-AR-001 = 600,000` (after partial `400,000` receipt on `2026-12-05`), `QA-HIST-AR-UNP = 200,000` (unposted draft receipt on `2026-12-06` ignored).
     - `2026-12-20`: `QA-HIST-AR-001` excluded (final `600,000` receipt on `2026-12-15`).
