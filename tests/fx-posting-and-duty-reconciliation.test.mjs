@@ -1,3 +1,4 @@
+import { createLocalPgClient } from './helpers/localQaDb.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,11 +9,10 @@ const MIGRATION_CLOSURE = 'supabase/migrations/20261130040000_final_production_a
 const MIGRATION_FX_DUTY = 'supabase/migrations/20261130050000_fx_posting_and_duty_adjustment_reconciliation.sql';
 
 test('FX PI posting without BCA_SELL & deterministic BM duty adjustment edge cases (ROLLBACK-safe)', async () => {
-  assert.ok(process.env.SUPABASE_DB_URL, 'SUPABASE_DB_URL must be set');
   const sqlClosure = fs.readFileSync(MIGRATION_CLOSURE, 'utf8');
   const sqlFxDuty = fs.readFileSync(MIGRATION_FX_DUTY, 'utf8');
 
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
 
   try {
@@ -272,7 +272,7 @@ test('Canonical save_purchase_invoice_with_receiving_details() FX & PO save-path
   const sqlFxDuty = fs.readFileSync(MIGRATION_FX_DUTY, 'utf8');
   const sqlCanonical = fs.readFileSync(MIGRATION_CANONICAL_SAVE, 'utf8');
 
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
 
   try {

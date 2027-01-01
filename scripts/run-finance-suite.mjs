@@ -56,6 +56,8 @@ const dbFiles = allFiles.filter((f) => !EPHEMERAL_54329.has(f) && isDbTest(f));
 
 const passed = [];
 const failed = [];
+const skippedFiles = [];
+let totalSkippedTests = 0;
 
 function runFile(f, timeoutMs = 15000) {
   return new Promise((resolve) => {
@@ -67,9 +69,19 @@ function runFile(f, timeoutMs = 15000) {
     child.stderr.on('data', (d) => { err += d; });
     child.on('close', (code, sig) => {
       clearTimeout(timer);
-      if (code === 0) passed.push(f);
-      else {
-        const lines = (out + '\n' + err).split('\n').map((l) => l.trim()).filter(Boolean);
+      const combined = out + '\n' + err;
+      const skipMatch = combined.match(/^# skipped (\d+)/m) || combined.match(/^ℹ skipped (\d+)/m);
+      const skipCount = skipMatch ? Number(skipMatch[1]) : 0;
+      if (skipCount > 0) {
+        totalSkippedTests += skipCount;
+        skippedFiles.push({ file: f, skippedTests: skipCount });
+      }
+      if (code === 0 && skipCount === 0) {
+        passed.push(f);
+      } else if (code === 0 && skipCount > 0) {
+        failed.push({ file: f, reason: `${skipCount} skipped test(s) — skipped tests are NOT counted as passes`, category: 'skipped' });
+      } else {
+        const lines = combined.split('\n').map((l) => l.trim()).filter(Boolean);
         const msg =
           lines.find((l) => /^error:\s*['"]/i.test(l)) ||
           lines.find((l) => /(ECONNREFUSED|SUPABASE_DB_URL|permission denied|must be owner|Cannot read properties|does not exist|AssertionError|timeout)/i.test(l)) ||
@@ -116,10 +128,15 @@ const report = {
   directPass: passed.length,
   ephemeralPgPass: ephemPassed,
   effectivePass: passed.length + ephemPassed,
+  skippedFileCount: skippedFiles.length,
+  skippedTestCount: totalSkippedTests,
+  skippedFiles,
   unresolvedCount: failed.length,
   failed: failed.sort((a, b) => a.file.localeCompare(b.file)),
 };
 
 fs.writeFileSync('reports/finance-failure-report.json', JSON.stringify(report, null, 2));
-console.log(`FINANCE_SUITE: TOTAL=${report.total} PASS=${report.effectivePass} (${report.directPass} direct + ${report.ephemeralPgPass} ephemeral) FAIL=${report.unresolvedCount}`);
+console.log(
+  `FINANCE_SUITE: TOTAL=${report.total} PASS=${report.effectivePass} (${report.directPass} direct + ${report.ephemeralPgPass} ephemeral) SKIPPED_FILES=${report.skippedFileCount} (SKIPPED_TESTS=${report.skippedTestCount}) FAIL=${report.unresolvedCount}`,
+);
 process.exit(report.unresolvedCount === 0 ? 0 : 1);

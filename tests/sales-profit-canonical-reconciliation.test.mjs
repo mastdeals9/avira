@@ -1,3 +1,4 @@
+import { createLocalPgClient } from './helpers/localQaDb.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,10 +8,9 @@ const { Client } = pg;
 const MIG_RECON = 'supabase/migrations/20261130070000_canonical_sales_profit_reconciliation.sql';
 
 test('Sales Profit Canonical Reconciliation: 20-30 Nov 2026 & invariants (ROLLBACK-safe)', async () => {
-  assert.ok(process.env.SUPABASE_DB_URL, 'SUPABASE_DB_URL must be set');
   const sqlRecon = fs.readFileSync(MIG_RECON, 'utf8');
 
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
 
   try {
@@ -103,7 +103,7 @@ test('20261130140000 inventory_gl_prior_offset reconciles JE2611-0524 Rp 258,429
     'supabase/migrations/20261130140000_reconcile_je2611_0524_prior_gl_offset_and_fifo_json.sql',
     'utf8'
   );
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
 
   try {
@@ -178,7 +178,7 @@ test('Total-row margin & Excel summary parity helpers work across filtered/zero/
 
 test('Historical period (Apr 2026), later-posted true-up flowback, and custom ranges reconcile dynamically', async () => {
   const sqlRecon = fs.readFileSync(MIG_RECON, 'utf8');
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
 
   try {
@@ -230,7 +230,7 @@ test('20261130140000 inventory_gl_prior_offset reconciles JE2611-0524 Rp 258,429
     'supabase/migrations/20261130140000_reconcile_je2611_0524_prior_gl_offset_and_fifo_json.sql',
     'utf8'
   );
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
 
   try {
@@ -280,7 +280,7 @@ test('20261130080000 landed_cost_reclass_allocations reconciles JE2611-0522/0534
     'supabase/migrations/20261130080000_landed_cost_reclass_allocations.sql',
     'utf8'
   );
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
 
   try {
@@ -332,7 +332,7 @@ test('20261130140000 inventory_gl_prior_offset reconciles JE2611-0524 Rp 258,429
     'supabase/migrations/20261130140000_reconcile_je2611_0524_prior_gl_offset_and_fifo_json.sql',
     'utf8'
   );
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
 
   try {
@@ -382,7 +382,7 @@ test('20261130150000 get_inventory_valuation_as_of reconstructs historical stock
     'supabase/migrations/20261130150000_fix_historical_inventory_valuation_as_of.sql',
     'utf8'
   );
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
 
   try {
@@ -455,7 +455,7 @@ test('20261130150000 get_inventory_valuation_as_of reconstructs historical stock
 
 
 test('20261130160000 & 20261130170000 permanent linked cost, locked-batch propagation, PC-202606-013 & PC-202607-043 reconciliation', async () => {
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
 
   try {
@@ -539,7 +539,7 @@ test('20261130180000 14 historical month-ends, Aug 2026 bridge, SAPJ-005/SAPJ-26
     'supabase/migrations/20261130180000_align_post_date_cost_adj_to_receipt_date.sql',
     'utf8'
   );
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
 
   try {
@@ -625,7 +625,7 @@ test('20261130190000 get_inventory_reconciliation_as_of dynamically computes tim
     'supabase/migrations/20261130190000_dynamic_inventory_timing_and_bridge_reconciliation.sql',
     'utf8'
   );
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
   try {
     await c.query('BEGIN');
@@ -665,7 +665,7 @@ test('20261130195000 LC-value weighting & finance_adjustment eliminate Sep 2025 
     'supabase/migrations/20261130195000_refine_source_date_weights_and_reconciliation.sql',
     'utf8'
   );
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
   try {
     await c.query('BEGIN');

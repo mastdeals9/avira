@@ -13,7 +13,9 @@ INSERT INTO public.chart_of_accounts (code, name, account_type, is_active, is_he
 VALUES
   ('1310', 'Loans Receivable - Related Party', 'asset', true, false),
   ('2105', 'Director Loan Payable', 'liability', true, false),
-  ('2210', 'Bank Loans Payable', 'liability', true, false)
+  ('2210', 'Bank Loans Payable', 'liability', true, false),
+  ('1155', 'Prepaid Import PPh 22', 'asset', true, false),
+  ('5110', 'Import Duty & BM Expense', 'expense', true, false)
 ON CONFLICT (code) DO NOTHING;
 
 INSERT INTO public.expense_categories (category_key, name, category_type, tax_behavior, coa_account_id, is_active, is_posting_category)
@@ -24,6 +26,29 @@ ON CONFLICT (category_key) DO NOTHING;
 INSERT INTO public.expense_categories (category_key, name, category_type, tax_behavior, coa_account_id, is_active, is_posting_category)
 SELECT 'electricity', 'Electricity', 'admin', 'standard', id, true, true
 FROM public.chart_of_accounts WHERE code = '6400'
+ON CONFLICT (category_key) DO NOTHING;
+
+-- Import & landed-cost expense categories required by local QA regression tests
+INSERT INTO public.expense_categories (category_key, name, category_type, tax_behavior, coa_account_id, is_active, is_posting_category)
+SELECT v.k, v.n, 'import', 'standard', (SELECT id FROM public.chart_of_accounts WHERE code = '1130' LIMIT 1), true, true
+FROM (VALUES
+  ('freight_import', 'Freight Import'),
+  ('loading_import', 'Loading Import'),
+  ('import_broker', 'Import Broker'),
+  ('bpom_ski_fees', 'BPOM / SKI Fees'),
+  ('pib_import', 'PIB Import'),
+  ('clearing_forwarding', 'Clearing & Forwarding'),
+  ('port_charges', 'Port Charges'),
+  ('transport_import', 'Transport Import')
+) AS v(k, n)
+ON CONFLICT (category_key) DO NOTHING;
+
+-- PIB import accounting component mappings used by auto_post_expense_accounting()
+INSERT INTO public.expense_categories (category_key, name, category_type, tax_behavior, coa_account_id, is_active, is_posting_category)
+VALUES
+  ('duty_customs', 'Import Duty & Customs', 'import', 'exempt', (SELECT id FROM public.chart_of_accounts WHERE code = '5200' LIMIT 1), true, true),
+  ('ppn_import', 'PPN Import (Input VAT)', 'import', 'exempt', (SELECT id FROM public.chart_of_accounts WHERE code = '1150' LIMIT 1), true, true),
+  ('pph_import', 'Prepaid PPh 22 Import', 'import', 'exempt', (SELECT id FROM public.chart_of_accounts WHERE code = '1155' LIMIT 1), true, true)
 ON CONFLICT (category_key) DO NOTHING;
 
 DO $$

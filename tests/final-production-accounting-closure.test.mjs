@@ -1,3 +1,4 @@
+import { createLocalPgClient } from './helpers/localQaDb.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,7 +8,7 @@ const { Client } = pg;
 const MIGRATION_PATH = 'supabase/migrations/20261130040000_final_production_accounting_closure.sql';
 
 async function withRollbackClient(fn) {
-  const client = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const client = createLocalPgClient();
   await client.connect();
   try {
     await client.query('BEGIN');
@@ -23,11 +24,10 @@ async function withRollbackClient(fn) {
 }
 
 test('Closure migration applies cleanly and fixes Sections 2, 3, 4, 5 inside ROLLBACK', async () => {
-  assert.ok(process.env.SUPABASE_DB_URL, 'SUPABASE_DB_URL must be set');
   const migSql = fs.readFileSync(MIGRATION_PATH, 'utf8');
 
   // Snapshot views before applying migration
-  const preClient = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const preClient = createLocalPgClient();
   await preClient.connect();
   const beforeStatus = (await preClient.query('SELECT * FROM vw_tax_period_status ORDER BY id')).rows;
   const beforeOut = (await preClient.query('SELECT * FROM vw_outstanding_tax ORDER BY tax_period_id')).rows;
@@ -157,7 +157,7 @@ test('Closure migration applies cleanly and fixes Sections 2, 3, 4, 5 inside ROL
 });
 
 test('Live production ledger & closure invariants hold (read-only)', async () => {
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
   try {
     const {

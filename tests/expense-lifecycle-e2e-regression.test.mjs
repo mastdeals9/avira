@@ -1,3 +1,4 @@
+import { createLocalPgClient } from './helpers/localQaDb.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,10 +8,9 @@ const { Client } = pg;
 const MIGRATION_PATH = 'supabase/migrations/20261130040000_final_production_accounting_closure.sql';
 
 test('End-to-End Dynamic Expense Lifecycle: 13 Mandatory Regression Scenarios (ROLLBACK-safe)', async () => {
-  assert.ok(process.env.SUPABASE_DB_URL, 'SUPABASE_DB_URL must be set');
   const migSql = fs.readFileSync(MIGRATION_PATH, 'utf8');
 
-  const c = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  const c = createLocalPgClient();
   await c.connect();
   const reconciliations = [];
 

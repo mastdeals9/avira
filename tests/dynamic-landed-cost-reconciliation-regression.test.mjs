@@ -55,7 +55,8 @@ DECLARE
   v_auth_cogs numeric;
 BEGIN
   -- Setup: Accounts & Profile
-  SELECT id INTO v_user_id FROM public.user_profiles WHERE is_active = true LIMIT 1;
+  SELECT id INTO v_user_id FROM public.user_profiles WHERE is_active = true AND role = 'admin' LIMIT 1;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user_id::text, 'role', 'authenticated')::text, true);
   SELECT id INTO v_cust_id FROM public.customers LIMIT 1;
   SELECT id INTO v_supplier_id FROM public.suppliers LIMIT 1;
   SELECT id INTO v_cogs_acc_id FROM public.chart_of_accounts WHERE code = '5100' LIMIT 1;
@@ -66,6 +67,17 @@ BEGIN
   END IF;
 
   PERFORM set_config('app.canonical_stock_engine', 'on', true);
+
+  -- Ensure an open accounting period covers CURRENT_DATE inside this rolled-back test
+  INSERT INTO public.accounting_periods (fiscal_year, period_month, start_date, end_date, status)
+  SELECT EXTRACT(YEAR FROM CURRENT_DATE)::int, EXTRACT(MONTH FROM CURRENT_DATE)::int,
+         DATE_TRUNC('month', CURRENT_DATE)::date,
+         (DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month - 1 day')::date,
+         'open'
+  WHERE NOT EXISTS (
+    SELECT 1 FROM public.accounting_periods
+    WHERE CURRENT_DATE BETWEEN start_date AND end_date
+  );
 
   -- 1. Create a Test Product
   INSERT INTO public.products (product_name, product_code, category, unit, is_active)
@@ -121,7 +133,7 @@ BEGIN
   VALUES (v_inv_partial_id, v_prod_id, v_batch_partial_id, v_dci_partial_id, 500, 150000, 100000, 50000000)
   RETURNING id INTO v_item_partial_id;
 
-  -- Initial COGS Journal for Partial Invoice: 50,000,000
+  -- Keep journal_entry_id clean on COGS-only test header (post_sales_invoice_journal validates sales_invoice reference match)
   INSERT INTO public.journal_entries (entry_number, entry_date, source_module, reference_id, reference_number, description, total_debit, total_credit, is_posted)
   VALUES ('JE-TEST-INIT-PARTIAL', CURRENT_DATE - INTERVAL '60 days', 'sales_invoice_cogs', v_inv_partial_id, 'TEST-INV-PARTIAL-01', 'Initial COGS Partial', 50000000, 50000000, true)
   RETURNING id INTO v_init_je_id;
@@ -129,8 +141,6 @@ BEGIN
   INSERT INTO public.journal_entry_lines (journal_entry_id, line_number, account_id, debit, credit, sales_invoice_item_id, batch_id, customer_id)
   VALUES (v_init_je_id, 1, v_cogs_acc_id, 50000000, 0, v_item_partial_id, v_batch_partial_id, v_cust_id),
          (v_init_je_id, 2, v_inv_acc_id, 0, 50000000, v_item_partial_id, v_batch_partial_id, v_cust_id);
-
-  UPDATE public.sales_invoices SET journal_entry_id = v_init_je_id WHERE id = v_inv_partial_id;
 
   -- Invoice for Full Sale: 1000 kg @ Rp 100,000 initial cost = Rp 100,000,000 COGS
   INSERT INTO public.sales_invoices (invoice_number, invoice_date, customer_id, total_amount, subtotal, tax_amount, payment_status, is_draft, created_by)
@@ -148,8 +158,6 @@ BEGIN
   INSERT INTO public.journal_entry_lines (journal_entry_id, line_number, account_id, debit, credit, sales_invoice_item_id, batch_id, customer_id)
   VALUES (v_init_je_id, 1, v_cogs_acc_id, 100000000, 0, v_item_full_id, v_batch_full_id, v_cust_id),
          (v_init_je_id, 2, v_inv_acc_id, 0, 100000000, v_item_full_id, v_batch_full_id, v_cust_id);
-
-  UPDATE public.sales_invoices SET journal_entry_id = v_init_je_id WHERE id = v_inv_full_id;
 
   -----------------------------------------------------------------------------
   -- TEST A, B, C: Insert late clearing expense (30,000,000 IDR) to container

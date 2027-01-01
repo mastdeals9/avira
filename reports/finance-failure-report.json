@@ -1,18 +1,117 @@
 {
-  "generatedAt": "2027-01-01T17:57:49.442Z",
+  "generatedAt": "2027-01-01T18:06:46.123Z",
   "total": 200,
   "staticCount": 108,
   "dbCount": 86,
   "ephemeralPgCount": 6,
-  "directPass": 165,
+  "directPass": 151,
   "ephemeralPgPass": 6,
-  "effectivePass": 171,
-  "unresolvedCount": 29,
+  "effectivePass": 157,
+  "skippedFileCount": 20,
+  "skippedTestCount": 44,
+  "skippedFiles": [
+    {
+      "file": "tests/accounting-integrity-and-recurrence-prevention.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/bank-reconciliation-import.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/bank-transaction-relink.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/canonical-integrity-reconciliation.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/costing_and_profitability_audit.test.mjs",
+      "skippedTests": 20
+    },
+    {
+      "file": "tests/db-auto-propagation-and-petty-cash.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/dynamic-bank-recon-fx-reporting-regression.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/dynamic-costing-fx-profitability-e2e.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/estimated-landed-cost-and-reclassify.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/final-cogs-closure-reconciliation.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/fx-final-reporting-reconciliation.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/fx-report-real-data-closure.test.mjs",
+      "skippedTests": 2
+    },
+    {
+      "file": "tests/input-ppn-utility-supplier.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/master-bank-ap-ar-fx-closure.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/multi-do-expense-allocation.test.mjs",
+      "skippedTests": 3
+    },
+    {
+      "file": "tests/petty-cash-sales-profitability.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/phase2-dynamic-costing-acceptance.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/phase3-final-source-to-costing.test.mjs",
+      "skippedTests": 1
+    },
+    {
+      "file": "tests/sales-profitability-canonical-precedence.test.mjs",
+      "skippedTests": 3
+    },
+    {
+      "file": "tests/sales-profitability-dynamic-closure.test.mjs",
+      "skippedTests": 1
+    }
+  ],
+  "unresolvedCount": 43,
   "failed": [
+    {
+      "file": "tests/accounting-integrity-and-recurrence-prevention.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
+      "file": "tests/bank-reconciliation-import.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
     {
       "file": "tests/bank-reconciliation-receipt-settlement-amount-regression.test.mjs",
       "reason": "error: 'Protected invoice SAPJ-26-067 must exist'",
       "category": "unresolved"
+    },
+    {
+      "file": "tests/bank-transaction-relink.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
     },
     {
       "file": "tests/bpjs-final-reconciliation.test.mjs",
@@ -30,14 +129,34 @@
       "category": "unresolved"
     },
     {
+      "file": "tests/costing_and_profitability_audit.test.mjs",
+      "reason": "20 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
       "file": "tests/cross-module-document-bank.test.mjs",
       "reason": "error: 'At least 2 batches required for batch-specificity test'",
       "category": "unresolved"
     },
     {
-      "file": "tests/dynamic-landed-cost-reconciliation-regression.test.mjs",
-      "reason": "name: 'AssertionError'",
-      "category": "unresolved"
+      "file": "tests/db-auto-propagation-and-petty-cash.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
+      "file": "tests/dynamic-bank-recon-fx-reporting-regression.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
+      "file": "tests/dynamic-costing-fx-profitability-e2e.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
+      "file": "tests/estimated-landed-cost-and-reclassify.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
     },
     {
       "file": "tests/expense-category-vocabulary-consistency.test.mjs",
@@ -51,7 +170,7 @@
     },
     {
       "file": "tests/expense-lifecycle-e2e-regression.test.mjs",
-      "reason": "error: 'SUPABASE_DB_URL must be set'",
+      "reason": "error: 'Expense category \"office_supplies\" does not exist in Expense Category Master.'",
       "category": "unresolved"
     },
     {
@@ -65,8 +184,13 @@
       "category": "unresolved"
     },
     {
+      "file": "tests/final-cogs-closure-reconciliation.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
       "file": "tests/final-production-accounting-closure.test.mjs",
-      "reason": "error: 'SUPABASE_DB_URL must be set'",
+      "reason": "error: 'Permission denied: Finance reporting access is required'",
       "category": "unresolved"
     },
     {
@@ -75,9 +199,19 @@
       "category": "unresolved"
     },
     {
+      "file": "tests/fx-final-reporting-reconciliation.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
       "file": "tests/fx-posting-and-duty-reconciliation.test.mjs",
-      "reason": "error: 'SUPABASE_DB_URL must be set'",
+      "reason": "error: 'No open accounting period for landed-cost GL reconciliation of EXP/26/902'",
       "category": "unresolved"
+    },
+    {
+      "file": "tests/fx-report-real-data-closure.test.mjs",
+      "reason": "2 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
     },
     {
       "file": "tests/import-container-pi-selector-and-broker-accounting.test.mjs",
@@ -96,13 +230,23 @@
     },
     {
       "file": "tests/landed-cost-stabilization.test.mjs",
-      "reason": "error: \"Cannot read properties of undefined (reading 'e1')\"",
+      "reason": "NOTICE:  function public.is_capitalizable_landed_cost_category(text) does not exist, skipping",
       "category": "unresolved"
     },
     {
       "file": "tests/live-finance-closeout-20261201.test.mjs",
       "reason": "name: 'AssertionError'",
       "category": "unresolved"
+    },
+    {
+      "file": "tests/master-bank-ap-ar-fx-closure.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
+      "file": "tests/multi-do-expense-allocation.test.mjs",
+      "reason": "3 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
     },
     {
       "file": "tests/p2-2-inventory-reconciliation-and-receiving.test.mjs",
@@ -115,6 +259,21 @@
       "category": "unresolved"
     },
     {
+      "file": "tests/petty-cash-sales-profitability.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
+      "file": "tests/phase2-dynamic-costing-acceptance.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
+      "file": "tests/phase3-final-source-to-costing.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
       "file": "tests/pib-subledger-reclassification-and-customs-payment.test.mjs",
       "reason": "error: 'insert or update on table \"journal_entry_lines\" violates foreign key constraint \"journal_entry_lines_supplier_id_fkey\"'",
       "category": "unresolved"
@@ -125,28 +284,23 @@
       "category": "unresolved"
     },
     {
-      "file": "tests/receipt-voucher-cancellation-and-reallocation-regression.test.mjs",
-      "reason": "error: 'Migration must set ON DELETE SET NULL on created_allocation_id'",
-      "category": "unresolved"
-    },
-    {
-      "file": "tests/sales-order-commercial-fx-integrity-regression.test.mjs",
-      "reason": "error: 'SalesOrderForm must show exact message when blocking approval'",
-      "category": "unresolved"
-    },
-    {
       "file": "tests/sales-profit-canonical-reconciliation.test.mjs",
-      "reason": "error: 'SUPABASE_DB_URL must be set'",
+      "reason": "error: 'Permission denied: Finance reporting access is required'",
       "category": "unresolved"
+    },
+    {
+      "file": "tests/sales-profitability-canonical-precedence.test.mjs",
+      "reason": "3 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
+    },
+    {
+      "file": "tests/sales-profitability-dynamic-closure.test.mjs",
+      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
+      "category": "skipped"
     },
     {
       "file": "tests/sandi-salary-advance-petty-cash.test.mjs",
       "reason": "error: \"Cannot read properties of undefined (reading 'journal_entry_id')\"",
-      "category": "unresolved"
-    },
-    {
-      "file": "tests/universal-document-bank.test.mjs",
-      "reason": "error: 'Active user profile required'",
       "category": "unresolved"
     },
     {
