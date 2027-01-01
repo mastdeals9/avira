@@ -17,7 +17,7 @@ test('Expense row status accurately distinguishes linked, partial, unlinked, and
 
 test('Expense bank-link status icon is placed immediately before View action button', () => {
   const indicator = source.indexOf('aria-label={`${linkActionTitle} for ${expense.voucher_number || \'expense\'}`}');
-  const view = source.indexOf('<FinanceActionButton\n                            action="view"', indicator);
+  const view = source.indexOf('action="view"', indicator);
   assert.ok(indicator >= 0, 'Expense row must show a bank-link status icon');
   assert.ok(view > indicator, 'Bank-link icon must be placed immediately before the View action button');
 });
@@ -27,8 +27,8 @@ test('Clicking bank-link icon opens detail/linking flow without auto-linking or 
 });
 
 test('Expense bank-link relies on canonical bank_statement_allocations and statement lines', () => {
-  assert.match(source, /\.from\('bank_statement_allocations'\)[\s\S]{0,450}\.eq\('document_type', 'expense'\)[\s\S]{0,100}\.in\('document_id', chunk\)/);
-  assert.match(source, /\.from\('bank_statement_lines'\)[\s\S]{0,450}\.in\('matched_expense_id', chunk\)/);
+  assert.match(source, /\.from\('bank_statement_allocations'\)[\s\S]{0,800}\.eq\('document_type', 'expense'\)[\s\S]{0,150}\.in\('document_id', chunk\)/);
+  assert.match(source, /\.from\('bank_statement_lines'\)[\s\S]{0,800}\.in\('matched_expense_id', chunk\)/);
 });
 
 test('Recon column does not gate reconciliation status on paid_amount or render dash when linked', () => {

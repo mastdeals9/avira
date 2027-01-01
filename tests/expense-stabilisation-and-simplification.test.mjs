@@ -187,7 +187,7 @@ test('SAPJ ERP — Local Expense Stabilisation & Simplification Verification', a
     // Verify fetchExpenseBankLinks is implemented and awaited in handleViewExpense
     assert.match(
       expenseManagerSrc,
-      /const fetchExpenseBankLinks = async \(expenseId: string\)/,
+      /const fetchExpenseBankLinks = async \(\s*expenseId: string\s*\)/,
       'fetchExpenseBankLinks function must be defined',
     );
     assert.match(

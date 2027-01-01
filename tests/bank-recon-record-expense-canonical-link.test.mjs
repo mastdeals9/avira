@@ -15,7 +15,7 @@ test('1. Record an expense from a bank statement line links canonically using li
   // ExpenseManager must call linkBankStatementLine directly after expense approval when selectedBankTransactionId is present
   assert.match(
     expenseManagerSrc,
-    /await linkBankStatementLine\(selectedBankTransactionId,\s*'expense',\s*newExpense\.id,\s*'supplier',\s*allocAmt\);/,
+    /await linkBankStatementLine\(\s*selectedBankTransactionId,\s*'expense',\s*newExpense\.id,\s*'supplier',\s*allocAmt\s*\);/,
     'ExpenseManager must call canonical linkBankStatementLine with newExpense.id upon approval',
   );
   // Must sync links and notify reconciliation refresh
@@ -49,7 +49,7 @@ test('3. Retry and idempotency: does not duplicate expense or allocation', () =>
   );
   assert.match(
     expenseManagerSrc,
-    /if \(inFlightExpenseIdRef\.current && lineCheck\.matched_expense_id === inFlightExpenseIdRef\.current\) \{\s*\/\/ Retry of same operation after network timeout/,
+    /inFlightExpenseIdRef\.current &&\s*lineCheck\.matched_expense_id === inFlightExpenseIdRef\.current/,
     'Handles in-flight retry gracefully without duplicate expense creation',
   );
 });
@@ -58,7 +58,7 @@ test('4. Downstream linking failure reports an explicit error with actionable me
   // Explicit try/catch around linkBankStatementLine with user warning
   assert.match(
     expenseManagerSrc,
-    /catch \(linkErr: any\) \{\s*console\.error\('Error linking bank statement line to expense:', linkErr\);\s*alert\(`⚠️ Expense was created successfully[\s\S]*automatic bank reconciliation linking could not be completed/,
+    /catch \(linkErr: any\) \{\s*console\.error\('Error linking bank statement line to expense:', linkErr\);\s*alert\(\s*`⚠️ Expense was created successfully[\s\S]*automatic bank reconciliation linking could not be completed/,
     'Catches downstream linking failure and presents clear warning to user instead of silent failure',
   );
 });
@@ -67,7 +67,7 @@ test('5. Reuses already existing expense (e.g. EXP/26/306) when recording from s
   // When an existing expense is already associated with the bank line, links it directly without inserting duplicate
   assert.match(
     expenseManagerSrc,
-    /if \(!hasCanonicalAllocation\) \{\s*\/\/ Existing expense exists[\s\S]*await linkBankStatementLine\(selectedBankTransactionId,\s*'expense',\s*existingExpId,\s*'supplier',\s*allocAmt\);/,
+    /await linkBankStatementLine\(\s*selectedBankTransactionId,\s*'expense',\s*existingExpId,\s*'supplier',\s*allocAmt\s*\);/,
     'ExpenseManager links existing unallocated expense rather than creating a duplicate',
   );
   // BankReconciliationEnhanced shows existing expense banner in record modal

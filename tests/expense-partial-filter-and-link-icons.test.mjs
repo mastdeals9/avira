@@ -22,7 +22,7 @@ test('Expenses module — Partial filter and link icons verification', async (t)
 
     // Actions column: distinct bank linking icon and exact tooltips
     assert.match(src, /<Landmark className="w-3\.5 h-3\.5 shrink-0" \/>/, "Actions column must use distinct Landmark action icon");
-    assert.match(src, /'Manage Bank Links' : 'Link Bank Transaction'/, "Actions column tooltip must be 'Manage Bank Links' or 'Link Bank Transaction'");
+    assert.match(src, /'Manage Bank Links'\s*:\s*'Link Bank Transaction'/, "Actions column tooltip must be 'Manage Bank Links' or 'Link Bank Transaction'");
     assert.match(src, /void handleEdit\(expense,\s*true\)/, "Actions column must open bank linking workflow via handleEdit(expense, true)");
 
     // KPI Counters: Partial counter included and impossible ratios eliminated

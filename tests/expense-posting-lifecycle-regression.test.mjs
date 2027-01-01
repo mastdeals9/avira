@@ -61,10 +61,10 @@ test('expense UI hydrates state centrally and blocks repeated cancellation/delet
   assert.match(service, /effective_expense_posting_state/);
   assert.match(service, /READ_BATCH_SIZE = 75/);
   assert.match(expenseUi, /hydrateExpensePostingLifecycle/);
-  assert.match(expenseUi, /effective_posting_state === 'REVERSED' \|\| lifecycle\.effective_posting_state === 'REPLACED'/);
+  assert.match(expenseUi, /effective_posting_state === 'REVERSED' \|\|\s*lifecycle\.effective_posting_state === 'REPLACED'/);
   assert.match(expenseUi, /effective_posting_state !== 'ACTIVE'/);
-  assert.match(expenseUi, /postingState === 'ACTIVE'[\s\S]*label="Cancel Posting"/);
-  assert.match(expenseUi, /\['PENDING', 'REJECTED'\]\.includes\(expense\.effective_posting_state/);
+  assert.match(expenseUi, /postingState === 'ACTIVE'[\s\S]*label="(?:Unpost|Cancel Posting)"/);
+  assert.match(expenseUi, /postingState === 'PENDING' \|\|\s*postingState === 'REJECTED'/);
   assert.match(expenseUi, /already has a current effective posting/);
   assert.match(expenseUi, /Journal \/ reversal history/);
   assert.match(expenseUi, /Effective replacement:/);
@@ -94,7 +94,7 @@ test('reports and exports use only the effective non-reversed journal', () => {
 
 test('bank reconciliation never offers a reversed expense as a live match target', () => {
   assert.match(bankReconciliation, /getEffectiveExpensePostingStates/);
-  assert.match(bankReconciliation, /\.filter\(expense => isEffectiveExpensePosting/);
+  assert.match(bankReconciliation, /return isEffectiveExpensePosting\(/);
   assert.match(bankReconciliation, /const postingState = await getEffectiveExpensePostingState\(expenseId\)/);
   assert.match(bankReconciliation, /cannot receive a new bank allocation/);
 });

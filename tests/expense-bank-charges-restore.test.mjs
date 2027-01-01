@@ -72,7 +72,7 @@ test('3. Edit Expense form loads saved bank_charges_amount and preserves value',
   // Check handleSubmit does not wipe out saved bank_charges_amount
   assert.match(
     expenseManagerSrc,
-    /bank_charges_amount:\s*Number\(formData\.bank_charges_amount \?\? editingExpense\?\.bank_charges_amount \?\? 0\)/,
+    /bank_charges_amount:\s*Number\(\s*formData\.bank_charges_amount \?\? editingExpense\?\.bank_charges_amount \?\? 0\s*\)/,
     'handleSubmit must persist bank_charges_amount without forcing to 0',
   );
   assert.doesNotMatch(
@@ -85,12 +85,12 @@ test('3. Edit Expense form loads saved bank_charges_amount and preserves value',
 test('4. Formula bar includes Bank Charges in net payable calculation', () => {
   assert.match(
     expenseManagerSrc,
-    /\{ label: 'Bank Charges', value: bc, valueColor: 'text-gray-900', show: bc > 0 \}/,
+    /\{\s*label: 'Bank Charges',\s*value: bc,\s*valueColor: 'text-gray-900',\s*show: bc > 0,?\s*\}/,
     'Formula bar must include Bank Charges cell when bc > 0',
   );
   assert.match(
     expenseManagerSrc,
-    /\(formData\.amount > 0 \|\| formData\.ppn_amount > 0 \|\| formData\.pph_amount > 0 \|\| formData\.stamp_duty_amount > 0 \|\| \(formData\.bank_charges_amount \|\| 0\) > 0\)/,
+    /formData\.amount > 0 \|\|\s*formData\.ppn_amount > 0 \|\|\s*formData\.pph_amount > 0 \|\|\s*formData\.stamp_duty_amount > 0 \|\|\s*\(formData\.bank_charges_amount \|\| 0\) > 0/,
     'Formula bar must display when bank_charges_amount > 0',
   );
 });

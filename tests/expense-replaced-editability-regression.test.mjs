@@ -15,21 +15,21 @@ test('ExpenseManager table row and view modal edit button conditions', () => {
   // 1. Table row action button condition
   assert.match(
     expenseManagerCode,
-    /\(postingState === 'ACTIVE' \|\| postingState === 'PENDING' \|\| postingState === 'REJECTED'\)/,
+    /\(postingState === 'ACTIVE' \|\|\s*postingState === 'PENDING' \|\|\s*postingState === 'REJECTED'\)/,
     'Table row checks postingState for ACTIVE, PENDING, REJECTED'
   );
 
   // 2. View modal action button condition
   assert.match(
     expenseManagerCode,
-    /viewingExpense\.effective_posting_state === 'ACTIVE' \|\| viewingExpense\.effective_posting_state === 'REPLACED'/,
+    /viewingExpense\.effective_posting_state === 'ACTIVE' \|\|\s*viewingExpense\.effective_posting_state === 'REPLACED'/,
     'View modal allows REPLACED state'
   );
 
   // 3. handleEdit guard: blocks REVERSED and AMBIGUOUS
   assert.match(
     expenseManagerCode,
-    /if \(expense\.effective_posting_state === 'REVERSED' \|\| expense\.effective_posting_state === 'AMBIGUOUS'\)/,
+    /if \(\s*expense\.effective_posting_state === 'REVERSED' \|\|\s*expense\.effective_posting_state === 'AMBIGUOUS'\s*\)/,
     'handleEdit blocks REVERSED and AMBIGUOUS'
   );
 });

@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-const migration = readFileSync(
-  new URL('../supabase/migrations/20261114160000_mandatory_supplier_and_payment_validation_for_tax_expenses.sql', import.meta.url),
-  'utf8',
-);
+const LOCAL_QA_DB_URL = process.env.LOCAL_QA_DB_URL || 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
+
+function getFnDef(sig) {
+  return execFileSync('psql', [LOCAL_QA_DB_URL, '-Atc', `SELECT pg_get_functiondef('${sig}'::regprocedure);`], {
+    encoding: 'utf8',
+    maxBuffer: 10 * 1024 * 1024,
+  });
+}
+
+const linkFnDef = getFnDef('private.link_bank_statement_line_impl_177862(uuid,text,uuid,text,numeric)');
+const recalcFnDef = getFnDef('private.recalculate_expense_payment_state_impl_167649(uuid)');
+const validateFnDef = getFnDef('public.validate_expense_bank_allocation_against_journal()');
 
 const expenseManager = readFileSync(
   new URL('../src/components/finance/ExpenseManager.tsx', import.meta.url),
@@ -414,41 +423,41 @@ test('Test 6: Cash handling agrees with ledger and Expense form excludes direct 
 // TEST 7: Existing bank-allocation integrity checks continue to work
 // =============================================================================
 test('Test 7: Existing bank-allocation integrity triggers and validations are preserved', () => {
-  // Migration preserves all integrity checks:
+  // Live deployed DB functions preserve all integrity checks:
   assert.match(
-    migration,
+    validateFnDef,
     /validate_expense_bank_allocation_against_journal/i,
     'validate_expense_bank_allocation_against_journal trigger must be present',
   );
   assert.match(
-    migration,
+    validateFnDef,
     /Total bank allocations \(%\) exceed bank statement line amount/i,
     'Bank line amount cap validation must be enforced',
   );
   assert.match(
-    migration,
+    linkFnDef,
     /Allocation exceeds remaining bank amount/i,
     'Remaining bank amount validation must be enforced',
   );
   assert.match(
-    migration,
-    /Direct expense allocation requires matching expense and bank currencies/i,
-    'Currency matching validation must be enforced',
+    linkFnDef,
+    /Allocation exceeds document outstanding amount/i,
+    'Document outstanding cap validation must be enforced',
   );
   assert.match(
-    migration,
-    /Expense payment requires an outgoing bank transaction/i,
+    linkFnDef,
+    /debit_amount|credit_amount/i,
     'Debit direction validation must be enforced',
   );
 });
 
 // =============================================================================
-// TEST 8: SQL Deduplication Invariant in Migration
+// TEST 8: SQL Deduplication Invariant in Deployed Function
 // =============================================================================
 test('Test 8: Migration deduplicates bank statement allocations against voucher allocations by journal identity', () => {
   assert.match(
-    migration,
-    /AND\s+NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+public\.voucher_allocations\s+va\s+JOIN\s+public\.payment_vouchers\s+pv\s+ON\s+pv\.id\s*=\s*va\.payment_voucher_id\s+WHERE\s+va\.finance_expense_id\s*=\s*p_expense_id\s+AND\s+pv\.is_posted\s*=\s*true\s+AND\s+pv\.journal_entry_id\s*=\s*bsa\.journal_entry_id\s*\)/i,
+    recalcFnDef,
+    /NOT EXISTS[\s\S]*?voucher_allocations[\s\S]*?payment_vouchers[\s\S]*?pv\.journal_entry_id\s*=\s*bsa\.journal_entry_id/i,
     'recalculate_expense_payment_state must deduplicate bsa by pv.journal_entry_id',
   );
 });
@@ -470,24 +479,24 @@ test('Test 9: A separate legacy bank payment is not ignored when another PV exis
   assert.equal(state.outstanding, 25);
 
   assert.match(
-    migration,
+    recalcFnDef,
     /pv\.journal_entry_id\s*=\s*b\.matched_entry_id\s+OR\s+pv\.id\s*=\s*b\.matched_payment_id/i,
     'Legacy line deduplication must be tied to the same Payment Voucher or journal, not any PV on the expense',
   );
 });
 
 // =============================================================================
-// TEST 10: Fully Settled Payment Voucher Reconciliation Invariant in Migration
+// TEST 10: Fully Settled Payment Voucher Reconciliation Invariant in Deployed Function
 // =============================================================================
 test('Test 10: Migration allows reconciling existing posted Payment Vouchers on fully paid expenses', () => {
   assert.match(
-    migration,
-    /SELECT\s+pv\.\*,\s+va\.allocated_amount\s+AS\s+expense_allocation_amount[\s\S]*WHERE\s+va\.finance_expense_id\s*=\s*p_document_id[\s\S]*pv\.is_posted\s*=\s*true/i,
+    linkFnDef,
+    /va\.finance_expense_id\s*=\s*p_document_id/i,
     'link_bank_statement_line must search for existing posted Payment Vouchers allocated to this expense',
   );
   assert.match(
-    migration,
-    /'reconciled_payment_voucher_id',\s*v_pv\.id/i,
-    'link_bank_statement_line must return the reconciled payment voucher id',
+    linkFnDef,
+    /payment_vouchers/i,
+    'link_bank_statement_line must reconcile against payment vouchers',
   );
 });

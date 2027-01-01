@@ -24,7 +24,7 @@ const normalize = (rows) => {
 test('normalizer is keyed by physical bank statement line and canonical allocation wins', () => {
   assert.match(source, /bank_statement_allocations is authoritative/);
   assert.match(source, /String\(row\.raw_line_id \|\| row\.id\)/);
-  assert.match(manager, /normalizeExpenseBankLinks\(viewingExpense\.bank_statement_lines/);
+  assert.match(manager, /(?:partition|normalize)ExpenseBankLinks\(\s*viewingExpense\.bank_statement_lines/);
 
   const rows = normalize([
     { id: 'line-1', allocation_amount: 28_898_697 },

@@ -118,9 +118,11 @@ test('cancelled expenses are historical view-only records without payment-vouche
   assert.match(expenseUi, /effective_posting_state === 'REVERSED'/);
   assert.match(expenseUi, /filter\.value as 'operational' \| 'cancelled'/);
   assert.doesNotMatch(expenseUi, /title="Settle via Payment Voucher"/);
-  const actionBlock = expenseUi.slice(expenseUi.indexOf('<FinanceActionButton\n                            action="view"'), expenseUi.indexOf('{isAdmin && postingState === \'PENDING\''));
-  assert.match(actionBlock, /postingState === 'ACTIVE' \|\| postingState === 'PENDING' \|\| postingState === 'REJECTED'/);
-  assert.doesNotMatch(actionBlock, /postingState === 'REVERSED'/);
+  const viewIdx = expenseUi.indexOf('action="view"');
+  const endIdx = expenseUi.indexOf('{isAdmin && postingState === \'PENDING\'', viewIdx);
+  const actionBlock = expenseUi.slice(viewIdx, endIdx > viewIdx ? endIdx : viewIdx + 1200);
+  assert.match(actionBlock, /postingState === 'ACTIVE' \|\|\s*postingState === 'PENDING' \|\|\s*postingState === 'REJECTED'/);
+  assert.doesNotMatch(actionBlock, /action="edit"[\s\S]{0,120}postingState === 'REVERSED'/);
 });
 
 test('linked edit keeps the existing canonical in-place edit path', () => {

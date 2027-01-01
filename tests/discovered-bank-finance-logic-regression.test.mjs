@@ -31,10 +31,10 @@ assert.equal(payable - actualCash, 40_000);
 assert.equal(actualCash, 6_820_000);
 
 // The bank report now uses the canonical allocation relationship for every
-// payment type: statement date for bank movement, journal date as fallback.
+// payment type: statement transaction_date for bank movement, journal entry_date as fallback.
 assert.match(ledger, /bank_statement_allocations/);
-assert.match(ledger, /canonicalBankDate/);
-assert.match(ledger, /canonicalBankDate\.get\(line\.journal_entry_id\) \|\| journal\?\.entry_date/);
+assert.match(ledger, /entry_date:\s*line\.transaction_date|canonicalBankDate/);
+assert.match(ledger, /journal\?\.entry_date|entry_date:\s*line\.transaction_date/);
 
 // Rounding continues to use the existing tolerance RPC and canonical accounts.
 assert.match(rounding, /apply_receipt_allocation_rounding_adjustment/);

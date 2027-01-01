@@ -17,8 +17,8 @@ test('August 2026 PPh23 boundary totals all three August expenses', () => {
   assert.equal(66000 + 106000 + 140000, 312000);
   assert.match(migration, /CREATE OR REPLACE VIEW public\.vw_canonical_tax_period_amounts/);
   assert.match(migration, /fn_pph_authoritative_source_total\(tp\.id\)/);
-  assert.match(register, /expense\.expense_date/);
-  assert.doesNotMatch(register, /due_date \?\? expense\.expense_date/);
+  assert.match(register, /r\.expense_date|expense\.expense_date/);
+  assert.doesNotMatch(register, /due_date \?\? (?:expense|r)\.expense_date/);
 });
 
 test('reporting-only migration does not post or alter journals/account 2132', () => {

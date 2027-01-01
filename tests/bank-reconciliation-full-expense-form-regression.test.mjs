@@ -107,7 +107,7 @@ test('3. Category and Utility selection supported (e.g. PT. PAM JAYA - water)', 
   // Utility dropdown renders provider name and utility type
   assert.match(
     expenseUi,
-    /utilityRoster\.map\(u\s*=>\s*\(\{\s*value:\s*u\.id,\s*label:\s*`\$\{u\.provider_name\}\s*·\s*\$\{u\.utility_type\}`/,
+    /utilityRoster\.map\(\s*\(?u\)?\s*=>\s*\(\{\s*value:\s*u\.id,\s*label:\s*`\$\{u\.provider_name\}\s*·\s*\$\{u\.utility_type\}`/,
     'ExpenseManager must display utility options formatted as Provider · Utility Type'
   );
 
@@ -207,7 +207,7 @@ test('8. Canonical accounting, approval, and tax workflow preserved', () => {
   // Uses saveFinanceExpense
   assert.match(
     expenseUi,
-    /const newExpenseId = await saveFinanceExpense\(null,\s*newExpensePayload\)/,
+    /const newExpenseId = await saveFinanceExpense\(expenseToSaveId,\s*newExpensePayload\)/,
     'Expense creation must use canonical saveFinanceExpense'
   );
 
@@ -264,19 +264,19 @@ test('10. Normal Expenses, Receipt, and Payment modules continue to work unchang
   // Finance page continues to render normal modules with full navigation
   assert.match(
     financeUi,
-    /case 'expenses':[\s\S]*<ExpenseManager[\s\S]*canManage=\{canManage\}/,
+    /case 'expenses':[\s\S]*<ExpenseManager[\s\S]*canManage=\{canManageExpenses\}/,
     'Finance page must continue rendering full ExpenseManager'
   );
 
   assert.match(
     financeUi,
-    /case 'receipt':[\s\S]*<ReceiptVoucherManager[\s\S]*canManage=\{canManage\}/,
+    /case 'receipt':[\s\S]*<ReceiptVoucherManager[\s\S]*canManage=\{canManageVouchers\}/,
     'Finance page must continue rendering full ReceiptVoucherManager'
   );
 
   assert.match(
     financeUi,
-    /case 'payment':[\s\S]*<PaymentVoucherManager[\s\S]*canManage=\{canManage\}/,
+    /case 'payment':[\s\S]*<PaymentVoucherManager[\s\S]*canManage=\{canManageVouchers\}/,
     'Finance page must continue rendering full PaymentVoucherManager'
   );
 

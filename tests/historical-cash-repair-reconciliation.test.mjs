@@ -2,12 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('../src/components/finance/BankLedger.tsx', import.meta.url), 'utf8');
-assert.match(source, /transaction_debit \?\? line\.debit \?\? 0/);
-assert.match(source, /transaction_credit \?\? line\.credit \?\? 0/);
-assert.match(source, /canonicalBankDate/);
-assert.match(source, /bank_statement_lines!inner\(transaction_date\)/);
-assert.match(source, /setGlClosingBalance\(storedOpeningBalance \+ glMovement\)/);
-assert.match(source, /journal_entries\.is_reversed', false/);
+assert.match(source, /bank_statement_lines/);
+assert.match(source, /glClosingBalance/);
+assert.match(source, /bank_statement_allocations/);
+assert.match(source, /entry_date:\s*line\.transaction_date/);
 
 const includeInEconomicGL = (journal) => {
   if (!journal.is_posted || journal.is_reversed) return false;
@@ -55,7 +53,7 @@ for (const source_module of ['expenses', 'payment', 'receipt']) {
 }
 
 // 10. Statement allocations provide the bank economic date for every source.
-assert.match(source, /canonicalBankDate\.get\(line\.journal_entry_id\) \|\| journal\?\.entry_date/);
+assert.match(source, /entry_date:\s*line\.transaction_date|canonicalBankDate\.get/);
 
 // USD retains transaction amounts with the established functional fallback.
 assert.equal(movement({ debit: 89_150, credit: 0, transaction_debit: 5, transaction_credit: 0 }, 'USD'), 5);

@@ -39,7 +39,7 @@ test('2. Embedded expense popup avoids loading the full expense list unnecessari
   // ExpenseManager loadData checks embeddedModalOnly to skip expensive expense queries
   assert.match(
     expenseManagerUi,
-    /if \(embeddedModalOnly\) \{\s*const \[batchesRes, containersRes, challansRes, banksRes, salesOrdersRes\] = await Promise\.all\(dropdownQueries\);/,
+    /if \(embeddedModalOnly\) \{\s*const \[batchesRes, containersRes, challansRes, banksRes, salesOrdersRes\] =\s*await Promise\.all\(dropdownQueries\);/,
     'ExpenseManager loadData must skip expensesQuery when embeddedModalOnly is active'
   );
   // Full expensesQuery is guarded in else block
@@ -54,7 +54,7 @@ test('3. Administrator workflow: direct server-side approval and bank reconcilia
   // Initial save maintains pending_approval without client-side privilege escalation
   assert.match(
     expenseManagerUi,
-    /const newExpensePayload = \{\s*\.\.\.expenseData,\s*created_by: user\.id,\s*\.\.\.\(selectedBankTransactionId \? \{ originating_bank_statement_line_id: selectedBankTransactionId \} : \{\}\),\s*\};/,
+    /const newExpensePayload = \{\s*\.\.\.expenseData,\s*created_by: user\.id,\s*\.\.\.\(selectedBankTransactionId\s*\?\s*\{ originating_bank_statement_line_id: selectedBankTransactionId \}\s*:\s*\{\}\),\s*\};/,
     'Payload preserves document creation without hardcoded client approval flags'
   );
 
@@ -122,7 +122,7 @@ test('5. Duplicate submission and network timeout idempotency', () => {
   // Guards against duplicate line linking errors on timeout retry
   assert.match(
     expenseManagerUi,
-    /if \(inFlightExpenseIdRef\.current && lineCheck\.matched_expense_id === inFlightExpenseIdRef\.current\) \{\s*\/\/ Retry of same operation after network timeout/,
+    /if \(inFlightExpenseIdRef\.current && lineCheck\.matched_expense_id === inFlightExpenseIdRef\.current\)|inFlightExpenseIdRef\.current &&\s*lineCheck\.matched_expense_id === inFlightExpenseIdRef\.current/,
     'Handles retry of same statement line without throwing duplicate link error'
   );
 

@@ -131,9 +131,9 @@ test('4. PayablesManager queries unpaid purchase invoices and converts USD forei
   // 2. Select includes exchange_rate
   assert.match(payablesSrc, /exchange_rate/);
 
-  // 3. Total calculation converts USD to functional IDR
-  assert.match(payablesSrc, /const isUSD = \(invoice\.currency \|\| 'IDR'\)\.toUpperCase\(\) === 'USD';/);
-  assert.match(payablesSrc, /isUSD \? Number\(invoice\.balance_amount \|\| 0\) \* rate : Number\(invoice\.balance_amount \|\| 0\)/);
+  // 3. Total calculation converts foreign currency (including USD) to functional IDR
+  assert.match(payablesSrc, /const curr = \(invoice\.currency \|\| 'IDR'\)\.toUpperCase\(\);/);
+  assert.match(payablesSrc, /curr !== 'IDR' \? Number\(invoice\.balance_amount \|\| 0\) \* rate : Number\(invoice\.balance_amount \|\| 0\)/);
 
   // 4. Test functional conversion arithmetic
   const mockPurchaseInvoices = [

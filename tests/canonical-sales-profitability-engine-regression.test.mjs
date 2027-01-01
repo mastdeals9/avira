@@ -97,7 +97,7 @@ test('canonical sales profitability UI cleanly renders multi-level hierarchy and
   assert.match(code, /Gross Sales/, 'Gross sales header');
   assert.match(code, /Product Cost/, 'Product cost header');
   assert.match(code, /Sales Expenses/, 'Sales expenses header');
-  assert.match(code, /Profit After Sales Expenses/, 'Profit after sales expenses header');
+  assert.match(code, /Profit After (?:Sales )?Expenses/, 'Profit after sales expenses header');
   assert.match(code, /Profit Margin/, 'Profit margin header');
 
   // Distinct Current Stock vs Sold Qty
@@ -112,7 +112,7 @@ test('Reports and SalesProfitReport pages wire to canonical report component', (
   const reports = readFileSync(reportsPageFile, 'utf8');
   assert.match(
     reports,
-    /<CanonicalSalesProfitReport \/>/,
+    /<CanonicalSalesProfitReport\b[^>]*\/>/,
     'Reports.tsx must render CanonicalSalesProfitReport in SalesProfitTab'
   );
 
