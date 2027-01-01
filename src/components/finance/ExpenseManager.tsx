@@ -100,6 +100,7 @@ import {
   validateSalesInvoiceAllocations,
   type SalesInvoiceAllocationLine,
 } from '../../utils/salesInvoiceExpenseAllocation';
+import { computePpnSplit, type PpnInclusiveMode } from '../../utils/ppnInclusive';
 
 // Tiny inline helper used inside the SAP header PPN cell — a 3-state
 // selector rendered as a right-side chip so it doesn't consume a column.
@@ -123,6 +124,48 @@ function PpnModeToggle({
       <option value="dpp_nilai_lain">DPP</option>
       <option value="manual">MAN</option>
     </select>
+  );
+}
+
+// Compact segmented [+ Add] [− Included] toggle beside PPN label (zero extra rows).
+function PpnInclusiveToggle({
+  value,
+  onChange,
+}: {
+  value: PpnInclusiveMode;
+  onChange: (mode: PpnInclusiveMode) => void;
+}) {
+  return (
+    <div
+      className="inline-flex border border-gray-300 rounded overflow-hidden bg-white"
+      role="group"
+      aria-label="PPN inclusive or exclusive mode"
+    >
+      <button
+        type="button"
+        onClick={() => onChange('exclusive')}
+        title="Entered amount excludes PPN (+ Add)"
+        className={`h-6 px-1.5 text-[9px] font-semibold whitespace-nowrap transition-colors ${
+          value === 'exclusive'
+            ? 'bg-blue-600 text-white'
+            : 'bg-white text-gray-600 hover:bg-gray-100'
+        }`}
+      >
+        + Add
+      </button>
+      <button
+        type="button"
+        onClick={() => onChange('inclusive')}
+        title="Entered amount already includes PPN (− Included)"
+        className={`h-6 px-1.5 text-[9px] font-semibold whitespace-nowrap border-l border-gray-300 transition-colors ${
+          value === 'inclusive'
+            ? 'bg-blue-600 text-white'
+            : 'bg-white text-gray-600 hover:bg-gray-100'
+        }`}
+      >
+        − Included
+      </button>
+    </div>
   );
 }
 
@@ -799,6 +842,8 @@ export function ExpenseManager({
   const [soAllocations, setSoAllocations] = useState<SalesOrderAllocation[]>([]);
   const [doAllocations, setDoAllocations] = useState<DoProductAllocationLine[]>([]);
   const [salesInvoiceAllocations, setSalesInvoiceAllocations] = useState<SalesInvoiceAllocationLine[]>([]);
+  const [ppnInclusiveMode, setPpnInclusiveMode] = useState<PpnInclusiveMode>('exclusive');
+  const [ppnGrossReference, setPpnGrossReference] = useState<number | null>(null);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [reconciledExpenseIds, setReconciledExpenseIds] = useState<Set<string>>(new Set());
   const [selectedBankTransactionId, setSelectedBankTransactionId] = useState<string>('');
@@ -3326,6 +3371,8 @@ export function ExpenseManager({
     );
     setSalesInvoiceAllocations(siItems);
     setDoAllocations(doItems as DoProductAllocationLine[]);
+    setPpnInclusiveMode('exclusive');
+    setPpnGrossReference(null);
     setSoAllocations(
       legacySoItems.map((a: SalesOrderAllocation) => ({
         ...a,
@@ -3811,6 +3858,8 @@ export function ExpenseManager({
     setSoAllocations([]);
     setDoAllocations([]);
     setSalesInvoiceAllocations([]);
+    setPpnInclusiveMode('exclusive');
+    setPpnGrossReference(null);
     setSelectedStaffId('');
     setSalaryAdvances([]);
     setSalaryCalculation(null);
@@ -6740,34 +6789,82 @@ export function ExpenseManager({
                           filled={Number(formData.ppn_amount) > 0}
                           right={
                             !isBroker ? (
-                              <PpnModeToggle
-                                value={formData.ppn_calc_mode}
-                                onChange={(mode) =>
-                                  setFormData((prev) => {
-                                    const rate = prev.ppn_rate || 11;
-                                    const nextDpp =
-                                      mode === 'dpp_nilai_lain'
-                                        ? prev.ppn_calc_mode === 'dpp_nilai_lain'
-                                          ? prev.dpp_amount || 0
-                                          : 0
-                                        : 0;
-                                    let ppn = prev.ppn_amount;
-                                    if (mode === 'standard')
-                                      ppn = selectedSupplier?.pkp_status
-                                        ? calculatePpnFromBase(prev.amount || 0, rate)
-                                        : 0;
-                                    else if (mode === 'dpp_nilai_lain')
-                                      ppn = calculatePpnFromBase(nextDpp, rate);
-                                    return {
-                                      ...prev,
-                                      ppn_calc_mode: mode,
-                                      ppn_amount: ppn,
-                                      ppn_manual_override: mode === 'manual',
-                                      dpp_amount: nextDpp,
-                                    };
-                                  })
-                                }
-                              />
+                              <div className="inline-flex items-center gap-1">
+                                <PpnInclusiveToggle
+                                  value={ppnInclusiveMode}
+                                  onChange={(nextMode) => {
+                                    const rate = formData.ppn_rate || 11;
+                                    const sourceGross =
+                                      ppnInclusiveMode === 'inclusive' && ppnGrossReference != null
+                                        ? ppnGrossReference
+                                        : Number(formData.amount || 0);
+                                    if (nextMode === 'inclusive') {
+                                      const manualPpn =
+                                        formData.ppn_calc_mode === 'manual'
+                                          ? Number(formData.ppn_amount || 0)
+                                          : null;
+                                      const split = computePpnSplit({
+                                        enteredAmount: sourceGross,
+                                        ratePct: rate,
+                                        mode: 'inclusive',
+                                        manualPpnAmount: manualPpn,
+                                      });
+                                      setPpnGrossReference(sourceGross);
+                                      setPpnInclusiveMode('inclusive');
+                                      setFormData((prev) => ({
+                                        ...prev,
+                                        amount: split.baseAmount,
+                                        ppn_amount: split.ppnAmount,
+                                      }));
+                                    } else {
+                                      const split = computePpnSplit({
+                                        enteredAmount: sourceGross,
+                                        ratePct: rate,
+                                        mode: 'exclusive',
+                                        manualPpnAmount:
+                                          formData.ppn_calc_mode === 'manual'
+                                            ? Number(formData.ppn_amount || 0)
+                                            : null,
+                                      });
+                                      setPpnInclusiveMode('exclusive');
+                                      setPpnGrossReference(null);
+                                      setFormData((prev) => ({
+                                        ...prev,
+                                        amount: split.baseAmount,
+                                        ppn_amount: split.ppnAmount,
+                                      }));
+                                    }
+                                  }}
+                                />
+                                <PpnModeToggle
+                                  value={formData.ppn_calc_mode}
+                                  onChange={(mode) =>
+                                    setFormData((prev) => {
+                                      const rate = prev.ppn_rate || 11;
+                                      const nextDpp =
+                                        mode === 'dpp_nilai_lain'
+                                          ? prev.ppn_calc_mode === 'dpp_nilai_lain'
+                                            ? prev.dpp_amount || 0
+                                            : 0
+                                          : 0;
+                                      let ppn = prev.ppn_amount;
+                                      if (mode === 'standard')
+                                        ppn = selectedSupplier?.pkp_status
+                                          ? calculatePpnFromBase(prev.amount || 0, rate)
+                                          : 0;
+                                      else if (mode === 'dpp_nilai_lain')
+                                        ppn = calculatePpnFromBase(nextDpp, rate);
+                                      return {
+                                        ...prev,
+                                        ppn_calc_mode: mode,
+                                        ppn_amount: ppn,
+                                        ppn_manual_override: mode === 'manual',
+                                        dpp_amount: nextDpp,
+                                      };
+                                    })
+                                  }
+                                />
+                              </div>
                             ) : null
                           }
                         >
