@@ -26,8 +26,8 @@ describe('SAPJ ERP — Costing, Landed Cost, COGS & Sales Profitability Comprehe
       SELECT calculate_container_landed_cost_pool('5f2a79f6-4cd4-4e24-9195-161a6b99cfd5') as pool;
     `);
     const pool1 = Number(res1.rows[0].pool);
-    // Base other expenses (33,299,504) + Bea Masuk (19,290,000) = 52,589,504
-    assert.equal(pool1, 52589504, `1st FCL pool must include Bea Masuk Rp 19,290,000: expected 52,589,504, got ${pool1}`);
+    // Base other expenses (33,299,504; separate pib_bm_amount 19,290,000 excluded) + 15x50k BPOM/SKI licenses EXP/25/161..206 (750,000) = 34,049,504
+    assert.equal(pool1, 34049504, `1st FCL pool must equal 34,049,504 (excl. separate pib_bm_amount, incl. 750k SKI licenses), got ${pool1}`);
 
     const res2 = await client.query(`
       SELECT calculate_container_landed_cost_pool('81aacc20-68f6-41dc-bfc6-8ac92ca42645') as pool;

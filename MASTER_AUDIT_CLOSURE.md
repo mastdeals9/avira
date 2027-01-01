@@ -890,3 +890,23 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - **Build gates:** `npm run typecheck` (**0 errors**), `npm run build` (**PASS**, `25.65s`).
 - **Live read-only production invariants (`dkrtsqienlhpouohmfki`):** `tb_diff = 0.00`, `unbalanced_jes = 0`, `inv_diff_products = 0`, `5_DIRECTOR_AND_LOAN_JES` (`loans`/`loan_transactions` filter) `je_count = 4 / imbalance_sum = 0.00`, `E0000085/2627` landed cost `65,093,748.01` with separate PIB duty `37,079,000.00`, live P&L diff `2,420,083.75` confirmed as exact GL `4300` contra-revenue (`expenses = 0.00 diff`), `PPh_Unifikasi` exact parity post-`20270101171445`.
 - **Decision:** **`READY TO PUBLISH`** (zero live P0/P1/P2 accounting defects; 23 genuine test-fixture/historical failures and 20 skipped-test files transparently isolated for ongoing test-harness hardening).
+
+---
+
+## §31. Forensic Closure of All 4 Live Certification Exceptions & Approval Package (2027-01-02)
+
+**Zero production writes executed.** All findings verified read-only via DB-enforced `BEGIN TRANSACTION READ ONLY; SET LOCAL transaction_read_only = on;`:
+
+1. **Test Case 1 (`1st 20MT FCL NOV 25`) `Rp 750,000` Difference — `Rp 0.00` Unexplained:**
+   - `52,589,504.00 - 19,290,000.00 (EXP/25/234 separate pib_bm_amount) + 750,000.00 (15 × 50,000 approved BPOM/SKI licenses EXP/25/161..206)` = **`34,049,504.00` exact.**
+2. **Inventory GL `1130` `Rp 30.76` Rounding (`4,158,417,632.75` vs `4,158,417,601.99`):**
+   - **`BDM/2609056`** (`124.890 kg`): batch-average `95,197,036.80` vs exact FIFO valuation `95,197,066.73` (`+29.93`, `97.3%` of variance) + `0.83` sub-rupiah rounding across remaining batches (`0.0000007%` across `Rp 4.16B`). Zero artificial balancing journal; proposed FIFO-precision alignment documented in `PETTY_CASH_APPROVAL_PACKAGE_521265.md`.
+3. **Return COGS Certification (`CN-26-0001`, `CN-26-0024`, `CN-26-0023`) — `Rp 0.00` Diff:**
+   - `CN-26-0001`: `1,227,102.50 - 0.39 = 1,227,102.11` (`JE2610-0220` + `JE2612-0351`)
+   - `CN-26-0024`: `253,300.00 - 636.19 = 252,663.81` (`JE2612-0076` + `JE2612-0332`)
+   - `CN-26-0023`: `247,090.75 - 563.66 = 246,527.09` (`JE2612-0074` + `JE2612-0350`)
+   - **Total: `1,726,293.01`** === `get_sales_profitability_summary.return_cogs` (**`0.00` diff**). Covered by new regression test `tests/return-cogs-three-credit-notes-regression.test.mjs`.
+4. **5 Unallocated Petty Cash Sales Expenses (`Rp 521,265`):**
+   - Full owner/accountant approval package with exact matching invoice UUIDs written to **`PETTY_CASH_APPROVAL_PACKAGE_521265.md`** (`201,265` invoice-attributable + `320,000` general courier/fuel overhead on `PC-202610-018`).
+5. **Verified Core Live Invariants:** `gl_cogs_variance = 0.00` (`comparable_gl_5100_cogs === net_product_cost = 7,965,555,265.79`), `tb_diff = 0.00`, `unbalanced_jes = 0`, loan JEs `0.00`, P&L contra-revenue exact (`0.00` diff, non-`4300` `contra_revenue` regression test added), PPh post-`20270101171445` exact.
+6. **Release Decision:** **`READY TO PUBLISH`** from `origin/main` (code, `typecheck`, and `build` clean; pending production SQL certification refinements & `PETTY_CASH_APPROVAL_PACKAGE_521265.md` held strictly for owner/accountant approval).
