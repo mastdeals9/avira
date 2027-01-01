@@ -435,45 +435,73 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
   };
 
   const loadStockReport = async () => {
-    const [{ data, error }, costingRes, layersRes] = await Promise.all([
-      supabase
-        .from('batches')
-        .select('id, batch_number, product_id, current_stock, products(product_code, product_name, category, unit)')
-        .eq('is_active', true)
-        .gt('current_stock', 0),
+    const PAGE_SIZE = 1000;
+    const fetchAllPages = async <T,>(
+      table: 'batches' | 'purchase_batch_cost_layers',
+      select: string,
+      build: (q: any) => any
+    ): Promise<T[]> => {
+      const all: T[] = [];
+      for (let offset = 0; ; offset += PAGE_SIZE) {
+        let q = supabase.from(table).select(select);
+        q = build(q);
+        const { data: page, error: pageErr } = await q.range(offset, offset + PAGE_SIZE - 1);
+        if (pageErr) throw pageErr;
+        if (!Array.isArray(page)) throw new Error(`Unexpected response loading ${table}`);
+        all.push(...(page as T[]));
+        if (page.length < PAGE_SIZE) break;
+      }
+      return all;
+    };
+
+    const [batches, costingRes, allLayers] = await Promise.all([
+      fetchAllPages<any>(
+        'batches',
+        'id, batch_number, product_id, current_stock, products(product_code, product_name, category, unit)',
+        (q) => q.eq('is_active', true).gt('current_stock', 0).order('id', { ascending: true })
+      ),
       supabase.rpc('get_batches_costing_list'),
-      supabase
-        .from('purchase_batch_cost_layers')
-        .select('batch_id, quantity, final_functional_unit_cost, functional_unit_cost, created_at')
-        .order('created_at', { ascending: true }),
+      fetchAllPages<any>(
+        'purchase_batch_cost_layers',
+        'id, batch_id, quantity, final_functional_unit_cost, functional_unit_cost, created_at',
+        (q) => q.order('created_at', { ascending: true }).order('id', { ascending: true })
+      ),
     ]);
-    if (error) throw error;
+
     if (costingRes.error || !Array.isArray(costingRes.data)) {
       throw new Error(
         `Unable to load batch costing data: ${costingRes.error?.message || 'Unexpected empty costing response'}. Stock report blocked to prevent misleading zero-cost valuation.`
       );
     }
+
     const costingMap = new Map<string, any>();
     for (const c of costingRes.data as any[]) costingMap.set(c.id, c);
 
-    // Group FIFO purchase layers per batch (remaining stock draws from newest remaining layers)
+    // Group validated FIFO purchase layers per batch (deterministic created_at ASC, id ASC)
     const layersByBatch = new Map<string, Array<{ qty: number; unitCost: number }>>();
-    if (!layersRes.error && Array.isArray(layersRes.data)) {
-      for (const l of layersRes.data as any[]) {
-        const list = layersByBatch.get(l.batch_id) || [];
-        list.push({
-          qty: Number(l.quantity || 0),
-          unitCost: Number(l.final_functional_unit_cost ?? l.functional_unit_cost ?? 0),
-        });
-        layersByBatch.set(l.batch_id, list);
+    for (const l of allLayers) {
+      const lQty = Number(l.quantity);
+      const lUnit = Number(l.final_functional_unit_cost ?? l.functional_unit_cost);
+      if (!Number.isFinite(lQty) || lQty < 0) {
+        throw new Error(`Invalid FIFO layer quantity on layer ${l.id} (batch ${l.batch_id}).`);
       }
+      if (!Number.isFinite(lUnit) || lUnit < 0) {
+        throw new Error(`Invalid FIFO layer unit cost on layer ${l.id} (batch ${l.batch_id}).`);
+      }
+      const list = layersByBatch.get(l.batch_id) || [];
+      list.push({ qty: lQty, unitCost: lUnit });
+      layersByBatch.set(l.batch_id, list);
     }
 
     const grouped = new Map<string, any>();
     const missingCostBatches: string[] = [];
-    (data || []).forEach((batch: any) => {
+    const zeroCostLayersBatches: string[] = [];
+    batches.forEach((batch: any) => {
       const p = Array.isArray(batch.products) ? batch.products[0] : batch.products;
-      const qty = Number(batch.current_stock || 0);
+      const qty = Number(batch.current_stock);
+      if (!Number.isFinite(qty) || qty < 0) {
+        throw new Error(`Invalid current_stock on batch ${batch.batch_number || batch.id}.`);
+      }
       const c = costingMap.get(batch.id);
       const layers = layersByBatch.get(batch.id) || [];
 
@@ -484,15 +512,18 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
         batchValue = 0;
         for (let i = layers.length - 1; i >= 0 && rem > 0; i--) {
           const take = Math.min(rem, layers[i].qty);
+          if (take > 0 && layers[i].unitCost <= 0) {
+            zeroCostLayersBatches.push(batch.batch_number || batch.id);
+          }
           batchValue += take * layers[i].unitCost;
           rem -= take;
         }
         if (rem > 0.0001) {
-          const fallbackCost = c ? Number(c.landed_cost_per_unit ?? c.cost_per_unit ?? c.import_price ?? 0) : 0;
-          if (!c || fallbackCost <= 0) {
+          const fallbackCost = c ? Number(c.landed_cost_per_unit ?? c.cost_per_unit ?? c.import_price ?? NaN) : NaN;
+          if (!c || !Number.isFinite(fallbackCost) || fallbackCost <= 0) {
             missingCostBatches.push(batch.batch_number || batch.id);
           }
-          batchValue += rem * fallbackCost;
+          batchValue += rem * (Number.isFinite(fallbackCost) ? fallbackCost : 0);
         }
       } else {
         const cost = c ? Number(c.landed_cost_per_unit ?? c.cost_per_unit ?? c.import_price ?? NaN) : NaN;
@@ -519,6 +550,11 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
     if (missingCostBatches.length > 0) {
       throw new Error(
         `Stock costing unavailable for active batch(es): ${missingCostBatches.slice(0, 5).join(', ')}${missingCostBatches.length > 5 ? ` (+${missingCostBatches.length - 5} more)` : ''}. Stock valuation report blocked to prevent misleading zero-cost totals.`
+      );
+    }
+    if (zeroCostLayersBatches.length > 0) {
+      throw new Error(
+        `Zero-cost FIFO layer detected on active in-stock batch(es): ${[...new Set(zeroCostLayersBatches)].slice(0, 5).join(', ')}. Stock valuation blocked until costing is resolved.`
       );
     }
 

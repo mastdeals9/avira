@@ -250,10 +250,17 @@ export function buildSalesProfitabilityWorkbook(
   );
   const glBridge = computeGl5100CutoffBridge(company, dataset.postCutoffGl5100Corrections || []);
   const gl5100Cogs = glBridge.postedGl5100AtCutoff;
-  const glCogsVariance = glBridge.rawVariance;
+  const comparableGl5100Cogs = glBridge.comparableGl5100Cogs;
+  const unexplainedResidual = glBridge.unexplainedResidual;
   const adjustedGrossProfit = Number(company.gross_profit || 0);
   const adjustedNetProfit = Number(company.profit_after_sales_expenses || 0);
   const marginRatio = netSales > 0 ? adjustedNetProfit / netSales : 0;
+  const reconStatusLabel =
+    glBridge.reconciliationStatus === 'RECONCILED'
+      ? 'RECONCILED (Within Rp 5.00 Tolerance)'
+      : glBridge.reconciliationStatus === 'GL_UNAVAILABLE'
+        ? 'GL 5100 UNAVAILABLE'
+        : `UNRECONCILED (Residual: IDR ${(unexplainedResidual ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
   const detailLineCogsTotal = Math.round(detailRows.reduce((s, d) => s + (d.line_cost ?? 0), 0) * 100) / 100;
   const je0509Trueup =
     detailRows.length > 0 ? Math.round((productCogs - detailLineCogsTotal) * 100) / 100 : 0;
@@ -277,50 +284,20 @@ export function buildSalesProfitabilityWorkbook(
     ['Posting-Period GL 5100 Reclassification (IDR)', currentPeriodReclass, 'GL 5100 landed-cost reclass journals posted in selected period (excluded from invoice-date COGS)', IDR_NUM_FMT],
     ['Unresolved Source-Journal Exposure (IDR)', unresolvedSourceExposure, 'Full unresolved source-journal exposure affecting selected invoice-date period (not allocated to period COGS)', IDR_NUM_FMT],
     ['Reconciled Product COGS (IDR)', reconciledProductCogs, 'Canonical period COGS matching Product and Monthly rollups', IDR_NUM_FMT],
-    ['Posted GL 5100 COGS (IDR)', gl5100Cogs, 'Authoritative GL 5100 balance posted within selected period cutoff', IDR_NUM_FMT],
-    ...(glBridge.postCutoffCorrectionTotal !== 0
-      ? [
-          [
-            'Post-Cutoff COGS Correction — Selected Period (IDR)',
-            glBridge.postCutoffCorrectionTotal,
-            `Allocations attributable to ${startDate}..${endDate} sales (${glBridge.postCutoffCorrections.map((c) => `${c.entry_number} posted ${c.entry_date}, ${c.allocation_count} allocs`).join('; ')})`,
-            IDR_NUM_FMT,
-          ] as [string, number, string, string],
-          [
-            'Post-Cutoff Journal Full Posting (IDR)',
-            glBridge.postCutoffFullJournalTotal,
-            `Full GL 5100 posting on later-dated journal (${glBridge.postCutoffCorrections.map((c) => `${c.entry_number} on ${c.entry_date}`).join(', ')})`,
-            IDR_NUM_FMT,
-          ] as [string, number, string, string],
-          [
-            'GL 5100 Including Selected-Period Correction (IDR)',
-            glBridge.gl5100AfterPostCutoffCorrection,
-            'Posted GL 5100 at cutoff plus selected-period post-cutoff allocations',
-            IDR_NUM_FMT,
-          ] as [string, number, string, string],
-          [
-            'GL 5100 Rounding Residual (IDR)',
-            glBridge.fullJournalRoundingResidual !== 0 ? glBridge.fullJournalRoundingResidual : glBridge.residualAfterCorrection,
-            'Sub-rupiah layer allocation vs full journal posting rounding residual',
-            IDR_NUM_FMT,
-          ] as [string, number, string, string],
-        ]
-      : [
-          [
-            glBridge.isMaterialVariance ? 'GL 5100 Cutoff / Timing Variance (IDR)' : 'GL 5100 Rounding Residual (IDR)',
-            glCogsVariance,
-            glBridge.isMaterialVariance
-              ? 'Cross-period COGS journal timing / unexplained difference between sales-period FIFO cost and GL 5100 posting dates'
-              : 'Sub-rupiah layer rounding residual',
-            IDR_NUM_FMT,
-          ] as [string, number, string, string],
-        ]),
+    ['Posted GL 5100 COGS (IDR)', gl5100Cogs ?? 'UNAVAILABLE', 'Authoritative GL 5100 balance posted within selected period cutoff', gl5100Cogs !== null ? IDR_NUM_FMT : undefined],
+    ['Less: Current-Period GL 5100 Reclassification (IDR)', -glBridge.currentPeriodReclass, 'GL 5100 landed-cost reclass journals posted in selected period', IDR_NUM_FMT],
+    ['Plus: Post-Cutoff True-Up Allocations (IDR)', glBridge.postCutoffTrueupCogs, 'True-up allocations attributable to selected-period sales posted after cutoff', IDR_NUM_FMT],
+    ['Less: Prior-Period True-Up in GL (IDR)', -glBridge.priorPeriodTrueupInGl, 'True-up allocations posted in selected period for prior-period sales', IDR_NUM_FMT],
+    ['Comparable GL 5100 COGS (IDR)', comparableGl5100Cogs ?? 'UNAVAILABLE', 'Posted GL - Reclassification + Post-Cutoff - Prior-Period', comparableGl5100Cogs !== null ? IDR_NUM_FMT : undefined],
+    ['Unexplained Residual vs Comparable GL (IDR)', unexplainedResidual ?? 'UNAVAILABLE', 'Product COGS minus Comparable GL 5100 COGS (canonical tolerance: Rp 5.00)', unexplainedResidual !== null ? IDR_NUM_FMT : undefined],
     [
       'GL 5100 Reconciliation Status',
-      glBridge.isMaterialVariance ? 'UNRECONCILED' : 'RECONCILED',
-      glBridge.isMaterialVariance
-        ? `Unexplained/timing variance of IDR ${glCogsVariance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — Product Profitability is separate from statutory GL P&L`
-        : 'Within Rp 5.00 rounding tolerance after dynamic cutoff & reclass bridge',
+      glBridge.reconciliationStatus,
+      glBridge.reconciliationStatus === 'RECONCILED'
+        ? 'Within Rp 5.00 canonical tolerance after dynamic GL 5100 bridge (Product Profitability remains separate from statutory GL P&L)'
+        : glBridge.reconciliationStatus === 'GL_UNAVAILABLE'
+          ? 'GL 5100 figure unavailable — reconciliation cannot be confirmed'
+          : `Unexplained variance of IDR ${(unexplainedResidual ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — Product Profitability is separate from statutory GL P&L`,
     ],
     ['Inventory 1130 Rounding Residual (IDR)', glBridge.inventory1130RoundingResidual, 'Separate inventory GL 1130 vs supported valuation rounding residual', IDR_NUM_FMT],
     ['Adjusted Gross Profit (IDR)', adjustedGrossProfit, 'Net Sales minus GL-Reconciled COGS (GL-Adjusted Company Basis)', IDR_NUM_FMT],
@@ -725,7 +702,7 @@ export function buildSalesProfitabilityWorkbook(
       });
 
       const prodGlRow = wsProd.addRow([
-        'GL-ADJUSTED COMPANY TOTAL (Matches SUMMARY & GL 5100)',
+        `PRODUCT PROFITABILITY TOTAL (Separate from Statutory GL P&L — ${reconStatusLabel})`,
         prodUnitSummary,
         '',
         '',
@@ -1035,8 +1012,8 @@ export function buildSalesProfitabilityWorkbook(
         });
 
         const detGlRow = wsDetail.addRow([
-          'GL-ADJUSTED COMPANY TOTAL',
-          'Matches SUMMARY & GL 5100',
+          'PRODUCT PROFITABILITY TOTAL',
+          `${reconStatusLabel} (Separate from Statutory GL P&L)`,
           '',
           '',
           '',

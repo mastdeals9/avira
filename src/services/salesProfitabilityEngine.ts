@@ -40,6 +40,9 @@ export interface CompanyProfitabilitySummary {
   has_detail_rollup_mismatch?: boolean;
   reconciled_product_cogs?: number;
   gl_5100_cogs?: number;
+  post_cutoff_trueup_cogs?: number;
+  prior_period_trueup_in_gl?: number;
+  comparable_gl_5100_cogs?: number;
   gl_cogs_variance?: number;
   inventory_1130_variance?: number;
   cancelled_invoices?: {
@@ -594,37 +597,61 @@ export interface PostCutoffGl5100Line {
   description: string;
 }
 
+export const CANONICAL_GL_RECON_TOLERANCE = 5;
+
 export interface Gl5100CutoffBridge {
   reconciledCogs: number;
-  postedGl5100AtCutoff: number;
-  rawVariance: number;
+  gl5100Available: boolean;
+  postedGl5100AtCutoff: number | null;
+  currentPeriodReclass: number;
+  postCutoffTrueupCogs: number;
+  priorPeriodTrueupInGl: number;
+  comparableGl5100Cogs: number | null;
+  rawVariance: number | null; // reconciledCogs - postedGl5100AtCutoff (includes legitimate timing/reclass)
+  unexplainedResidual: number | null; // reconciledCogs - comparableGl5100Cogs
   postCutoffCorrections: PostCutoffGl5100Line[];
   postCutoffCorrectionTotal: number; // Selected-period attributable total
   postCutoffFullJournalTotal: number; // Full GL 5100 posting total of those post-cutoff journals
-  gl5100AfterPostCutoffCorrection: number; // Posted at cutoff + selected-period post-cutoff allocations
-  residualAfterCorrection: number; // reconciledCogs - gl5100AfterPostCutoffCorrection
-  fullJournalRoundingResidual: number; // fullJournalTotal - postCutoffCorrectionTotal (e.g. -1.63)
+  gl5100AfterPostCutoffCorrection: number | null; // Posted at cutoff + selected-period post-cutoff allocations
+  residualAfterCorrection: number | null; // reconciledCogs - comparableGl5100Cogs
+  fullJournalRoundingResidual: number; // postCutoffCorrectionTotal - postCutoffFullJournalTotal
   isMaterialVariance: boolean;
+  reconciliationStatus: 'RECONCILED' | 'UNRECONCILED' | 'GL_UNAVAILABLE';
   inventory1130RoundingResidual: number;
   isInventoryRoundingOnly: boolean;
 }
 
 /**
- * Pure bridge separating sales-period FIFO COGS, GL 5100 posted by cutoff,
- * later-posted correcting journals (period-attributable vs full journal posting), and rounding residuals.
+ * Pure bridge matching the canonical SQL formula in
+ * private.get_sales_profitability_summary_impl_205419:
+ *   comparable_gl_5100_cogs = gl_5100_cogs - reclass + post_cutoff - prior_period
+ *   unexplainedResidual = reconciled_product_cogs - comparable_gl_5100_cogs
+ * Never substitutes missing GL figures with product COGS.
+ * Uses the canonical Rp 5.00 tolerance consistently.
  */
 export function computeGl5100CutoffBridge(
-  company: Pick<
-    CompanyProfitabilitySummary,
-    'reconciled_product_cogs' | 'net_product_cost' | 'gl_5100_cogs' | 'gl_cogs_variance' | 'inventory_1130_variance'
+  company: Partial<
+    Pick<
+      CompanyProfitabilitySummary,
+      | 'reconciled_product_cogs'
+      | 'net_product_cost'
+      | 'gl_5100_cogs'
+      | 'current_period_landed_cost_reclass'
+      | 'post_cutoff_trueup_cogs'
+      | 'prior_period_trueup_in_gl'
+      | 'comparable_gl_5100_cogs'
+      | 'gl_cogs_variance'
+      | 'inventory_1130_variance'
+    >
   >,
   postCutoffCorrections: PostCutoffGl5100Line[] = []
 ): Gl5100CutoffBridge {
-  const reconciledCogs = Number(company.reconciled_product_cogs ?? company.net_product_cost ?? 0);
-  const postedGl5100AtCutoff = Number(company.gl_5100_cogs ?? reconciledCogs);
-  const rawVariance = Number(
-    company.gl_cogs_variance ?? Math.round((reconciledCogs - postedGl5100AtCutoff) * 100) / 100
-  );
+  const reconciledCogs = Math.round(Number(company.reconciled_product_cogs ?? company.net_product_cost ?? 0) * 100) / 100;
+  const hasPostedGl = company.gl_5100_cogs !== undefined && company.gl_5100_cogs !== null && Number.isFinite(Number(company.gl_5100_cogs));
+  const postedGl5100AtCutoff = hasPostedGl ? Math.round(Number(company.gl_5100_cogs) * 100) / 100 : null;
+  const currentPeriodReclass = Math.round(Number(company.current_period_landed_cost_reclass ?? 0) * 100) / 100;
+  const priorPeriodTrueupInGl = Math.round(Number(company.prior_period_trueup_in_gl ?? 0) * 100) / 100;
+
   const postCutoffCorrectionTotal =
     Math.round(
       postCutoffCorrections.reduce((s, c) => s + Number(c.allocated_amount ?? c.net_amount ?? 0), 0) * 100
@@ -633,27 +660,61 @@ export function computeGl5100CutoffBridge(
     Math.round(
       postCutoffCorrections.reduce((s, c) => s + Number(c.full_journal_amount ?? c.net_amount ?? 0), 0) * 100
     ) / 100;
-  const gl5100AfterPostCutoffCorrection =
-    Math.round((postedGl5100AtCutoff + postCutoffCorrectionTotal) * 100) / 100;
-  const residualAfterCorrection =
-    Math.round((reconciledCogs - gl5100AfterPostCutoffCorrection) * 100) / 100;
+  const postCutoffTrueupCogs =
+    company.post_cutoff_trueup_cogs !== undefined && company.post_cutoff_trueup_cogs !== null
+      ? Math.round(Number(company.post_cutoff_trueup_cogs) * 100) / 100
+      : postCutoffCorrectionTotal;
+
+  const comparableGl5100Cogs = hasPostedGl
+    ? company.comparable_gl_5100_cogs !== undefined && company.comparable_gl_5100_cogs !== null && Number.isFinite(Number(company.comparable_gl_5100_cogs))
+      ? Math.round(Number(company.comparable_gl_5100_cogs) * 100) / 100
+      : Math.round((postedGl5100AtCutoff! - currentPeriodReclass + postCutoffTrueupCogs - priorPeriodTrueupInGl) * 100) / 100
+    : null;
+
+  const rawVariance = hasPostedGl
+    ? Math.round((reconciledCogs - postedGl5100AtCutoff!) * 100) / 100
+    : null;
+  const unexplainedResidual =
+    comparableGl5100Cogs !== null
+      ? Math.round((reconciledCogs - comparableGl5100Cogs) * 100) / 100
+      : null;
+
+  const gl5100AfterPostCutoffCorrection = hasPostedGl
+    ? Math.round((postedGl5100AtCutoff! + postCutoffCorrectionTotal) * 100) / 100
+    : null;
   const fullJournalRoundingResidual =
     Math.round((postCutoffCorrectionTotal - postCutoffFullJournalTotal) * 100) / 100;
-  const inventory1130RoundingResidual = Number(company.inventory_1130_variance ?? 0);
+  const inventory1130RoundingResidual = Math.round(Number(company.inventory_1130_variance ?? 0) * 100) / 100;
+
+  const isMaterialVariance =
+    unexplainedResidual === null ? true : Math.abs(unexplainedResidual) > CANONICAL_GL_RECON_TOLERANCE;
+  const reconciliationStatus: Gl5100CutoffBridge['reconciliationStatus'] =
+    !hasPostedGl
+      ? 'GL_UNAVAILABLE'
+      : isMaterialVariance
+        ? 'UNRECONCILED'
+        : 'RECONCILED';
 
   return {
     reconciledCogs,
+    gl5100Available: hasPostedGl,
     postedGl5100AtCutoff,
+    currentPeriodReclass,
+    postCutoffTrueupCogs,
+    priorPeriodTrueupInGl,
+    comparableGl5100Cogs,
     rawVariance,
+    unexplainedResidual,
     postCutoffCorrections,
     postCutoffCorrectionTotal,
     postCutoffFullJournalTotal,
     gl5100AfterPostCutoffCorrection,
-    residualAfterCorrection,
+    residualAfterCorrection: unexplainedResidual,
     fullJournalRoundingResidual,
-    isMaterialVariance: Math.abs(rawVariance) > 10,
+    isMaterialVariance,
+    reconciliationStatus,
     inventory1130RoundingResidual,
-    isInventoryRoundingOnly: Math.abs(inventory1130RoundingResidual) <= 10,
+    isInventoryRoundingOnly: Math.abs(inventory1130RoundingResidual) <= CANONICAL_GL_RECON_TOLERANCE,
   };
 }
 
