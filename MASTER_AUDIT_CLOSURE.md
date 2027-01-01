@@ -749,3 +749,31 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - Direct local QA (`127.0.0.1:54322`): **`144 PASS`** + Ephemeral PG 54329 (`npm run test:ephemeral-pg`): **`6/6` files (`114/114` tests) PASS** = **`150 / 200` verified files PASS**.
 - **22** production historical data files covered by `scripts/verify-production-historical-invariants.sql` (including `pph22-import-classification-regression`).
 - **28** remaining local legacy test files remain honestly open (zero assertions skipped, weakened, or deleted; zero production writes).
+
+
+---
+
+## 26. Final Finance Audit Closure — Items 2, 5, and 6 (2027-01-01)
+
+### A. Item 2 — August 2026 PPh Reporting Root Cause & Safe Proposal
+- **Exact identity proved:** `1,129,500 (PPh21) + 312,000 (PPh23) = 1,441,500`. Missing from canonical `PPh_Unifikasi` (`1,254,000`): **`187,500`** = `87,500` (`EXP/26/222` PPh21 misassigned to PPh23 period) + `50,000` (`EXP/26/179` assigned to Nov) + `50,000` (`EXP/26/180` assigned to Nov).
+- **Two regressions confirmed in `20261130040000_final_production_accounting_closure.sql` (`vw_canonical_tax_period_amounts`):**
+  1. `alloc_pph` omitted the sibling `p_sub` `(fiscal_year, period_month)` join for `PPh_Unifikasi` (unlike `unalloc_pph` and `pv_pph`).
+  2. `resolved_pph_total` accidentally dropped `tp.status = 'paid'`, `tp.filed_at IS NOT NULL`, and `COALESCE(pa.actual_paid, 0) > 0.01` from the immutable snapshot guard (`20261114093434`).
+- **Safe unapplied forward SQL proposal:** `supabase/proposals/20270101_fix_pph_unifikasi_and_allocation_period_guard.sql` (syntax-tested in local QA `127.0.0.1:54322` inside `BEGIN ... ROLLBACK` — zero errors, zero production writes).
+- **Old expectation `1,844,566`:** unsubstantiated (`+403,066` above paid `1,441,500`); retained untouched pending independent production SQL check (#4, #11, #12, #13).
+
+### B. Item 5 — Expanded Production SQL Script & 22-File Manifest (**PENDING**)
+- Expanded **`scripts/verify-production-historical-invariants.sql`** from 10 to **18 strictly read-only `SELECT` checks** covering August PPh periods, misallocated PPh rows (`EXP/26/222, 179, 180`), August tax payments, all 17 additional `EXP/26/*` vouchers, 7 additional `JE261*` entries, 6 import containers, `SAPJ-26-016/023`, and key GL control accounts (`1102, 111101, 1120, 1130, 1150, 1155, 2110, 2120, 2137, 5100`).
+- Created **`PRODUCTION_VERIFICATION_MANIFEST_22_FILES.md`** listing all 22 files with exact assertions, SQL check mappings, and **`PENDING`** status (**zero unexecuted assertions counted as passed**).
+
+### C. Item 6 — Final Local Regression Status & Build Gates
+- Fixed `tests/p2-3-ap-control-reconciliation.test.mjs` (`6100` → active expense CoA `IN ('6100','6400','6900')`): **`3/3 PASS`**.
+- **200-file Finance keyword suite (`127.0.0.1:54322`):** **`145 PASS / 55 FAIL`** directly (up from `144` → **`145`**).
+- **Ephemeral PG 54329 runner (`npm run test:ephemeral-pg`):** **`6/6` files (`114/114` tests) PASS**.
+- **Effective verified passing total:** **`151 / 200` files PASS**.
+- **Unresolved exceptions (honestly reported):**
+  - `22` files awaiting independent read-only production verification (`PRODUCTION_VERIFICATION_MANIFEST_22_FILES.md`).
+  - `27` remaining legacy local test files (e.g., `bank-unlink` / `p2-1` requiring seeded `bank_statement_lines`, historical fixture tests, drifted UI source-regex checks; zero assertions skipped, weakened, or deleted).
+- **Build gates:** `npm run typecheck` (0 errors), `npm run build` (clean in `44.41s`).
+- **Strict controls preserved:** zero production writes, zero DDL applied to production, zero Bolt publication, zero real emails sent.

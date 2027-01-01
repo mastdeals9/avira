@@ -131,3 +131,115 @@ SELECT '10_HISTORICAL_DOCS' AS check_name,
 FROM public.sales_invoices
 WHERE invoice_number IN ('SAPJ-26-013', 'SAPJ-26-061', 'SAPJ-26-054', 'SAPJ-26-065', 'SAPJ-26-068', 'SAPJ-26-069', 'SAPJ-26-073')
 ORDER BY invoice_number;
+
+
+-- 11. ITEM 2 — August 2026 PPh Consolidated / PPh21 / PPh23 / PPh_Unifikasi & Payments
+-- Expected: PPh21 = 1,129,500 (paid), PPh23 = 312,000 (paid), Consolidated = 1,441,500, Outstanding = 0
+SELECT '11_AUG_2026_PPH_PERIODS' AS check_name,
+       tax_type, status, filing_status,
+       ROUND(pph_total, 2) AS pph_total,
+       ROUND(paid_amount, 2) AS paid_amount,
+       ROUND(outstanding_amount, 2) AS outstanding_amount
+FROM public.vw_canonical_tax_period_amounts
+WHERE fiscal_year = 2026 AND period_month = 8 AND tax_type <> 'PPN'
+ORDER BY tax_type;
+
+-- 12. ITEM 2 — Misallocated / Cross-Period PPh Allocation Diagnostic (EXP/26/222, EXP/26/179, EXP/26/180)
+-- Expected: EXP/26/222 (87,500 PPh21 -> PPh23), EXP/26/179 & 180 (50,000 each -> Nov)
+SELECT '12_PPH_MISALLOCATED_ROWS' AS check_name,
+       fe.voucher_number,
+       fe.expense_date,
+       tc.tax_type AS expense_tax_type,
+       tp.tax_type AS alloc_tax_type,
+       tp.fiscal_year,
+       tp.period_month,
+       ROUND(fepa.recognized_pph_amount, 2) AS recognized_pph_amount,
+       fepa.is_reversed
+FROM public.finance_expense_pph_allocations fepa
+JOIN public.finance_expenses fe ON fe.id = fepa.expense_id
+LEFT JOIN public.tax_codes tc ON tc.id = fe.pph_code_id
+JOIN public.tax_periods tp ON tp.id = fepa.tax_period_id
+WHERE fe.voucher_number IN ('EXP/26/222', 'EXP/26/179', 'EXP/26/180')
+   OR (NOT COALESCE(fepa.is_reversed, false)
+       AND (tc.tax_type IS DISTINCT FROM tp.tax_type
+            OR EXTRACT(YEAR FROM fe.expense_date)::int <> tp.fiscal_year
+            OR EXTRACT(MONTH FROM fe.expense_date)::int <> tp.period_month))
+ORDER BY fe.voucher_number, tp.fiscal_year, tp.period_month;
+
+-- 13. August 2026 PPh Tax Payments & Bank Reconciliation Status
+SELECT '13_AUG_2026_TAX_PAYMENTS' AS check_name,
+       tp.tax_type, tp.fiscal_year, tp.period_month,
+       tpay.status, ROUND(tpay.amount, 2) AS amount, tpay.payment_date
+FROM public.tax_payments tpay
+JOIN public.tax_periods tp ON tp.id = tpay.tax_period_id
+WHERE tp.fiscal_year = 2026 AND tp.period_month = 8 AND tp.tax_type <> 'PPN'
+ORDER BY tp.tax_type, tpay.payment_date;
+
+-- 14. Additional Historical Expense Vouchers (BPJS, DPP Nilai Lain, Utility, Broker, Unpost/Lifecycle)
+SELECT '14_MORE_HISTORICAL_EXPENSES' AS check_name,
+       voucher_number, expense_date, expense_category,
+       ROUND(amount, 2) AS amount,
+       ROUND(COALESCE(ppn_amount, 0), 2) AS ppn_amount,
+       ROUND(COALESCE(pph_amount, 0), 2) AS pph_amount,
+       ROUND(COALESCE(paid_amount, 0), 2) AS paid_amount,
+       approval_status,
+       supplier_id IS NOT NULL AS has_supplier
+FROM public.finance_expenses
+WHERE voucher_number IN (
+  'EXP/26/023', 'EXP/26/024', 'EXP/26/097', 'EXP/26/098',
+  'EXP/26/139', 'EXP/26/140', 'EXP/26/168', 'EXP/26/221',
+  'EXP/26/251', 'EXP/26/314', 'EXP/26/317', 'EXP/26/318',
+  'EXP/26/363', 'EXP/26/366', 'EXP/26/399', 'EXP/26/415', 'EXP/26/416'
+)
+ORDER BY voucher_number;
+
+-- 15. Additional Historical Journal Entries
+SELECT '15_MORE_HISTORICAL_JES' AS check_name,
+       entry_number, entry_date, source_module,
+       is_posted, is_reversed, is_cancelled,
+       ROUND(total_debit, 2) AS total_debit,
+       ROUND(total_credit, 2) AS total_credit
+FROM public.journal_entries
+WHERE entry_number IN (
+  'JE2610-0181', 'JE2611-0363', 'JE2611-0512',
+  'JE2611-0520', 'JE2611-0522', 'JE2611-0524', 'JE2611-0649'
+)
+ORDER BY entry_number;
+
+-- 16. Additional Import Containers Referenced Across Regression Suite
+SELECT '16_HISTORICAL_CONTAINERS' AS check_name,
+       ic.container_ref,
+       COUNT(fe.id) AS linked_approved_expenses,
+       ROUND(COALESCE(SUM(fe.amount), 0), 2) AS raw_expense_sum
+FROM public.import_containers ic
+LEFT JOIN public.finance_expenses fe
+       ON fe.import_container_id = ic.id
+      AND fe.approval_status = 'approved'
+WHERE ic.container_ref IN (
+  'E0000041/2627', 'E0000085/2627', 'E0000167/2627',
+  'E0000274/2526', 'E0000311/2526', 'E0000333/2526'
+)
+GROUP BY ic.container_ref
+ORDER BY ic.container_ref;
+
+-- 17. Additional Historical Sales Invoices (SAPJ-26-016, SAPJ-26-023)
+SELECT '17_MORE_HISTORICAL_INVOICES' AS check_name,
+       invoice_number, invoice_date, document_status,
+       ROUND(total_amount, 2) AS total_amount, payment_status
+FROM public.sales_invoices
+WHERE invoice_number IN ('SAPJ-26-016', 'SAPJ-26-023')
+ORDER BY invoice_number;
+
+-- 18. COA 1150 (PPN Input) & 2120 (PPN Output) & 111101 (BCA IDR) Balances
+SELECT '18_KEY_CONTROL_BALANCES' AS check_name,
+       a.code, a.name,
+       ROUND(COALESCE(SUM(jel.debit - jel.credit), 0), 2) AS net_debit
+FROM public.chart_of_accounts a
+JOIN public.journal_entry_lines jel ON jel.account_id = a.id
+JOIN public.journal_entries je ON je.id = jel.journal_entry_id
+WHERE je.is_posted = true
+  AND NOT COALESCE(je.is_reversed, false)
+  AND NOT COALESCE(je.is_cancelled, false)
+  AND a.code IN ('1102', '111101', '1120', '1130', '1150', '1155', '2110', '2120', '2137', '5100')
+GROUP BY a.code, a.name
+ORDER BY a.code;

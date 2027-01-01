@@ -78,7 +78,7 @@ test('Priority 2.3 — AP Control Reconciliation (GL 2110) & Supplier Subledger 
     );
     const adminId = adminUsers[0].id;
     const { rows: coa2110 } = await db.query(`SELECT id FROM public.chart_of_accounts WHERE code = '2110' LIMIT 1`);
-    const { rows: coaOffset } = await db.query(`SELECT id FROM public.chart_of_accounts WHERE code = '6100' LIMIT 1`);
+    const { rows: coaOffset } = await db.query(`SELECT id FROM public.chart_of_accounts WHERE code IN ('6100', '6400', '6900') ORDER BY CASE code WHEN '6100' THEN 1 WHEN '6400' THEN 2 ELSE 3 END LIMIT 1`);
     const apCoaId = coa2110[0].id;
     const offsetCoaId = coaOffset[0].id;
 
