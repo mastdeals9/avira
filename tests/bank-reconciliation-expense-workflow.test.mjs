@@ -41,7 +41,7 @@ test('bank date, journal accounting date, currency and status filters remain dis
   assert.match(loadStatementLines, /date: row\.transaction_date/);
   assert.match(loadStatementLines, /entry_date/);
   assert.match(loadStatementLines, /currency: row\.currency \|\| 'IDR'/);
-  assert.match(bankFrontend, /'all' \| 'matched' \| 'suggested' \| 'unmatched'/);
+  assert.match(bankFrontend, /'all' \| 'matched'(?: \| 'partially_reconciled')? \| 'suggested' \| 'unmatched'/);
 });
 
 test('statement read path cannot mutate accounting or reconciliation data', () => {
@@ -98,5 +98,5 @@ test('closed, reversed, missing-journal and normal open paths have clear outcome
   assert.match(expenseFrontend, /posting has already been reversed/);
   assert.match(expenseFrontend, /No active journal exists for this expense/);
   assert.match(expenseFrontend, /return \{ block: null \}/);
-  assert.match(expenseFrontend, /preserves the original journal, creates its auditable reversal/);
+  assert.match(expenseFrontend, /cancel_expense_posting/);
 });

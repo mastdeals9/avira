@@ -560,3 +560,19 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - **Permission guard:** `PERMISSION_GUARD_PASSED: sales_blocked_from_save_finance_expense=true`.
 - **PPN inclusive/exclusive RPC + GL:** `ALL_LOCAL_DB_PPN_TESTS_PASSED` (`default_false=true`, `441_base=365000`, `441_ppn=40150`, `bc=3000`, `je_dr_cr=408150`, `zero_rate_preserved=true`, `omit_preserved_draft=true`, `omit_preserved_approved=true`, `manual_incl_sum=405150`, `active_je_count=1`).
 - **Cross-period profitability conservation (deployed `20270101064147`):** Verified read-only across all `131` 2026 production lines (`annual_comm = 42,620,126.00 === sum_monthly_comm`, `annual_other = 37,836,463.00 === sum_monthly_other`).
+
+### L. Permanent Non-Container Landed Cost & Return COGS SQL Fix (2027-01-01)
+- **Proposal migration (NOT auto-applied to production):** `supabase/proposals/20270101_fix_non_container_landed_cost_and_return_cogs.sql` (includes rollback instructions).
+- **Root causes fixed and verified in isolated local QA (`127.0.0.1:54322`):**
+  1. `public.recalculate_batch_landed_cost(uuid)` now atomically synchronizes `public.purchase_batch_cost_layers` for non-container batches (proportional allocation with exact remainder on the final layer, recursion-guarded via `app.defer_cogs_propagation`) before calling `public.propagate_batch_cost_change(uuid)`.
+  2. Four profitability/sales report functions (`private.get_sales_profitability_summary_impl_205419`, `private.get_customer_sales_report_impl_179277`, `private.get_expense_vs_profit_report_impl_179278`, `private.get_monthly_sales_report_impl_179275`) now include posted, non-reversed, non-cancelled `credit_note_cogs_adjustment` journals alongside `credit_note_cogs`.
+- **Mandatory lifecycle proof (zero manual FIFO layer sync, `QA-CANON-B01` 50 kg @ Rp 60,000 → sell 20 kg → return 5 kg → freight):**
+  - `500,000`: unit `70,000`, closing `35 kg = 2,450,000`, invoice COGS `1,400,000`, return COGS `350,000`, net COGS `1,050,000`, gross profit `450,000`, total conserved `3,500,000` (`PASS`).
+  - `750,000`: unit `75,000`, closing `2,625,000`, invoice COGS `1,500,000`, return COGS `375,000`, net COGS `1,125,000`, gross profit `375,000`, total conserved `3,750,000` (`PASS`).
+  - `750,000 → 500,000`: restored `70,000 / 2,450,000 / 1,050,000 / 450,000` (`PASS`).
+  - `500,000 → excluded (0)`: restored `60,000 / 2,100,000 / 900,000 / 600,000` (`PASS`).
+  - `0 → re-enabled (500,000)`: restored `70,000 / 2,450,000 / 1,050,000 / 450,000` (`PASS`).
+  - Repeated `recalculate_batch_landed_cost` 3×: `0` duplicate JEs (`PASS`); `0` unbalanced JEs (`PASS`).
+- **Production impact assessment blocker:** `npx supabase db query --linked` returned `403 LegacyDbConfigLoginRoleStatusError` from this CLI session. Production remained strictly read-only. Run the read-only SELECT from the final report in the Supabase SQL Editor before applying the proposal migration.
+- **CRM Excel regression suite:** `tests/customer-excel-grid.test.mjs` — `7/7 PASS` (commit `83b7a22e` hardened cut/paste safety, clipboard verification, two-phase cross-customer moves, `beforeunload` guard, and `>1k` pagination).
+- **Updated Finance test progress (`b8128ac6`, `08cd3c5e`, `2b51baff`, plus `bank-reconciliation-expense-workflow` `9/9 PASS`):** `25` of the original `36` legacy Finance test failures resolved; `11` remaining (listed in §11.K minus resolved files).
