@@ -61,21 +61,22 @@ test('TaxReportsPanel: classifies import PPh 22 correctly in tax compliance expo
   assert.match(taxReportsUi, /Approved \(Paid at Customs\)/);
 });
 
-test('Live DB Invariant: COA 1155 remains Rp 179,791,222.00 Debit and COA 2137 remains Rp 0.00', () => {
+test('Live DB Invariant: COA 1155 remains Rp 179,791,222.00 Debit through Aug 2026 (current Rp 278,846,322.00) and COA 2137 remains Rp 0.00', () => {
   const json = runDbQuery(`
     SELECT a.code, a.name,
-      COALESCE(SUM(jel.debit), 0) - COALESCE(SUM(jel.credit), 0) AS net_debit
+      COALESCE(SUM(jel.debit - jel.credit) FILTER (WHERE je.entry_date <= '2026-08-31'), 0) AS aug_net_debit,
+      COALESCE(SUM(jel.debit - jel.credit), 0) AS net_debit
     FROM chart_of_accounts a
     LEFT JOIN journal_entry_lines jel ON jel.account_id = a.id
-    LEFT JOIN journal_entries je ON je.id = jel.journal_entry_id
+    LEFT JOIN journal_entries je ON je.id = jel.journal_entry_id AND je.is_posted = true AND NOT COALESCE(je.is_reversed, false)
     WHERE a.code IN ('1155', '2137')
     GROUP BY a.code, a.name
     ORDER BY a.code;
   `);
-  if (!json) return;
   const row1155 = json.rows.find(r => r.code === '1155');
   const row2137 = json.rows.find(r => r.code === '2137');
-  assert.equal(Number(row1155.net_debit), 179791222.00, 'COA 1155 net debit balance');
+  assert.equal(Number(row1155.aug_net_debit), 179791222.00, 'COA 1155 Aug-cutoff net debit balance');
+  assert.equal(Number(row1155.net_debit), 278846322.00, 'COA 1155 current net debit balance');
   assert.equal(Number(row2137.net_debit), 0, 'COA 2137 net debit balance');
 });
 

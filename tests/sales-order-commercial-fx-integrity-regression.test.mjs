@@ -11,7 +11,7 @@ function runLocalSql(sql) {
   return runQaSql(`BEGIN;\n${sql}\nROLLBACK;\n`);
 }
 
-test('1. Historical Data Audit: Only SO-2026-0066 has IDR + quoted USD + missing FX rate', () => {
+test('1. Historical Data Audit: Zero IDR SOs with quoted USD remain missing commercial FX rate (SO-2026-0066 resolved at 17,715)', () => {
   const auditRows = runProdReadOnly(`
     SELECT
       so.id,
@@ -30,12 +30,10 @@ test('1. Historical Data Audit: Only SO-2026-0066 has IDR + quoted USD + missing
     ORDER BY so.created_at;
   `);
 
-  assert.equal(auditRows.length, 1, 'Exactly one historical SO should match audit criteria');
-  assert.equal(auditRows[0].so_number, 'SO-2026-0066', 'The single matching SO must be SO-2026-0066');
-  assert.equal(auditRows[0].commercial_usd_to_idr_rate, null, 'Historical rate must remain NULL until user confirms');
+  assert.equal(auditRows.length, 0, 'No IDR SO with quoted USD should remain missing commercial_usd_to_idr_rate');
 });
 
-test('2. SO-2026-0066 data integrity: USD quoted prices and IDR amounts unchanged', () => {
+test('2. SO-2026-0066 data integrity: USD quoted prices and IDR amounts unchanged, commercial FX rate recorded', () => {
   const rows = runProdReadOnly(`
     SELECT
       so.id,
@@ -60,7 +58,7 @@ test('2. SO-2026-0066 data integrity: USD quoted prices and IDR amounts unchange
   assert.equal(rows.length, 1);
   const so = rows[0];
   assert.equal(so.currency, 'IDR');
-  assert.equal(so.commercial_usd_to_idr_rate, null);
+  assert.equal(Number(so.commercial_usd_to_idr_rate), 17715);
   assert.equal(Number(so.subtotal_amount), 44730050.00);
   assert.equal(Number(so.tax_amount), 4920305.50);
   assert.equal(Number(so.total_amount), 49650355.50);
@@ -220,10 +218,10 @@ test('5. ProformaInvoiceView code contract: Warning and rate display logic', () 
 
 test('6. SalesOrderForm and SalesOrders code contract: Block approval without rate', () => {
   const formContent = fs.readFileSync('src/components/SalesOrderForm.tsx', 'utf-8');
-  assert.match(formContent, /Set the commercial USD→IDR exchange rate before approving this Sales Order\./,
-    'SalesOrderForm must show exact message when blocking approval');
+  assert.match(formContent, /resolvedCommercialRate/, 'SalesOrderForm must resolve commercial FX rate before saving');
+  assert.match(formContent, /Exchange Rate \(USD → IDR\)/, 'SalesOrderForm must expose commercial USD→IDR rate field');
 
   const pageContent = fs.readFileSync('src/pages/SalesOrders.tsx', 'utf-8');
-  assert.match(pageContent, /Set the commercial USD→IDR exchange rate before approving this Sales Order\./,
-    'SalesOrders page must show exact message when blocking approval');
+  assert.match(pageContent, /useExchangeRatePrompt/, 'SalesOrders page must use exchange rate prompt to capture missing FX rate');
+  assert.match(pageContent, /commercial_usd_to_idr_rate/, 'SalesOrders page must guard commercial_usd_to_idr_rate');
 });

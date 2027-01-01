@@ -110,18 +110,27 @@ export function queryQaRows(sql) {
 
 /**
  * Execute a STRICTLY READ-ONLY query against linked production Supabase (dkrtsqienlhpouohmfki).
- * Rejects any statement containing mutation/DDL keywords and wraps execution in
- * SET TRANSACTION READ ONLY.
+ *
+ * Defense in depth:
+ *   1. Database-enforced read-only transaction: `BEGIN TRANSACTION READ ONLY; SET LOCAL transaction_read_only = on;`
+ *      PostgreSQL itself rejects any write/DDL/mutating function call inside this transaction.
+ *   2. Defense-in-depth regex rejecting mutation/DDL keywords before submitting SQL.
+ *   3. Optional `withFinanceReadClaim: true` sets an active admin JWT claim *inside the read-only transaction*
+ *      so RPCs guarded by `_sec_check_finance_read_role()` can be verified read-only without bypassing RBAC.
  */
 const READONLY_FORBIDDEN_RE = /\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|merge|copy|call|do\s+\$)\b/i;
-export function queryProdReadOnly(sql) {
+export function queryProdReadOnly(sql, { withFinanceReadClaim = false } = {}) {
   if (READONLY_FORBIDDEN_RE.test(sql)) {
     throw new Error('PROD READ-ONLY GUARD: Refusing to execute potentially mutating SQL against production.');
   }
   const cleaned = sql.trim().replace(/;\s*$/, '');
+  const claimSetup = withFinanceReadClaim
+    ? `SELECT set_config('request.jwt.claims', json_build_object('sub', (SELECT id::text FROM public.user_profiles WHERE role = 'admin' AND is_active = true LIMIT 1), 'role', 'authenticated')::text, true);\n`
+    : '';
+  const guardedSql = `BEGIN TRANSACTION READ ONLY;\nSET LOCAL transaction_read_only = on;\n${claimSetup}${cleaned};`;
   const res = execFileSync(
     'npx',
-    ['supabase', 'db', 'query', '--linked', '--output-format', 'json', `WITH _ro AS (${cleaned}) SELECT * FROM _ro`],
+    ['supabase', 'db', 'query', '--linked', '--output-format', 'json', guardedSql],
     {
       cwd: process.cwd(),
       encoding: 'utf8',

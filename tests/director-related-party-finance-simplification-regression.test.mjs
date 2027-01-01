@@ -14,8 +14,11 @@ function runLocalGuard(sql) {
 }
 
 test('1. Migration file and database structure exists', () => {
-  const migrationPath = path.join(process.cwd(), 'supabase/migrations/20260923160000_director_related_party_finance_simplification.sql');
-  assert.ok(fs.existsSync(migrationPath), 'Migration file must exist');
+  const migrationPath = path.join(
+    process.cwd(),
+    'supabase/migrations_archive/local_only_legacy/20260923160000_director_related_party_finance_simplification.sql',
+  );
+  assert.ok(fs.existsSync(migrationPath), 'Archived migration file must exist');
 
   const content = fs.readFileSync(migrationPath, 'utf-8');
   assert.match(content, /get_director_related_party_balance_summary/, 'Must declare get_director_related_party_balance_summary RPC');
@@ -87,9 +90,10 @@ test('3. General Ledger balances for 1310, 2105, and 3110 audit verification', (
 });
 
 test('4. Unified Director summary RPC matches General Ledger', () => {
-  const rows = runSql(`
-    SELECT get_director_related_party_balance_summary('Vijay Lunkad') as summary;
-  `);
+  const rows = queryProdReadOnly(
+    `SELECT get_director_related_party_balance_summary('Vijay Lunkad') as summary`,
+    { withFinanceReadClaim: true },
+  );
 
   assert.equal(rows.length, 1);
   const summary = rows[0].summary;
@@ -182,18 +186,30 @@ test('8. Duplicate bank allocation prevention', () => {
       v_bank_id uuid;
       v_upload_id uuid;
       v_line_id uuid;
+      v_je_id uuid;
+      v_coa_111101 uuid;
+      v_coa_2105 uuid;
     BEGIN
       SELECT id INTO v_admin_id FROM user_profiles WHERE role IN ('admin', 'accounts') LIMIT 1;
       SELECT id INTO v_bank_id FROM bank_accounts WHERE is_active = true LIMIT 1;
       SELECT id INTO v_upload_id FROM bank_statement_uploads LIMIT 1;
+      SELECT id INTO v_coa_111101 FROM chart_of_accounts WHERE code = '111101' LIMIT 1;
+      SELECT id INTO v_coa_2105 FROM chart_of_accounts WHERE code = '2105' LIMIT 1;
       PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin_id::text, 'role', 'authenticated')::text, true);
 
-      INSERT INTO bank_statement_lines (upload_id, bank_account_id, transaction_date, description, debit_amount, credit_amount, currency, reconciliation_status)
-      VALUES (v_upload_id, v_bank_id, '2026-12-15', 'QA Already Matched Director Line', 0, 10000000, 'IDR', 'matched')
+      INSERT INTO journal_entries (entry_number, entry_date, source_module, reference_number, description, total_debit, total_credit, is_posted, created_by)
+      VALUES ('JE-QA-DIR-DUP', '2026-12-15', 'manual', 'QA-DIR-DUP', 'QA director loan already matched', 10000000, 10000000, true, v_admin_id)
+      RETURNING id INTO v_je_id;
+      INSERT INTO journal_entry_lines (journal_entry_id, account_id, line_number, debit, credit, description)
+      VALUES (v_je_id, COALESCE(v_coa_111101, v_coa_2105), 1, 10000000, 0, 'Bank in'),
+             (v_je_id, v_coa_2105, 2, 0, 10000000, 'Director loan payable');
+
+      INSERT INTO bank_statement_lines (upload_id, bank_account_id, transaction_date, description, debit_amount, credit_amount, currency, reconciliation_status, matched_entry_id)
+      VALUES (v_upload_id, v_bank_id, '2026-12-15', 'QA Already Matched Director Line', 0, 10000000, 'IDR', 'matched', v_je_id)
       RETURNING id INTO v_line_id;
 
-      INSERT INTO bank_statement_allocations (bank_statement_line_id, document_type, document_id, allocation_amount, payment_kind)
-      VALUES (v_line_id, 'journal', gen_random_uuid(), 10000000, 'supplier');
+      INSERT INTO bank_statement_allocations (bank_statement_line_id, document_type, document_id, journal_entry_id, allocation_amount, payment_kind)
+      VALUES (v_line_id, 'journal', v_je_id, v_je_id, 10000000, 'supplier');
 
       BEGIN
         PERFORM record_director_related_party_bank_transaction(

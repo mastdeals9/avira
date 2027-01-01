@@ -87,9 +87,9 @@ await Promise.all(Array.from({ length: 8 }, async () => {
   while (idx < staticFiles.length) await runFile(staticFiles[idx++], 10000);
 }));
 
-// 2. Local DB tests strictly sequential (zero DDL deadlocks)
+// 2. Local DB tests strictly sequential (zero DDL deadlocks; 60s timeout for DB-enforced read-only prod CLI tests)
 for (const f of dbFiles) {
-  await runFile(f, 15000);
+  await runFile(f, 60000);
 }
 
 // 3. Disposable 54329 cluster suites (must NOT inherit PGHOST=127.0.0.1 / PGPORT=54322)

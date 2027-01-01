@@ -16,6 +16,16 @@ test('Universal Document Bank — Complete End-to-End Verification Suite', async
   let testBatchId = null;
 
   try {
+    await client.query(`
+      SELECT set_config(
+        'request.jwt.claims',
+        json_build_object(
+          'sub', (SELECT id::text FROM public.user_profiles WHERE role = 'admin' AND is_active = true LIMIT 1),
+          'role', 'authenticated'
+        )::text,
+        false
+      );
+    `);
     // Setup test master data
     const prodRes = await client.query('SELECT id, product_name FROM products LIMIT 1');
     assert.ok(prodRes.rows.length > 0, 'At least 1 product must exist');

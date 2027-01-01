@@ -32,6 +32,17 @@ function dbQuery(sql) {
   if (proc.status !== 0) {
     throw new Error(`Local QA psql failed (${proc.status}):\n${proc.stderr || proc.stdout}`);
   }
+  const lines = String(proc.stdout || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('{') && l.endsWith('}'));
+  if (lines.length > 0) {
+    try {
+      return [JSON.parse(lines[lines.length - 1])];
+    } catch {
+      return [];
+    }
+  }
   return [];
 }
 
@@ -223,18 +234,24 @@ test('1. TypeScript & SQL landed-cost engines produce identical results across a
   // Verify SQL calculate_expense_landed_cost_amount matches TS for every item
   const sqlRows = dbQuery(`
     BEGIN;
+    INSERT INTO public.accounting_periods (fiscal_year, period_month, start_date, end_date, status)
+    SELECT 2026, 11, '2026-11-01', '2026-11-30', 'open'
+    WHERE NOT EXISTS (SELECT 1 FROM public.accounting_periods WHERE fiscal_year = 2026 AND period_month = 11);
+
     ${migrationSql}
-    SELECT
-      public.calculate_expense_landed_cost_amount('freight_import', 200000, 0, 0, NULL, 0, true, 'approved', DATE '2026-11-27') AS e1,
-      public.calculate_expense_landed_cost_amount('import_broker', 111000, 11000, 10000, '[{"amount":55500,"ppn_amount":5500},{"dpp_amount":30000,"ppn_amount":0}]'::jsonb, 0, true, 'approved', DATE '2026-11-27') AS e2,
-      public.calculate_expense_landed_cost_amount('bpom_ski_fees', 10000, 0, 0, NULL, 0, true, 'approved', DATE '2026-11-27') AS e3,
-      public.calculate_expense_landed_cost_amount('bpom_ski_fees', 99000, 0, 0, NULL, 0, false, 'approved', DATE '2026-11-27') AS e4,
-      public.calculate_expense_landed_cost_amount('bpom_ski_fees', 88000, 0, 0, NULL, 0, NULL, 'approved', DATE '2026-11-27') AS e5,
-      public.calculate_expense_landed_cost_amount('freight_import', 777000, 0, 0, NULL, 0, true, 'cancelled', DATE '2026-11-27') AS e6,
-      public.calculate_expense_landed_cost_amount('freight_import', 666000, 0, 0, NULL, 0, true, 'pending_approval', DATE '2026-11-27') AS e7,
-      public.calculate_expense_landed_cost_amount('pib_import', 500000, 0, 0, NULL, 120000, true, 'approved', DATE '2026-11-27') AS p1,
-      public.calculate_expense_landed_cost_amount('pib_import', 500000, 0, 0, NULL, 220000, false, 'approved', DATE '2026-11-27') AS p2,
-      public.calculate_expense_landed_cost_amount('pib_import', 500000, 0, 0, NULL, 320000, NULL, 'approved', DATE '2026-11-27') AS p3;
+    SELECT row_to_json(x)::text FROM (
+      SELECT
+        public.calculate_expense_landed_cost_amount('freight_import', 200000, 0, 0, NULL, 0, true, 'approved', DATE '2026-11-27') AS e1,
+        public.calculate_expense_landed_cost_amount('import_broker', 111000, 11000, 10000, '[{"amount":55500,"ppn_amount":5500},{"dpp_amount":30000,"ppn_amount":0}]'::jsonb, 0, true, 'approved', DATE '2026-11-27') AS e2,
+        public.calculate_expense_landed_cost_amount('bpom_ski_fees', 10000, 0, 0, NULL, 0, true, 'approved', DATE '2026-11-27') AS e3,
+        public.calculate_expense_landed_cost_amount('bpom_ski_fees', 99000, 0, 0, NULL, 0, false, 'approved', DATE '2026-11-27') AS e4,
+        public.calculate_expense_landed_cost_amount('bpom_ski_fees', 88000, 0, 0, NULL, 0, NULL, 'approved', DATE '2026-11-27') AS e5,
+        public.calculate_expense_landed_cost_amount('freight_import', 777000, 0, 0, NULL, 0, true, 'cancelled', DATE '2026-11-27') AS e6,
+        public.calculate_expense_landed_cost_amount('freight_import', 666000, 0, 0, NULL, 0, true, 'pending_approval', DATE '2026-11-27') AS e7,
+        public.calculate_expense_landed_cost_amount('pib_import', 500000, 0, 0, NULL, 120000, true, 'approved', DATE '2026-11-27') AS p1,
+        public.calculate_expense_landed_cost_amount('pib_import', 500000, 0, 0, NULL, 220000, false, 'approved', DATE '2026-11-27') AS p2,
+        public.calculate_expense_landed_cost_amount('pib_import', 500000, 0, 0, NULL, 320000, NULL, 'approved', DATE '2026-11-27') AS p3
+    ) x;
     ROLLBACK;
   `);
   const r = sqlRows[0];
@@ -258,6 +275,10 @@ test('2. Live DB (rolled back): all 12 historical-protection, PIB, FIFO, concurr
     BEGIN;
     SELECT set_config('request.jwt.claim.sub', (SELECT id::text FROM public.user_profiles WHERE role = 'admin' AND is_active = true LIMIT 1), true),
            set_config('request.jwt.claim.role', 'authenticated', true);
+
+    INSERT INTO public.accounting_periods (fiscal_year, period_month, start_date, end_date, status)
+    SELECT 2026, 11, '2026-11-01', '2026-11-30', 'open'
+    WHERE NOT EXISTS (SELECT 1 FROM public.accounting_periods WHERE fiscal_year = 2026 AND period_month = 11);
 
     ${migrationSql}
 

@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queryProdReadOnly } from './helpers/localQaDb.mjs';
 
-function runSql(sql) {
-  return queryProdReadOnly(sql);
+function runSql(sql, opts) {
+  return queryProdReadOnly(sql, opts);
 }
 
 test('1. P&L RPC equals Canonical GL with zero unexplained difference', async () => {
@@ -19,14 +19,14 @@ test('1. P&L RPC equals Canonical GL with zero unexplained difference', async ()
       FROM journal_entry_lines jel
       JOIN journal_entries je ON je.id = jel.journal_entry_id
       JOIN chart_of_accounts coa ON coa.id = jel.account_id
-      WHERE je.is_posted = true AND je.entry_date BETWEEN '2026-01-01' AND '2026-12-31'
+      WHERE je.is_posted = true AND NOT COALESCE(je.is_reversed, false) AND NOT COALESCE(je.is_cancelled, false) AND je.entry_date BETWEEN '2026-01-01' AND '2026-12-31'
     )
     SELECT 
       r.total_revenue - g.gl_revenue as rev_diff,
       r.total_expenses - g.gl_expense as exp_diff,
       r.net_income - g.gl_net_income as net_diff
     FROM rpc_pnl r, gl_pnl g;
-  `);
+  `, { withFinanceReadClaim: true });
 
   assert.equal(rows.length, 1);
   assert.equal(Number(rows[0].rev_diff), 0);
