@@ -150,7 +150,7 @@ function PpnInclusiveToggle({
         type="button"
         onClick={() => onChange('exclusive')}
         title="Entered amount excludes PPN (+ Add)"
-        className={`h-6 px-1.5 text-[9px] font-semibold whitespace-nowrap transition-colors ${
+        className={`px-1 py-0.5 text-[8.5px] leading-none font-semibold whitespace-nowrap transition-colors ${
           value === 'exclusive'
             ? 'bg-blue-600 text-white'
             : 'bg-white text-gray-600 hover:bg-gray-100'
@@ -162,7 +162,7 @@ function PpnInclusiveToggle({
         type="button"
         onClick={() => onChange('inclusive')}
         title="Entered amount already includes PPN (− Included)"
-        className={`h-6 px-1.5 text-[9px] font-semibold whitespace-nowrap border-l border-gray-300 transition-colors ${
+        className={`px-1 py-0.5 text-[8.5px] leading-none font-semibold whitespace-nowrap border-l border-gray-300 transition-colors ${
           value === 'inclusive'
             ? 'bg-blue-600 text-white'
             : 'bg-white text-gray-600 hover:bg-gray-100'
@@ -6596,7 +6596,7 @@ export function ExpenseManager({
                           ? ppnGrossReference ?? deriveInclusiveGross(formData.amount, formData.ppn_amount)
                           : Number(formData.amount)) > 0
                       }
-                      right={
+                      labelRight={
                         !isBroker && ppnInclusiveMode === 'inclusive' && Number(formData.amount) > 0 ? (
                           <span
                             className="text-[9px] font-mono text-gray-500 whitespace-nowrap"
@@ -6892,95 +6892,97 @@ export function ExpenseManager({
                           label={isBroker ? 'Invoice PPN' : 'PPN'}
                           span={3}
                           filled={Number(formData.ppn_amount) > 0}
+                          labelRight={
+                            !isBroker ? (
+                              <PpnInclusiveToggle
+                                value={ppnInclusiveMode}
+                                onChange={(nextMode) => {
+                                  if (nextMode === ppnInclusiveMode) return;
+                                  const rate = resolvePpnRate(formData.ppn_rate);
+                                  const sourceGross =
+                                    ppnInclusiveMode === 'inclusive' && ppnGrossReference != null
+                                      ? ppnGrossReference
+                                      : Number(formData.amount || 0);
+                                  const manualPpn =
+                                    formData.ppn_calc_mode === 'manual'
+                                      ? Number(formData.ppn_amount || 0)
+                                      : null;
+                                  const split = computePpnSplit({
+                                    enteredAmount: sourceGross,
+                                    ratePct: rate,
+                                    mode: nextMode,
+                                    manualPpnAmount: manualPpn,
+                                  });
+                                  setPpnGrossReference(nextMode === 'inclusive' ? sourceGross : null);
+                                  setPpnInclusiveMode(nextMode);
+                                  setFormData((prev) => {
+                                    let pph = prev.pph_amount;
+                                    let dppAmt = prev.pph_dpp_amount;
+                                    let dppRatio = prev.pph_dpp_ratio;
+                                    let pphRate = prev.pph_rate;
+                                    let regime = prev.pph_calculation_regime;
+                                    if (prev.pph_code_id && !prev.is_tax_manual_override) {
+                                      const tc =
+                                        taxCodes.find((t) => t.id === prev.pph_code_id) || null;
+                                      const currentPayee =
+                                        payeeRoster.find((p) => p.id === prev.payee_id) || null;
+                                      const calc = computeExpensePPh({
+                                        grossAmount: split.baseAmount,
+                                        taxCode: tc,
+                                        payeeClassification: currentPayee?.tax_classification,
+                                        workingDays,
+                                      });
+                                      pph = calc.pphAmount;
+                                      dppAmt = calc.dppAmount;
+                                      dppRatio = calc.dppRatio;
+                                      pphRate = calc.pphRate;
+                                      regime = calc.regime;
+                                    }
+                                    return {
+                                      ...prev,
+                                      amount: split.baseAmount,
+                                      ppn_amount: split.ppnAmount,
+                                      pph_amount: pph,
+                                      pph_dpp_amount: dppAmt,
+                                      pph_dpp_ratio: dppRatio,
+                                      pph_rate: pphRate,
+                                      pph_calculation_regime: regime,
+                                    };
+                                  });
+                                }}
+                              />
+                            ) : null
+                          }
                           right={
                             !isBroker ? (
-                              <div className="inline-flex items-center gap-1">
-                                <PpnInclusiveToggle
-                                  value={ppnInclusiveMode}
-                                  onChange={(nextMode) => {
-                                    if (nextMode === ppnInclusiveMode) return;
-                                    const rate = resolvePpnRate(formData.ppn_rate);
-                                    const sourceGross =
-                                      ppnInclusiveMode === 'inclusive' && ppnGrossReference != null
-                                        ? ppnGrossReference
-                                        : Number(formData.amount || 0);
-                                    const manualPpn =
-                                      formData.ppn_calc_mode === 'manual'
-                                        ? Number(formData.ppn_amount || 0)
-                                        : null;
-                                    const split = computePpnSplit({
-                                      enteredAmount: sourceGross,
-                                      ratePct: rate,
-                                      mode: nextMode,
-                                      manualPpnAmount: manualPpn,
-                                    });
-                                    setPpnGrossReference(nextMode === 'inclusive' ? sourceGross : null);
-                                    setPpnInclusiveMode(nextMode);
-                                    setFormData((prev) => {
-                                      let pph = prev.pph_amount;
-                                      let dppAmt = prev.pph_dpp_amount;
-                                      let dppRatio = prev.pph_dpp_ratio;
-                                      let pphRate = prev.pph_rate;
-                                      let regime = prev.pph_calculation_regime;
-                                      if (prev.pph_code_id && !prev.is_tax_manual_override) {
-                                        const tc =
-                                          taxCodes.find((t) => t.id === prev.pph_code_id) || null;
-                                        const currentPayee =
-                                          payeeRoster.find((p) => p.id === prev.payee_id) || null;
-                                        const calc = computeExpensePPh({
-                                          grossAmount: split.baseAmount,
-                                          taxCode: tc,
-                                          payeeClassification: currentPayee?.tax_classification,
-                                          workingDays,
-                                        });
-                                        pph = calc.pphAmount;
-                                        dppAmt = calc.dppAmount;
-                                        dppRatio = calc.dppRatio;
-                                        pphRate = calc.pphRate;
-                                        regime = calc.regime;
-                                      }
-                                      return {
-                                        ...prev,
-                                        amount: split.baseAmount,
-                                        ppn_amount: split.ppnAmount,
-                                        pph_amount: pph,
-                                        pph_dpp_amount: dppAmt,
-                                        pph_dpp_ratio: dppRatio,
-                                        pph_rate: pphRate,
-                                        pph_calculation_regime: regime,
-                                      };
-                                    });
-                                  }}
-                                />
-                                <PpnModeToggle
-                                  value={formData.ppn_calc_mode}
-                                  onChange={(mode) =>
-                                    setFormData((prev) => {
-                                      const rate = resolvePpnRate(prev.ppn_rate);
-                                      const nextDpp =
-                                        mode === 'dpp_nilai_lain'
-                                          ? prev.ppn_calc_mode === 'dpp_nilai_lain'
-                                            ? prev.dpp_amount || 0
-                                            : 0
-                                          : 0;
-                                      let ppn = prev.ppn_amount;
-                                      if (mode === 'standard')
-                                        ppn = selectedSupplier?.pkp_status
-                                          ? calculatePpnFromBase(prev.amount || 0, rate)
-                                          : 0;
-                                      else if (mode === 'dpp_nilai_lain')
-                                        ppn = calculatePpnFromBase(nextDpp, rate);
-                                      return {
-                                        ...prev,
-                                        ppn_calc_mode: mode,
-                                        ppn_amount: ppn,
-                                        ppn_manual_override: mode === 'manual',
-                                        dpp_amount: nextDpp,
-                                      };
-                                    })
-                                  }
-                                />
-                              </div>
+                              <PpnModeToggle
+                                value={formData.ppn_calc_mode}
+                                onChange={(mode) =>
+                                  setFormData((prev) => {
+                                    const rate = resolvePpnRate(prev.ppn_rate);
+                                    const nextDpp =
+                                      mode === 'dpp_nilai_lain'
+                                        ? prev.ppn_calc_mode === 'dpp_nilai_lain'
+                                          ? prev.dpp_amount || 0
+                                          : 0
+                                        : 0;
+                                    let ppn = prev.ppn_amount;
+                                    if (mode === 'standard')
+                                      ppn = selectedSupplier?.pkp_status
+                                        ? calculatePpnFromBase(prev.amount || 0, rate)
+                                        : 0;
+                                    else if (mode === 'dpp_nilai_lain')
+                                      ppn = calculatePpnFromBase(nextDpp, rate);
+                                    return {
+                                      ...prev,
+                                      ppn_calc_mode: mode,
+                                      ppn_amount: ppn,
+                                      ppn_manual_override: mode === 'manual',
+                                      dpp_amount: nextDpp,
+                                    };
+                                  })
+                                }
+                              />
                             ) : null
                           }
                         >
