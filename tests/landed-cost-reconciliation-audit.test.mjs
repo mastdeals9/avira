@@ -115,8 +115,10 @@ test('2. Exact Container Reconciliation: Proves Rp 66,658,805 pool and explains 
   // Other Import Costs = 0
   assert.equal(breakdown.otherImportCosts, 0);
 
-  // Total Landed-Cost Pool = 29,579,805 + 37,079,000 = 66,658,805
-  assert.equal(breakdown.containerLandedCostPool, 66658805);
+  // Operational landed-cost pool strictly excludes separately recorded PIB duty (Bea Masuk)
+  assert.equal(breakdown.containerLandedCostPool, 29579805);
+  // Combined operational pool + separately recorded PIB duty = 66,658,805
+  assert.equal(breakdown.containerLandedCostPool + breakdown.pibDutyTotal, 66658805);
 
   // Excluded PPN & PPh22
   assert.equal(breakdown.pibPpnTotal, 85650988);
@@ -134,6 +136,9 @@ test('2. Exact Container Reconciliation: Proves Rp 66,658,805 pool and explains 
   // Prove the exact arithmetic identity:
   // (Old unvalidated client sum: 29,829,805) - (BPOM excluded: 250,000) = (Authoritative capitalized: 29,579,805)
   assert.equal(29829805 - bpomOnly, breakdown.selectedLandedLinkedTotal);
+  // PIB duty is tracked separately from the operational landed-cost pool
+  assert.equal(breakdown.selectedLandedLinkedTotal, 29579805);
+  assert.equal(breakdown.pibDutyTotal, 37079000);
   assert.equal(breakdown.selectedLandedLinkedTotal + breakdown.pibDutyTotal, 66658805);
 });
 

@@ -4,14 +4,18 @@
 -- Strictly READ-ONLY SELECT statements. Zero writes, zero DDL, zero side effects.
 -- ============================================================================
 
--- 1. PPh 22 Advance Tax (COA 1155) & Payable (COA 2137) — with explicit dated cutoff
+-- 1. PPh 22 Advance Tax (COA 1155) & Payable (COA 2137) — active posted journals only
 -- Expected: through 2026-08-31: 1155 = 179,791,222.00 | 2137 = 0.00
 --           all-time current:   1155 = 278,846,322.00 | 2137 = 0.00
 SELECT '1_PPH22_COA_BALANCES' AS check_name,
        a.code,
        a.name,
-       ROUND(COALESCE(SUM(jel.debit - jel.credit) FILTER (WHERE je.entry_date <= '2026-08-31'), 0), 2) AS net_debit_aug_cutoff,
-       ROUND(COALESCE(SUM(jel.debit - jel.credit), 0), 2) AS net_debit_current
+       ROUND(COALESCE(SUM(jel.debit - jel.credit) FILTER (
+         WHERE je.id IS NOT NULL AND je.entry_date <= '2026-08-31'
+       ), 0), 2) AS net_debit_aug_cutoff,
+       ROUND(COALESCE(SUM(jel.debit - jel.credit) FILTER (
+         WHERE je.id IS NOT NULL
+       ), 0), 2) AS net_debit_current
 FROM public.chart_of_accounts a
 LEFT JOIN public.journal_entry_lines jel ON jel.account_id = a.id
 LEFT JOIN public.journal_entries je
@@ -86,31 +90,31 @@ FROM public.finance_expenses
 WHERE voucher_number IN ('EXP/26/287', 'EXP/26/365', 'EXP/26/403', 'EXP/26/457')
 ORDER BY voucher_number;
 
--- 7. Container E0000085/2627 Landed Cost Pool (canonical formula + batch allocation)
--- Independently verified: reconciled pool = Rp 65,093,748; actual batch alloc = Rp 65,093,748.01.
+-- 7. Container E0000085/2627 Landed Cost Pool (no bl_number; separate PIB duty & FIFO layers)
+-- Independently verified: reconciled operational pool = Rp 65,093,748;
+-- actual purchase_batch_cost_layers.landed_cost_amount = Rp 65,093,748.01.
 SELECT '7_CONTAINER_E0000085_POOL' AS check_name,
        ic.container_ref,
-       ic.bl_number,
-       COUNT(DISTINCT fe.id) AS expense_count,
-       ROUND(COALESCE(SUM(fe.amount), 0), 2) AS raw_expense_sum,
+       COUNT(DISTINCT fe.id) FILTER (WHERE fe.expense_category <> 'pib_import') AS operational_expense_count,
+       ROUND(COALESCE(SUM(fe.amount) FILTER (WHERE fe.expense_category <> 'pib_import'), 0), 2) AS operational_raw_sum,
+       ROUND(COALESCE(SUM(fe.pib_bm_amount) FILTER (WHERE fe.expense_category = 'pib_import'), 0), 2) AS pib_duty_separate,
        ROUND(COALESCE((
-         SELECT SUM(COALESCE(b.import_cost_allocated, 0))
-         FROM public.batches b
-         WHERE b.import_container_id = ic.id
-       ), 0), 2) AS batch_allocated_sum
+         SELECT SUM(COALESCE(l.landed_cost_amount, 0))
+         FROM public.purchase_batch_cost_layers l
+         WHERE l.import_container_id = ic.id
+       ), 0), 2) AS layer_landed_cost_sum
 FROM public.import_containers ic
 LEFT JOIN public.finance_expenses fe
        ON fe.import_container_id = ic.id
-      AND fe.include_in_landed_cost = true
       AND fe.approval_status = 'approved'
 WHERE ic.container_ref ILIKE '%E0000085/2627%'
    OR ic.notes ILIKE '%E0000085/2627%'
    OR EXISTS (
      SELECT 1 FROM public.purchase_invoices pi
-     WHERE pi.import_container_id = ic.id
+     WHERE pi.id = ANY(COALESCE(ic.purchase_invoice_ids, ARRAY[]::uuid[]))
        AND pi.invoice_number ILIKE '%E0000085/2627%'
    )
-GROUP BY ic.id, ic.container_ref, ic.bl_number;
+GROUP BY ic.id, ic.container_ref;
 
 -- 8. Global Trial Balance Balance Check (active posted, unreversed, uncancelled)
 -- Expected: diff = 0.00
@@ -233,22 +237,30 @@ WHERE entry_number IN (
 )
 ORDER BY entry_number;
 
--- 16. Additional Import Containers & Purchase Invoice References (kept distinct)
+-- 16. Additional Import Containers & Purchase Invoice References
+-- Uses import_containers.purchase_invoice_ids (no purchase_invoices.import_container_id column)
+-- plus purchase_invoice_receiving_allocations for batch linkage.
 SELECT '16_HISTORICAL_PI_AND_CONTAINERS' AS check_name,
        pi.invoice_number AS purchase_invoice_ref,
        ic.container_ref AS container_ref,
-       COUNT(DISTINCT fe.id) AS linked_approved_expenses,
-       ROUND(COALESCE(SUM(fe.amount), 0), 2) AS raw_expense_sum
+       COUNT(DISTINCT pira.batch_id) AS receiving_batch_count,
+       ROUND(COALESCE((
+         SELECT SUM(COALESCE(fe.amount, 0))
+         FROM public.finance_expenses fe
+         WHERE fe.import_container_id = ic.id
+           AND fe.approval_status = 'approved'
+           AND fe.expense_category <> 'pib_import'
+       ), 0), 2) AS operational_expense_sum
 FROM public.purchase_invoices pi
-LEFT JOIN public.import_containers ic ON ic.id = pi.import_container_id
-LEFT JOIN public.finance_expenses fe
-       ON fe.import_container_id = ic.id
-      AND fe.approval_status = 'approved'
+LEFT JOIN public.import_containers ic
+       ON pi.id = ANY(COALESCE(ic.purchase_invoice_ids, ARRAY[]::uuid[]))
+LEFT JOIN public.purchase_invoice_receiving_allocations pira
+       ON pira.purchase_invoice_id = pi.id
 WHERE pi.invoice_number IN (
   'E0000041/2627', 'E0000085/2627', 'E0000167/2627',
   'E0000274/2526', 'E0000311/2526', 'E0000333/2526'
 )
-GROUP BY pi.invoice_number, ic.container_ref
+GROUP BY pi.invoice_number, ic.id, ic.container_ref
 ORDER BY pi.invoice_number;
 
 -- 17. Additional Historical Sales Invoices (SAPJ-26-016, SAPJ-26-023)
@@ -275,15 +287,35 @@ ORDER BY a.code;
 
 
 -- 19. BCA 111101 Statement vs GL / Effective Ledger Reconciliation Breakdown (READ-ONLY)
--- Independently verified: GL & effective ledger = Rp 370,901,576.61;
--- raw statement movements = Rp 413,051,693.11 (diff = Rp 42,150,116.50).
+-- Independently verified bridge:
+--   GL & effective ledger:              Rp 370,901,576.61
+--   Raw statement movements:            Rp 413,051,693.11 (diff = Rp 42,150,116.50)
+--   Unmatched net statement movements:  Rp  48,314,920.00
+--   Confirmed movements vs GL diff:     Rp   6,164,803.50 (48,314,920.00 - 42,150,116.50)
+-- Zero artificial balancing entries.
+WITH bca_lines AS (
+  SELECT bsl.matching_status,
+         COALESCE(bsl.credit_amount, 0) - COALESCE(bsl.debit_amount, 0) AS net_amt
+  FROM public.bank_statement_lines bsl
+  JOIN public.bank_accounts ba ON ba.id = bsl.bank_account_id
+  JOIN public.chart_of_accounts coa ON coa.id = ba.coa_id
+  WHERE coa.code = '111101'
+),
+bca_gl AS (
+  SELECT ROUND(COALESCE(SUM(jel.debit - jel.credit), 0), 2) AS gl_balance
+  FROM public.journal_entry_lines jel
+  JOIN public.journal_entries je ON je.id = jel.journal_entry_id
+  JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
+  WHERE coa.code = '111101'
+    AND je.is_posted = true
+    AND NOT COALESCE(je.is_reversed, false)
+    AND NOT COALESCE(je.is_cancelled, false)
+)
 SELECT '19_BCA_111101_RECON_SUMMARY' AS check_name,
-       bsl.matching_status,
+       b.matching_status,
        COUNT(*) AS line_count,
-       ROUND(COALESCE(SUM(COALESCE(bsl.credit_amount, 0) - COALESCE(bsl.debit_amount, 0)), 0), 2) AS net_movement
-FROM public.bank_statement_lines bsl
-JOIN public.bank_accounts ba ON ba.id = bsl.bank_account_id
-JOIN public.chart_of_accounts coa ON coa.id = ba.coa_id
-WHERE coa.code = '111101'
-GROUP BY bsl.matching_status
-ORDER BY bsl.matching_status;
+       ROUND(COALESCE(SUM(b.net_amt), 0), 2) AS net_movement,
+       (SELECT gl_balance FROM bca_gl) AS gl_balance_ref
+FROM bca_lines b
+GROUP BY b.matching_status
+ORDER BY b.matching_status;

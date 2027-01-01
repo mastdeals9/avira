@@ -1,6 +1,28 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import pg from 'pg';
 
+export const DEFAULT_LOCAL_QA_HOST = '127.0.0.1';
+export const DEFAULT_LOCAL_QA_PORT = 54322;
 export const DEFAULT_LOCAL_QA_DB_URL = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
+
+/**
+ * Create a validated pg.Client strictly bound to isolated local QA PostgreSQL.
+ * Disables SSL on localhost and rejects any remote/production host.
+ */
+export function createLocalPgClient(overrides = {}) {
+  const connectionString = getLocalQaDbUrl();
+  const parsed = new URL(connectionString);
+  return new pg.Client({
+    host: parsed.hostname || DEFAULT_LOCAL_QA_HOST,
+    port: Number(parsed.port || DEFAULT_LOCAL_QA_PORT),
+    user: decodeURIComponent(parsed.username || 'postgres'),
+    password: decodeURIComponent(parsed.password || 'postgres'),
+    database: (parsed.pathname || '/postgres').replace(/^\//, '') || 'postgres',
+    ssl: false,
+    connectionTimeoutMillis: 10000,
+    ...overrides,
+  });
+}
 
 const FORBIDDEN_HOST_TOKENS = ['dkrtsqienlhpouohmfki', 'supabase.co', 'supabase.com', 'pooler.supabase'];
 

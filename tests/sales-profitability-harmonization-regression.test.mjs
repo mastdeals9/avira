@@ -34,11 +34,10 @@ test('2. Live Harmonization Simulation (Transaction Rollback): Complete Parity A
 
     const isProdDb = /supabase\.co|dkrtsqienlhpouohmfki/i.test(process.env.DATABASE_URL || '');
     if (isProdDb) {
-      const migrationSql = fs.readFileSync(MIGRATION_PATH, 'utf8');
-      await client.query(migrationSql);
+      throw new Error('[SAFETY] Refusing to execute transactional harmonization simulation against a non-local database.');
     }
 
-    const startDate = isProdDb ? '2024-01-01' : '2026-12-15';
+    const startDate = '2026-12-15';
     const endDate = '2026-12-31';
 
     // 1. Canonical Summary
