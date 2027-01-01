@@ -777,3 +777,25 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - `27` remaining legacy local test files (e.g., `bank-unlink` / `p2-1` requiring seeded `bank_statement_lines`, historical fixture tests, drifted UI source-regex checks; zero assertions skipped, weakened, or deleted).
 - **Build gates:** `npm run typecheck` (0 errors), `npm run build` (clean in `44.41s`).
 - **Strict controls preserved:** zero production writes, zero DDL applied to production, zero Bolt publication, zero real emails sent.
+
+
+---
+
+## 27. Final Batch Audit Closure — Independent Production Evidence Integrated (2027-01-01)
+
+### A. Machine-Readable Failure Report
+- Saved **`reports/finance-failure-report.json`** (`TOTAL=200`, `DIRECT_PASS=145`, `EPHEMERAL_PG_PASS=6`, **`EFFECTIVE_PASS=151`**, `DIRECT_FAIL=55`).
+
+### B. ChatGPT Independent Production Findings Incorporated
+1. **PPh22 dated historical cutoff:** Updated `tests/pph22-import-classification-regression.test.mjs` & `scripts/verify-production-historical-invariants.sql` (#3): **9 records through `2026-08-31` = `Rp 179,791,222.00`**; **current 12 records = `Rp 278,846,322.00`**.
+2. **PPh proposal (`20270101_fix_pph_unifikasi_and_allocation_period_guard.sql`):** Marked **`DO NOT DEPLOY`** — read-only production simulation returned August `Rp 1,341,500` vs consolidated `Rp 1,441,500` (`-Rp 100,000`) and November `Rp 898,438` vs `Rp 553,000` (`+Rp 345,438`). Held pending full month-by-month audit.
+3. **Landed cost `E0000085/2627`:** Updated SQL check #7 & manifest — historical raw `Rp 66,658,805` reconciles to **`Rp 65,093,748`** after recovering broker VAT and including SKI fees; actual batch allocation **`Rp 65,093,748.01`**.
+4. **Inventory parity SQL (#9):** Replaced nonexistent `current_balance` with signed **`quantity`** (production discrepancy count = **`0`**).
+5. **BCA `111101` reconciliation:** Added read-only SQL check #19 (`GL & effective ledger = Rp 370,901,576.61`, `raw statement movements = Rp 413,051,693.11`, `diff = Rp 42,150,116.50` — no artificial balancing).
+6. **`EXP/26/415` & `EXP/26/416`:** Recorded as **`VERIFIED (PAID)`** (paid & bank-matched) in `PRODUCTION_VERIFICATION_MANIFEST_22_FILES.md`.
+7. **BPJS Sep & Oct:** Recorded as **`VERIFIED (PROD)`** in `PRODUCTION_VERIFICATION_MANIFEST_22_FILES.md`.
+
+### C. Build Gates & Controls
+- `npm run typecheck`: **0 errors**
+- `npm run build`: **PASS** (`47.23s`)
+- Zero production writes, zero DDL deployed, zero assertions deleted/skipped/weakened, zero Bolt publication.

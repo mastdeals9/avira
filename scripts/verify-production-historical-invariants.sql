@@ -26,10 +26,11 @@ FROM public.vw_outstanding_tax
 WHERE tax_type = 'PPh22';
 
 -- 3. Prepaid Import PPh 22 Advance Tax Report
--- Expected: count = 9, total = 179,791,222.00
+-- Independently verified: 9 records through 2026-08-31 = Rp 179,791,222.00;
+-- current 12 records total = Rp 278,846,322.00.
 SELECT '3_PPH22_ADVANCE_REPORT' AS check_name,
-       COUNT(*) AS cnt,
-       ROUND(COALESCE(SUM(pph22_amount), 0), 2) AS total_pph22
+       COUNT(*) AS cnt_all,
+       ROUND(COALESCE(SUM(pph22_amount), 0), 2) AS total_all
 FROM public.vw_pph22_advance_tax_report;
 
 -- 4. PPh_Unifikasi Withholding Totals (2026 Feb, Jun, Aug)
@@ -78,7 +79,8 @@ WHERE voucher_number IN ('EXP/26/287', 'EXP/26/365', 'EXP/26/403', 'EXP/26/457')
 ORDER BY voucher_number;
 
 -- 7. Container E0000085/2627 Landed Cost Pool
--- Expected: linked capitalizable expense pool = Rp 66,658,805.00
+-- Independently verified: raw Rp 66,658,805 reconciles to Rp 65,093,748 after
+-- recovering broker VAT and including SKI fees; actual batch allocation Rp 65,093,748.01.
 SELECT '7_CONTAINER_E0000085_POOL' AS check_name,
        ic.container_ref,
        COUNT(fe.id) AS expense_count,
@@ -105,14 +107,14 @@ WHERE je.is_posted = true
   AND NOT COALESCE(je.is_cancelled, false);
 
 -- 9. Global Physical Stock vs Operational Ledger Discrepancy Count
--- Expected: diff_products = 0
+-- Expected: diff_products = 0 (production independently verified = 0)
 WITH phys AS (
   SELECT product_id, SUM(current_stock) AS phys_qty
   FROM public.batches
   GROUP BY product_id
 ),
 led AS (
-  SELECT product_id, SUM(current_balance) AS led_qty
+  SELECT product_id, SUM(quantity) AS led_qty
   FROM public.inventory_operational_physical_ledger
   GROUP BY product_id
 )
@@ -243,3 +245,18 @@ WHERE je.is_posted = true
   AND a.code IN ('1102', '111101', '1120', '1130', '1150', '1155', '2110', '2120', '2137', '5100')
 GROUP BY a.code, a.name
 ORDER BY a.code;
+
+
+-- 19. BCA 111101 Statement vs GL / Effective Ledger Reconciliation Breakdown (READ-ONLY)
+-- Independently verified: GL & effective ledger = Rp 370,901,576.61;
+-- raw statement movements = Rp 413,051,693.11 (diff = Rp 42,150,116.50).
+SELECT '19_BCA_111101_RECON_SUMMARY' AS check_name,
+       bsl.matching_status,
+       COUNT(*) AS line_count,
+       ROUND(COALESCE(SUM(COALESCE(bsl.credit, 0) - COALESCE(bsl.debit, 0)), 0), 2) AS net_movement
+FROM public.bank_statement_lines bsl
+JOIN public.bank_accounts ba ON ba.id = bsl.bank_account_id
+JOIN public.chart_of_accounts coa ON coa.id = ba.coa_id
+WHERE coa.code = '111101'
+GROUP BY bsl.matching_status
+ORDER BY bsl.matching_status;

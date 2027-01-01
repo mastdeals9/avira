@@ -1,4 +1,12 @@
 -- ============================================================================
+-- DO NOT DEPLOY — HOLD PENDING FULL MONTH-BY-MONTH PPH AUDIT
+-- Read-only production simulation returned discrepancies:
+--   * August 2026:   Rp 1,341,500 vs consolidated Rp 1,441,500 (-Rp 100,000)
+--   * November 2026: Rp   898,438 vs expected     Rp   553,000 (+Rp 345,438)
+-- Must correct sibling-period aggregation, payment aggregation, cross-period
+-- allocations, and filed-period protection across every historical month
+-- before proposing deployment.
+--
 -- PROPOSAL (UNAPPLIED — FOR OWNER REVIEW & PRODUCTION APPROVAL ONLY)
 -- File: supabase/proposals/20270101_fix_pph_unifikasi_and_allocation_period_guard.sql
 --

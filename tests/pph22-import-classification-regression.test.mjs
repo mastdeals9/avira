@@ -97,14 +97,20 @@ test('Live DB Invariant: vw_outstanding_tax has zero outstanding PPh 22', () => 
   assert.equal(Number(json.rows[0].total), 0, 'Outstanding PPh22 amount');
 });
 
-test('Live DB Invariant: vw_pph22_advance_tax_report contains all 9 import records totaling Rp 179,791,222.00', () => {
+test('Live DB Invariant: vw_pph22_advance_tax_report preserves 9 August-cutoff records (Rp 179,791,222.00) and current total (Rp 278,846,322.00)', () => {
   const json = runDbQuery(`
-    SELECT COUNT(*) as count, COALESCE(SUM(pph22_amount), 0) as total
+    SELECT
+      COUNT(*) FILTER (WHERE expense_date <= '2026-08-31') as aug_count,
+      COALESCE(SUM(pph22_amount) FILTER (WHERE expense_date <= '2026-08-31'), 0) as aug_total,
+      COUNT(*) as all_count,
+      COALESCE(SUM(pph22_amount), 0) as all_total
     FROM vw_pph22_advance_tax_report;
   `);
   if (!json) return;
-  assert.equal(Number(json.rows[0].count), 9, 'Advance tax report record count');
-  assert.equal(Number(json.rows[0].total), 179791222.00, 'Advance tax report total amount');
+  assert.equal(Number(json.rows[0].aug_count), 9, 'Advance tax report count through 2026-08-31');
+  assert.equal(Number(json.rows[0].aug_total), 179791222.00, 'Advance tax report total through 2026-08-31');
+  assert.equal(Number(json.rows[0].all_count), 12, 'Current advance tax report record count');
+  assert.equal(Number(json.rows[0].all_total), 278846322.00, 'Current advance tax report total amount');
 });
 
 test('Live DB Invariant: PPh_Unifikasi withholding totals reflect genuine withholdings without import PPh 22', () => {

@@ -1,0 +1,230 @@
+{
+  "generatedAt": "2027-01-01T16:28:44.060Z",
+  "total": 200,
+  "directPass": 145,
+  "ephemeralPgPass": 6,
+  "effectivePass": 151,
+  "directFail": 55,
+  "failed": [
+    {
+      "file": "tests/accounting-integrity-and-recurrence-prevention.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/bank-reconciliation-auto-reconcile-on-approval-regression.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/bank-reconciliation-receipt-settlement-amount-regression.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/bank-reconciliation-record-workflow-regression.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/bank-unlink-matching-status.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/batch-stock-movements-ledger.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/bpjs-final-reconciliation.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/bpjs-salary-expense-integration.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/canonical-integrity-reconciliation.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/credit-note-complete-accounting-integration.test.mjs",
+      "reason": "# psql: error: connection to server on socket \"/tmp/.s.PGSQL.54329\" failed: No such file or directory"
+    },
+    {
+      "file": "tests/credit-note-receivables-accounting-regression.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/cross-module-document-bank.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/director-related-party-finance-simplification-regression.test.mjs",
+      "reason": "exit null"
+    },
+    {
+      "file": "tests/dynamic-landed-cost-reconciliation-regression.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/expense-category-vocabulary-consistency.test.mjs",
+      "reason": "failureType: 'hookFailed'"
+    },
+    {
+      "file": "tests/expense-dpp-nilai-lain-ppn.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/expense-lifecycle-e2e-regression.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/expense-unpost-delete-workflow.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/final-accounting-reconciliation-regression.test.mjs",
+      "reason": "exit null"
+    },
+    {
+      "file": "tests/final-production-accounting-closure.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/finance-usd-rounding-and-expense-ref.test.mjs",
+      "reason": "failureType: 'hookFailed'"
+    },
+    {
+      "file": "tests/forensic-inventory-cogs-reconciliation.test.mjs",
+      "reason": "failureType: 'hookFailed'"
+    },
+    {
+      "file": "tests/fx-posting-and-duty-reconciliation.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/historical-inventory-salary-repair-regression.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/import-container-pi-selector-and-broker-accounting.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/input-ppn-utility-supplier.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/journal-voucher-view-and-bank-link.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/landed-cost-category-parity-and-modal-scroll.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/landed-cost-excel-reconciliation.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/landed-cost-non-container-lifecycle.test.mjs",
+      "reason": "# ERROR:  S1 layer/unit mismatch"
+    },
+    {
+      "file": "tests/landed-cost-reconciliation-audit.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/landed-cost-stabilization.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/live-finance-closeout-20261201.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/loan-accounting-workflow-regression.test.mjs",
+      "reason": "exit null"
+    },
+    {
+      "file": "tests/p2-1-bank-allocation-classification.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/p2-2-inventory-reconciliation-and-receiving.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/payment-voucher-staff-foreign-key-regression.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/petty-cash-funding-and-pv-ui-simplification.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/pib-subledger-reclassification-and-customs-payment.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/pnl-summary-contra-revenue-reconciliation.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/pph22-import-classification-regression.test.mjs",
+      "reason": "# Database query failed or not connected in this test run: Command failed: npx supabase db query --linked \""
+    },
+    {
+      "file": "tests/receipt-voucher-cancellation-and-reallocation-regression.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/receipt-voucher-posting-and-gl-integration.test.mjs",
+      "reason": "# psql: error: connection to server on socket \"/tmp/.s.PGSQL.54329\" failed: No such file or directory"
+    },
+    {
+      "file": "tests/sales-order-commercial-fx-integrity-regression.test.mjs",
+      "reason": "exit null"
+    },
+    {
+      "file": "tests/sales-profit-canonical-reconciliation.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/sales-profitability-harmonization-regression.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/sales-profitability-performance-optimization.test.mjs",
+      "reason": "# psql: error: connection to server on socket \"/tmp/.s.PGSQL.54329\" failed: No such file or directory"
+    },
+    {
+      "file": "tests/sales-profitability-unallocated-expenses-hotfix.test.mjs",
+      "reason": "# psql: error: connection to server on socket \"/tmp/.s.PGSQL.54329\" failed: No such file or directory"
+    },
+    {
+      "file": "tests/sandi-salary-advance-petty-cash.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/supplier-advance-and-multi-document-bank-reconciliation.test.mjs",
+      "reason": "# psql: error: connection to server on socket \"/tmp/.s.PGSQL.54329\" failed: No such file or directory"
+    },
+    {
+      "file": "tests/supplier-payable-party-ledger-regression.test.mjs",
+      "reason": "exit null"
+    },
+    {
+      "file": "tests/system-accounting-normalization-regression.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/unified-party-settlement-and-vouchers.test.mjs",
+      "reason": "# psql: error: connection to server on socket \"/tmp/.s.PGSQL.54329\" failed: No such file or directory"
+    },
+    {
+      "file": "tests/universal-document-bank.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    },
+    {
+      "file": "tests/utility-category-and-bank-links.test.mjs",
+      "reason": "failureType: 'testCodeFailure'"
+    }
+  ]
+}
