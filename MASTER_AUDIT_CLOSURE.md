@@ -458,18 +458,24 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 | `20261230165623` | `finance_planning_modules` | `supabase/migrations/20261230165623_finance_planning_modules.sql` | APPLIED & SYNCED |
 | `20261231160216` | `multi_invoice_expense_allocation` | `supabase/migrations/20261231160216_multi_invoice_expense_allocation.sql` | APPLIED & SYNCED |
 | `20270101064147` | `unify_canonical_sales_expense_allocation` | `supabase/migrations/20270101064147_unify_canonical_sales_expense_allocation.sql` | APPLIED & SYNCED |
+| `20270101070922` | `add_finance_expenses_ppn_inclusive` | `supabase/migrations/20270101070922_add_finance_expenses_ppn_inclusive.sql` | APPLIED & SYNCED |
 
-### B. Unapplied Proposal Ready for Separate Owner Approval
-- `supabase/proposals/20270101_add_finance_expenses_ppn_inclusive.sql`:
-  - Adds `public.finance_expenses.ppn_inclusive boolean NOT NULL DEFAULT false`.
-  - Updates `private.save_finance_expense_impl_170836` (`INSERT` defaults `false`; `UPDATE` preserves existing value when omitted/null).
-  - Updates `private.edit_approved_finance_expense_atomic_impl_181265` (`UPDATE` preserves `v_exp.ppn_inclusive` when omitted/null).
-  - Verified in local Docker Postgres (`127.0.0.1:54322`) and authenticated Playwright round-trip (`EXP/26/441`: Gross `405,150` → Base `365,000` + PPN `40,150` + Bank Charges `3,000` = Settlement `408,150`; `0%` rate preserved; manual PPN `40,100` → Base `365,050`; active JE count `1`, `DR === CR === 408,150`; hard reload preserved `− Included`). **NOT deployed to production.**
+### B. Pending Proposals Status
+- **Zero pending PPN migrations** — `20270101070922` (`add_finance_expenses_ppn_inclusive`) is now **applied in production** (`PROD_HAS_PPN_INCLUSIVE_NOW: t`) and synced verbatim into `supabase/migrations/20270101070922_add_finance_expenses_ppn_inclusive.sql` (**do NOT reapply**). The original proposal file remains in `supabase/proposals/` for audit provenance.
 
 ### C. Live Production Read-Only Integrity Snapshot (2027-01-01)
 - **Active Posted Journals:** `3,154` | **Unbalanced:** `0` | **Debit === Credit:** `Rp 61,965,400,970.21` (`diff = Rp 0.00`).
 - **Accounting Periods:** `24` (`2025-01-01` → `2026-12-31`), all `open` (zero auto-locking).
-- **PPN Column Status:** `ppn_inclusive` confirmed absent in production (`f`); historical rows remain untouched.
+- **PPN Column Status:** `ppn_inclusive` confirmed **present** in production (`t`); historical rows default to `false` (untouched).
+
+### F. Populated 5-Viewport Finance Matrix & CA Excel Export Verification (2027-01-01)
+- **Local Populated Dataset (`127.0.0.1:54322`):** `5` balanced active posted journals (`JE-QA-POP-OPEN` `500M`, `JE-QA-POP-SALE` `111M`, `JE-QA-POP-COGS` `55M`, `JE-QA-POP-PI` `66.6M`, `JE2612-0001` inclusive PPN `408,150`), total **`DR === CR === Rp 733,008,150.00`**.
+- **5-Viewport × 8-Route Matrix (`1920×1080`, `1440×900`, `1366×768`, `1024×768`, `390×844` — `40` cells):**
+  - `overflowCount: 0`, `emptyRoutes: []`, `pageErrorsCount: 0`.
+  - Populated desktop tables verified: `trial-balance` (`23` rows), `profit-and-loss` (`14` rows), `balance-sheet` (`2` tables / `16` rows), `cash-flow` (`6` rows), `journal-register` (`5` rows), `expenses` (`2` rows).
+- **Real CA Report `.xlsx` Export Verification:**
+  - Downloaded & parsed **`Journal_Register_2026-12-01_to_2027-01-01.xlsx`** (`23,881` bytes): `Cover Sheet` (`9` rows) + `Report` (`19` rows, `14` data lines across all `5` journals including `JE2612-0001` `365,000 + 40,150 + 3,000 = 408,150`).
+  - Exported totals match local Postgres **exactly**: `SUM(Debit) = 733,008,150 === SUM(Credit) = 733,008,150` (`diff = 0`).
 
 ### D. Month-End Review (No Locking)
 - Renamed `Month-End Close` → **`Month-End Review`** in `src/components/finance/planning/FinancePlanningSuite.tsx` (`Review Required` badge on live-signature invalidation, `Reviewed` status, explicit non-locking description). Never auto-locks periods or blocks authorized historical corrections.
