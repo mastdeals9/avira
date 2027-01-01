@@ -341,6 +341,38 @@ LEFT JOIN public.bank_statement_allocations bsa ON bsa.bank_statement_line_id = 
 WHERE coa.code = '111101'
 GROUP BY bsl.id, bsl.transaction_date, bsl.reference, bsl.description,
          bsl.matching_status, bsl.reconciliation_status, bsl.debit_amount, bsl.credit_amount
-HAVING bsl.matching_status <> 'matched'
+HAVING bsl.matching_status NOT IN ('matched', 'confirmed')
     OR ABS(ABS(COALESCE(bsl.credit_amount, 0) - COALESCE(bsl.debit_amount, 0)) - COALESCE(SUM(bsa.allocation_amount), 0)) > 0.01
 ORDER BY bsl.transaction_date, bsl.reference;
+
+-- 21. BCA 111101 Targeted Investigation of the 4 Confirmed Exceptions (READ-ONLY)
+--   * 2026-12-11 debit  Rp    767,520 (confirmed, alloc = 0)
+--   * 2026-12-15 debit  Rp  5,354,000 (allocated Rp 5,345,000 -> diff Rp 9,000)
+--   * 2026-12-15 debit  Rp     50,000 (unmatched)
+--   * 2026-12-28 credit Rp 48,364,920 (unmatched)
+SELECT '21_BCA_4_EXCEPTIONS' AS check_name,
+       bsl.transaction_date,
+       bsl.reference,
+       LEFT(COALESCE(bsl.description, ''), 80) AS description,
+       bsl.matching_status,
+       bsl.reconciliation_status,
+       ROUND(COALESCE(bsl.debit_amount, 0), 2) AS debit_amount,
+       ROUND(COALESCE(bsl.credit_amount, 0), 2) AS credit_amount,
+       bsa.document_type,
+       ROUND(COALESCE(bsa.allocation_amount, 0), 2) AS allocation_amount,
+       je.entry_number,
+       je.is_posted,
+       je.is_reversed,
+       je.is_cancelled
+FROM public.bank_statement_lines bsl
+JOIN public.bank_accounts ba ON ba.id = bsl.bank_account_id
+JOIN public.chart_of_accounts coa ON coa.id = ba.coa_id
+LEFT JOIN public.bank_statement_allocations bsa ON bsa.bank_statement_line_id = bsl.id
+LEFT JOIN public.journal_entries je ON je.id = COALESCE(bsa.journal_entry_id, bsl.matched_entry_id)
+WHERE coa.code = '111101'
+  AND (
+    (bsl.transaction_date = '2026-12-11' AND ABS(COALESCE(bsl.debit_amount, 0) - 767520) < 1)
+    OR (bsl.transaction_date = '2026-12-15' AND (ABS(COALESCE(bsl.debit_amount, 0) - 5354000) < 1 OR ABS(COALESCE(bsl.debit_amount, 0) - 50000) < 1))
+    OR (bsl.transaction_date = '2026-12-28' AND ABS(COALESCE(bsl.credit_amount, 0) - 48364920) < 1)
+  )
+ORDER BY bsl.transaction_date, bsl.debit_amount, bsl.credit_amount;
