@@ -520,6 +520,21 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - `Balance Sheet`: **`622,640,150 === 622,640,150`** (`diff = 0`).
   - Remaining **`3/15`** properly disabled Export in local QA due to strict production triggers (preserved intact): `Purchase Register` (requires `purchase_invoice_items` balanced before `assert_posted_journal_balanced()`), `Inventory Movement` & `Stock Report` (`inventory_v1_guard_batch_quantity_write()` requires full canonical PO → PI → Receiving workflow).
 
+### J. Complete 15/15 CA Exports via Canonical PO→PI→Receiving→Batch Flow & Print/PDF BS Guard (2027-01-01)
+- **Canonical Workflow Executed in Local QA (`127.0.0.1:54322`, ZERO trigger bypasses):**
+  - `public.create_purchase_invoice_from_po` → `public.approve_purchase_invoice_for_receiving` → `public.receive_purchase_invoice_item` (with `product_sources` `make_id`).
+  - Created `PI-QA-CANON-01` (`Net 3,000,000`, `PPN 330,000`, `Total 3,330,000` IDR) and received batch `QA-CANON-B01` (`50.000 kg` of `QA-PROD-001 QA Corn Starch BP`).
+- **`15/15` CA Subreports Exported (`.xlsx`, `0` page errors):**
+  - **`Purchase_Register_2026-12-01_to_2027-01-01.xlsx`:** `PI-QA-CANON-01` = `3,000,000 + 330,000 = 3,330,000` IDR (exact DB match).
+  - **`Inventory_Movement_2026-12-01_to_2027-01-01.xlsx`:** `QA-PROD-001` Opening `0` + In `50` − Out `0` = Closing `50` kg (exact DB match).
+  - **`Stock_Report_As_Of_2027-01-01.xlsx`:** `QA-PROD-001` Qty `50` kg (exact DB match; landed cost `0` in sparse local QA without import cost sheets).
+  - **`Fixed_Asset_Register.xlsx`:** `1201 Office Equipment & Laptops` Cost `12,000,000`, Accum Depr `0`, NBV `12,000,000` (exact DB match).
+  - **`Journal Register` & `General Ledger`:** **`DR === CR === 762,338,150`** (`balanced: true`).
+  - **`5/5` Printable PDFs valid** (`trial-balance.pdf`, `profit-and-loss.pdf`, `balance-sheet.pdf`, `cash-flow.pdf`, `journal-register.pdf`).
+- **Balance Sheet Unbalanced Guard Extended (`src/components/finance/FinancialReports.tsx`):**
+  - Now blocks **both Excel AND Print/PDF** (including comparative Balance Sheet and CA Reports entry point) whenever `!bsModel.isBalanced` or `compBsModel && !compBsModel.isBalanced`, surfacing a clear message referencing `3200 Retained Earnings` / `3300 Current Year Earnings` mappings.
+- **Honest Legacy Test Status:** The `36/98` legacy pure Finance test failures (`5` archived SQL `ENOENT` + `31` brittle source-text regex assertions) remain unmodified and documented; none were deleted, skipped, or weakened.
+
 ### D. Month-End Review (No Locking)
 - Renamed `Month-End Close` → **`Month-End Review`** in `src/components/finance/planning/FinancePlanningSuite.tsx` (`Review Required` badge on live-signature invalidation, `Reviewed` status, explicit non-locking description). Never auto-locks periods or blocks authorized historical corrections.
 

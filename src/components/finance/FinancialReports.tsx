@@ -231,6 +231,18 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
   };
 
   const handlePrint = () => {
+    if (reportType === 'balance_sheet' && !bsModel.isBalanced) {
+      setLoadError(
+        `Balance Sheet is out of balance by ${fmtAccounting(bsModel.balanceDifference, { currency: true, decimals: 2 })}. Check mandatory account mappings (e.g. 3200 Retained Earnings / 3300 Current Year Earnings) before printing or exporting PDF.`
+      );
+      return;
+    }
+    if (reportType === 'balance_sheet' && compBsModel && !compBsModel.isBalanced) {
+      setLoadError(
+        `Comparative Balance Sheet is out of balance by ${fmtAccounting(compBsModel.balanceDifference, { currency: true, decimals: 2 })}. Check mandatory account mappings before printing or exporting PDF.`
+      );
+      return;
+    }
     // Expand any collapsed sections before printing so PDF never omits rows
     setCollapsedSections(new Set());
     requestAnimationFrame(() => {
@@ -262,6 +274,12 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
     if (!bsModel.isBalanced) {
       setLoadError(
         `Balance Sheet is out of balance by ${fmtAccounting(bsModel.balanceDifference, { currency: true, decimals: 2 })}. Check mandatory account mappings (e.g. 3200 Retained Earnings / 3300 Current Year Earnings) before exporting.`
+      );
+      return;
+    }
+    if (compBsModel && !compBsModel.isBalanced) {
+      setLoadError(
+        `Comparative Balance Sheet is out of balance by ${fmtAccounting(compBsModel.balanceDifference, { currency: true, decimals: 2 })}. Check mandatory account mappings before exporting.`
       );
       return;
     }
@@ -314,7 +332,20 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
         )}
       </div>
       <div className="flex items-center gap-2">
-        <button onClick={handlePrint} className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 rounded text-white">
+        <button
+          onClick={handlePrint}
+          disabled={
+            loading ||
+            !!loadError ||
+            (reportType === 'balance_sheet' && (!bsModel.isBalanced || (!!compBsModel && !compBsModel.isBalanced)))
+          }
+          title={
+            reportType === 'balance_sheet' && (!bsModel.isBalanced || (!!compBsModel && !compBsModel.isBalanced))
+              ? 'Print/PDF blocked: Balance Sheet is out of balance (check 3200/3300 mappings)'
+              : undefined
+          }
+          className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed rounded text-white"
+        >
           <Printer className="w-3.5 h-3.5" /> Print / PDF
         </button>
         <button
