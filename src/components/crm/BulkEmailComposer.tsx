@@ -7,7 +7,7 @@ import {
   AlignRight, Link2, ChevronDown, X, Minus, Plus, Type, Paperclip, Trash2
 } from 'lucide-react';
 import { showToast } from '../ToastNotification';
-import { getDisplayContactName } from '../../utils/crmEmailPersonalization';
+import { getDisplayContactName, getSalutation } from '../../utils/crmEmailPersonalization';
 import { uploadOptimizedFile } from '../../services/storage/uploadOptimizationService';
 import { deduplicateCampaignEmailRecipients } from '../../utils/crmContactCleaners';
 
@@ -45,12 +45,15 @@ interface AttachedFile {
   id: string;
 }
 
-const VARIABLES = [
-  { label: 'Company Name', value: '{{company_name}}' },
-  { label: 'Contact Person', value: '{{contact_person}}' },
-  { label: 'Customer Name', value: '{{Customer_name}}' },
-  { label: 'Salutation', value: '{{salutation}}' },
-];
+// Legacy {{Customer_name}} remains supported by the campaign worker.
+function recipientVariables(recipient?: SelectedCustomer) {
+  const name = recipient?.contact_person;
+  return [
+    {label:'Company Name',value:'{{company_name}}',sample:recipient?.company_name || '(blank)'},
+    {label:'Contact Person',value:'{{contact_person}}',sample:getDisplayContactName(name)},
+    {label:'Full greeting (English)',value:'{{salutation}}',sample:getSalutation(name)},
+  ];
+}
 
 function getJwtExpiryMs(accessToken: string): number | null {
   try {
@@ -108,6 +111,8 @@ async function getFreshAccessToken(): Promise<string> {
 export function BulkEmailComposer({ selectedCustomers, onClose, onComplete }: BulkEmailComposerProps) {
   const [templates, setTemplates] = useState<EmailTemplate[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<EmailTemplate | null>(null);
+  const [sampleIndex,setSampleIndex] = useState(0);
+  const [showPreview, setShowPreview] = useState(false);
   const [subject, setSubject] = useState('');
   const [intervalSeconds, setIntervalSeconds] = useState(30);
   const [sending, setSending] = useState(false);
@@ -224,6 +229,10 @@ export function BulkEmailComposer({ selectedCustomers, onClose, onComplete }: Bu
       return;
     }
 
+    const draft = subject + ' ' + (editorRef.current?.innerText || '');
+    const missingNames = selectedCustomers.filter(c=>!c.contact_person?.trim()).length;
+    if (missingNames && /\{\{(?:customer_name|contact_person|salutation)\}\}/i.test(draft) &&
+        !window.confirm(missingNames + ' selected contacts have no name. Their greeting will use Sir/Madam. Continue?')) return;
     setSending(true);
     setStep('sending');
 
@@ -406,13 +415,13 @@ export function BulkEmailComposer({ selectedCustomers, onClose, onComplete }: Bu
           {/* Subject */}
           <div className="flex items-center gap-2 px-5 py-2.5 border-b border-gray-200 bg-white flex-shrink-0">
             <span className="text-sm text-gray-500 w-16 flex-shrink-0">Subject</span>
-            <input name="subject" aria-label="Subject (use {{company_name}}, {{contact_person}}, {{customer_name}}, {{salutation}})"
+            <input name="subject" aria-label="Subject (use {{company_name}}, {{contact_person}}, {{salutation}})"
               type="text"
               value={subject}
               onChange={e => setSubject(e.target.value)}
               disabled={sending}
               className="flex-1 text-sm text-gray-900 outline-none bg-transparent placeholder-gray-400 disabled:opacity-60"
-              placeholder="Subject (use {{company_name}}, {{contact_person}}, {{customer_name}}, {{salutation}})"
+              placeholder="Subject (use {{company_name}}, {{contact_person}}, {{salutation}})"
             />
             {/* Template picker — inline with subject */}
             <div className="relative flex-shrink-0" ref={templateMenuRef}>
@@ -478,27 +487,80 @@ export function BulkEmailComposer({ selectedCustomers, onClose, onComplete }: Bu
 
             <div className="relative ml-1" ref={variableMenuRef}>
               <button
+                onMouseDown={e=>e.preventDefault()}
                 onClick={() => setShowVariableMenu(v => !v)}
                 className="flex items-center gap-1 px-2 py-1 text-xs text-gray-600 bg-white hover:bg-gray-100 border border-gray-200 rounded transition"
               >
                 Insert variable <ChevronDown className="w-3 h-3" />
               </button>
               {showVariableMenu && (
-                <div className="absolute top-full left-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-50 min-w-[160px]">
-                  {VARIABLES.map(v => (
+                <div className="absolute top-full left-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-50 w-64 p-1 text-xs">
+                  <select aria-label="Example recipient" className="w-full text-xs mb-1" value={sampleIndex} onChange={e=>setSampleIndex(Number(e.target.value))}>
+                    {selectedCustomers.map((c,i)=><option key={i} value={i}>{c.company_name} · {c.email}</option>)}
+                  </select>
+                  {recipientVariables(selectedCustomers[sampleIndex]).map(v => (
                     <button
                       key={v.value}
+                      onMouseDown={e=>e.preventDefault()}
                       onClick={() => insertVariable(v.value)}
                       className="w-full text-left px-3 py-2 text-xs hover:bg-blue-50 text-gray-700 first:rounded-t-lg last:rounded-b-lg"
                     >
-                      <span className="font-mono text-blue-600">{v.value}</span>
-                      <span className="text-gray-400 ml-1">— {v.label}</span>
+                      <strong className="block text-blue-700">{v.label}</strong>
+                      <span className="block break-words text-slate-600">{v.sample}</span>
                     </button>
                   ))}
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              onMouseDown={e => e.preventDefault()}
+              onClick={() => setShowPreview(p => !p)}
+              className={`ml-1 px-2 py-1 text-xs border rounded transition ${showPreview ? 'bg-blue-50 text-blue-700 border-blue-200' : 'bg-white text-gray-600 hover:bg-gray-100 border-gray-200'}`}
+            >
+              {showPreview ? 'Hide Preview' : 'Preview'}
+            </button>
           </div>
+
+          {showPreview && (() => {
+            const recipient = selectedCustomers[Math.min(sampleIndex, Math.max(0, selectedCustomers.length - 1))];
+            const company = String(recipient?.company_name || '');
+            const contact = getDisplayContactName(recipient?.contact_person);
+            const salutation = getSalutation(recipient?.contact_person);
+            const renderVars = (txt: string) =>
+              txt
+                .replace(/\{\{company_name\}\}/gi, company)
+                .replace(/\{\{contact_person\}\}/gi, contact)
+                .replace(/\{\{customer_name\}\}/gi, contact)
+                .replace(/\{\{salutation\}\}/gi, salutation);
+            const previewSubject = renderVars(subject || '');
+            const previewBody = renderVars(editorRef.current?.innerText || '');
+            return (
+              <div className="flex-shrink-0 border-b border-blue-100 bg-blue-50/40 px-5 py-2.5 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-blue-800">Personalized Preview</span>
+                  <select
+                    aria-label="Preview recipient"
+                    className="text-xs border border-blue-200 rounded bg-white px-1.5 py-0.5 max-w-[260px]"
+                    value={sampleIndex}
+                    onChange={e => setSampleIndex(Number(e.target.value))}
+                  >
+                    {selectedCustomers.map((c, i) => (
+                      <option key={i} value={i}>{c.company_name} · {c.email}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="text-slate-700">
+                  <span className="font-medium text-slate-500">Subject:</span>{' '}
+                  <span className="font-medium text-slate-900">{previewSubject || '(empty)'}</span>
+                </div>
+                <div className="text-slate-700 whitespace-pre-wrap max-h-28 overflow-y-auto bg-white border border-blue-100 rounded px-2.5 py-1.5">
+                  {previewBody || '(empty message)'}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Editor */}
           <div className="flex-1 overflow-y-auto bg-white px-5 py-4">

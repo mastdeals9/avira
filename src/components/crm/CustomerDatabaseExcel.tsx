@@ -5,9 +5,6 @@ import {
   AlertTriangle,
   Archive,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  ChevronsUpDown,
   Download,
   Filter,
   Loader2,
@@ -74,32 +71,31 @@ function normalizeForSearch(text: string): string {
   return s;
 }
 
-const COLUMNS: ColumnDef[] = [
+const ALL_COLUMNS: ColumnDef[] = [
   { key: 'company_name', label: 'Company Name' },
-  { key: 'status', label: 'Status' },
-  { key: 'customer_type', label: 'Type' },
-  { key: 'city', label: 'City' },
   { key: 'contact_person', label: 'Contact Person' },
   { key: 'designation', label: 'Designation' },
   { key: 'email', label: 'Email' },
   { key: 'mobile', label: 'Mobile / WhatsApp' },
   { key: 'landline', label: 'Landline' },
   { key: 'phone', label: 'Phone' },
-  { key: 'assigned_sales', label: 'Sales Person' },
-  { key: 'updated_at', label: 'Last Updated' },
-  { key: 'updated_by_name', label: 'Updated By' },
-  { key: 'created_at', label: 'Created Date' },
-  { key: 'created_by_name', label: 'Created By' },
-  { key: 'notes', label: 'Notes' },
-  { key: 'country', label: 'Country' },
+  { key: 'city', label: 'City' },
   { key: 'address', label: 'Address' },
+  { key: 'country', label: 'Country' },
   { key: 'website', label: 'Website' },
+  { key: 'assigned_sales', label: 'Sales Person' },
+  { key: 'notes', label: 'Notes' },
+  { key: 'created_by_name', label: 'Created By' },
+  { key: 'created_at', label: 'Created Date' },
+  { key: 'updated_by_name', label: 'Updated By' },
+  { key: 'updated_at', label: 'Last Updated' },
+  { key: 'customer_type', label: 'Type' },
+  { key: 'status', label: 'Status' },
   { key: 'actions', label: 'Actions' },
 ];
-
-const COL_KEYS = COLUMNS.map((c) => c.key);
-
-const ROW_HEIGHT = 32;
+const defaultHidden = ['created_by_name','created_at','updated_by_name','updated_at'];
+const minWidthFor = (key: string) => key === 'company_name' ? 96 : key === 'actions' ? 72 : 36;
+const ROW_HEIGHT = 26;
 const EXPANDED_ROW_EXTRA = 112;
 const VIRTUAL_OVERSCAN = 12;
 
@@ -167,10 +163,10 @@ export function CustomerDatabaseExcel({
   const [tempFilterSearch, setTempFilterSearch] = useState('');
   const [tempFilterValues, setTempFilterValues] = useState<Set<string>>(new Set());
   const [expandedContactRows, setExpandedContactRows] = useState<Set<string>>(new Set());
-  const [columnWidths, setColumnWidths] = useState<Record<string, number>>({
-    company_name: 240,
+  const defaults = useMemo<Record<string, number>>(() => ({
+    company_name: 192,
     status: 80,
-    customer_type: 130,
+    customer_type: 100,
     city: 110,
     contact_person: 140,
     designation: 120,
@@ -178,7 +174,7 @@ export function CustomerDatabaseExcel({
     mobile: 140,
     landline: 120,
     phone: 120,
-    assigned_sales: 135,
+    assigned_sales: 108,
     notes: 180,
     created_at: 95,
     created_by_name: 140,
@@ -186,9 +182,33 @@ export function CustomerDatabaseExcel({
     updated_by_name: 140,
     country: 100,
     address: 180,
-    website: 130,
+    website: 100,
     actions: 80,
-  });
+  }), []);
+  const layoutKey = profile?.id ? 'crm-sheet-v1:' + profile.id : '';
+  const [hidden,setHidden] = useState(defaultHidden);
+  const [columnWidths,setColumnWidths] = useState(defaults);
+  const [loadedLayout,setLoadedLayout] = useState('');
+  useEffect(() => {
+    let saved: { hidden?: string[]; widths?: Record<string,number> } = {};
+    try { saved = JSON.parse(localStorage.getItem(layoutKey) || '{}') || {}; } catch { /* private browser */ }
+    const widths = {...defaults};
+    for (const key of Object.keys(widths)) {
+      const value = saved.widths?.[key];
+      if (typeof value === 'number' && Number.isFinite(value)) widths[key] = Math.min(900,Math.max(minWidthFor(key),value));
+    }
+    setHidden(Array.isArray(saved.hidden) ? saved.hidden.filter(k => k !== 'company_name') : defaultHidden);
+    setColumnWidths(widths);
+    setLoadedLayout(layoutKey);
+  }, [layoutKey,defaults]);
+  useEffect(() => {
+    if (!layoutKey || loadedLayout !== layoutKey) return;
+    try { localStorage.setItem(layoutKey,JSON.stringify({hidden,widths:columnWidths})); } catch { /* session only */ }
+  },[layoutKey,loadedLayout,hidden,columnWidths]);
+  const COLUMNS = useMemo(() => ALL_COLUMNS.filter(c => !hidden.includes(c.key)),[hidden]);
+  const COL_KEYS = useMemo(() => COLUMNS.map(c => c.key),[COLUMNS]);
+  const sheetWidth = 36 + COLUMNS.reduce((total,c) => total + columnWidths[c.key],0);
+  const guideRef = useRef<HTMLDivElement>(null);
   const [resizing, setResizing] = useState<{ column: string; startX: number; startWidth: number } | null>(null);
   const [salesMembers, setSalesMembers] = useState<SalesMember[]>([]);
   const [assignModal, setAssignModal] = useState<{ contactId: string; contactName: string } | null>(null);
@@ -389,11 +409,15 @@ export function CustomerDatabaseExcel({
   // Column resize listener
   useEffect(() => {
     if (!resizing) return;
+    const widthAt = (x: number) => Math.min(900,Math.max(minWidthFor(resizing.column),resizing.startWidth+x-resizing.startX));
     const onMove = (e: MouseEvent) => {
-      const diff = e.clientX - resizing.startX;
-      setColumnWidths((prev) => ({ ...prev, [resizing.column]: Math.max(80, resizing.startWidth + diff) }));
+      if (guideRef.current) guideRef.current.style.left = (resizing.startX + widthAt(e.clientX) - resizing.startWidth)+'px';
     };
-    const onUp = () => setResizing(null);
+    const onUp = (e: MouseEvent) => {
+      const width = widthAt(e.clientX);
+      setColumnWidths(prev => ({...prev,[resizing.column]:width}));
+      setResizing(null);
+    };
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
     return () => {
@@ -729,7 +753,7 @@ export function CustomerDatabaseExcel({
         sc.scrollTop = approxBottom - sc.clientHeight + 36;
       }
     }
-  }, []);
+  }, [COL_KEYS]);
 
   const handleCommitEdit = useCallback(
     (
@@ -764,29 +788,31 @@ export function CustomerDatabaseExcel({
           else if (move === 'left') moveActiveCell(curRowIdx, curColIdx - 1);
         }
       }
-      rootRef.current?.focus();
+      rootRef.current?.focus({preventScroll:true});
     },
-    [enqueuePatches, moveActiveCell],
+    [enqueuePatches, moveActiveCell, COL_KEYS],
   );
 
   const handleCancelEdit = useCallback(() => {
     setEditingCell(null);
     setEditorSeedValue('');
-    rootRef.current?.focus();
+    rootRef.current?.focus({preventScroll:true});
   }, []);
 
+  const activeRef = useRef(activeCell);
+  activeRef.current = activeCell;
   const handleCellMouseDown = useCallback((rowIndex: number, colIndex: number, e: React.MouseEvent) => {
     if (e.button !== 0) return;
-    if (e.shiftKey && activeCell) {
-      setSelectionRange({ start: activeCell, end: { rowIndex, colIndex } });
+    if (e.shiftKey && activeRef.current) {
+      setSelectionRange({ start: activeRef.current, end: { rowIndex, colIndex } });
     } else {
       setActiveCell({ rowIndex, colIndex });
       setSelectionRange({ start: { rowIndex, colIndex }, end: { rowIndex, colIndex } });
       draggingRef.current = true;
     }
     setEditingCell(null);
-    rootRef.current?.focus();
-  }, [activeCell]);
+    rootRef.current?.focus({preventScroll:true});
+  }, []);
 
   const handleCellMouseEnter = useCallback((rowIndex: number, colIndex: number) => {
     if (!draggingRef.current) return;
@@ -801,7 +827,7 @@ export function CustomerDatabaseExcel({
     setActiveCell({ rowIndex, colIndex });
     setEditingCell({ rowIndex, colIndex });
     setEditorSeedValue((row[field as keyof CustomerExcelRecord] as string) || '');
-  }, []);
+  }, [COL_KEYS]);
 
   const handleUndo = useCallback(() => {
     const entry = undoStackRef.current.undo();
@@ -908,7 +934,7 @@ export function CustomerDatabaseExcel({
         internalCutRef.current = null;
       }
     },
-    [selectionRange],
+    [selectionRange,COL_KEYS],
   );
 
   const handlePasteText = useCallback(
@@ -991,7 +1017,7 @@ export function CustomerDatabaseExcel({
         plan.cutConsumed && plan.sourceClearPatches.length ? 'Cut & Paste' : 'Paste',
       );
     },
-    [activeCell, enqueuePatches, flushSaveQueue],
+    [activeCell, enqueuePatches, flushSaveQueue,COL_KEYS],
   );
 
   const handleGridKeyDown = useCallback(
@@ -1073,7 +1099,7 @@ export function CustomerDatabaseExcel({
       }
     },
     [
-      activeCell,
+      activeCell, COL_KEYS,
       editingCell,
       enqueuePatches,
       flushSaveQueue,
@@ -1089,7 +1115,7 @@ export function CustomerDatabaseExcel({
     (key: string) => {
       if (key === 'actions') return;
       const nextDir: SortDir =
-        sortCol === key ? (sortDir === 'asc' ? 'desc' : sortDir === 'desc' ? null : 'asc') : 'asc';
+        sortCol === key ? (sortDir === 'asc' ? 'desc' : 'asc') : 'asc';
       const nextCol = nextDir ? key : null;
       setSortCol(nextCol);
       setSortDir(nextDir);
@@ -1380,6 +1406,12 @@ export function CustomerDatabaseExcel({
     return obj ? Object.keys(obj).join('|') : '';
   };
 
+  const changeColumns = (next:string[]) => {
+    internalCutRef.current = null;
+    setSelectionRange(null); setActiveCell(null); setEditingCell(null); setOpenFilterCol(null);
+    setHidden(next);
+    setColumnFilters(prev => Object.fromEntries(Object.entries(prev).filter(([key])=>!next.includes(key))));
+  };
   const normRange = selectionRange ? normalizeCellRange(selectionRange) : null;
 
   if (loading) {
@@ -1403,6 +1435,7 @@ export function CustomerDatabaseExcel({
       }}
       className="flex flex-col h-full bg-white rounded-xl border border-slate-200/90 shadow-2xs overflow-hidden outline-none"
     >
+      {resizing && <div ref={guideRef} className="fixed top-0 bottom-0 w-px bg-blue-600 pointer-events-none z-50" style={{left:resizing.startX}} />}
       {/* Compact Top Action Bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200/80 bg-slate-50/50">
         <div className="flex items-center gap-2 flex-wrap">
@@ -1515,6 +1548,16 @@ export function CustomerDatabaseExcel({
             </div>
           )}
 
+          <details className="relative text-xs" onKeyDown={e=>e.stopPropagation()}>
+            <summary className="cursor-pointer px-2 py-1 border rounded bg-white">Columns</summary>
+            <div className="absolute left-0 top-full z-50 w-48 bg-white shadow-lg border p-2 max-h-[55vh] overflow-auto">
+              <button type="button" className="text-blue-700" onClick={()=>{changeColumns(defaultHidden);setColumnWidths(defaults);}}>Reset layout</button>
+              {ALL_COLUMNS.map(c=><label key={c.key} className="flex gap-2 items-center py-1">
+                <input type="checkbox" disabled={c.key==='company_name'} checked={!hidden.includes(c.key)}
+                  onChange={e=>changeColumns(e.target.checked ? hidden.filter(k=>k!==c.key) : [...hidden,c.key])}/>{c.label}
+              </label>)}
+            </div>
+          </details>
           {Object.keys(columnFilters).length > 0 && (
             <button
               onClick={() => {
@@ -1557,13 +1600,14 @@ export function CustomerDatabaseExcel({
       {/* Virtualized Spreadsheet Container */}
       <div
         ref={scrollContainerRef}
-        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        onScroll={(e) => setScrollTop(Math.floor(e.currentTarget.scrollTop / ROW_HEIGHT) * ROW_HEIGHT)}
         className="flex-1 overflow-auto"
         style={{ maxHeight: 'calc(100vh - 200px)' }}
       >
-        <table className="w-full border-separate border-spacing-0">
+        <table className="excel-inquiry-table table-fixed border-separate border-spacing-0" style={{width:sheetWidth,tableLayout:'fixed'}}>
+          <colgroup><col style={{width:36}}/>{COLUMNS.map(c=><col key={c.key} style={{width:columnWidths[c.key]}}/>)}</colgroup>
           <thead className="sticky top-0 bg-slate-100 z-30">
-            <tr className="h-8">
+            <tr className="h-[26px]">
               <th
                 className="sticky top-0 left-0 bg-slate-100 z-40 border-b border-r border-slate-300 text-center text-xs p-0"
                 style={{ width: 36, minWidth: 36, maxWidth: 36 }}
@@ -1590,29 +1634,21 @@ export function CustomerDatabaseExcel({
                 return (
                   <th
                     key={key}
-                    className={`border-b border-r border-slate-300 text-left text-[11px] font-semibold text-slate-700 relative select-none ${
+                    aria-sort={isSorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
+                    className={`p-0 border-b border-r border-slate-300 text-left text-[11px] font-semibold text-slate-700 relative select-none ${
                       isCompany
                         ? 'sticky top-0 left-[36px] bg-slate-100 z-40 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.08)]'
                         : 'sticky top-0 bg-slate-100 z-20'
                     }`}
                     style={{ width: columnWidths[key], minWidth: columnWidths[key] }}
                   >
-                    <div className="flex items-center px-2 py-1 gap-1 h-8">
+                    <div className="flex items-center pl-1 pr-2 gap-0 h-[26px]">
                       <button
                         onClick={() => handleSort(key)}
                         className="flex items-center gap-0.5 flex-1 min-w-0 hover:text-blue-600"
-                        title="Click to explicitly re-sort"
+                        title={label + (isSorted ? " (" + sortDir + ")" : "")}
                       >
                         <span className="truncate tracking-wide">{label}</span>
-                        {isSorted ? (
-                          sortDir === 'asc' ? (
-                            <ChevronUp className="w-3 h-3 flex-shrink-0 text-blue-600" />
-                          ) : (
-                            <ChevronDown className="w-3 h-3 flex-shrink-0 text-blue-600" />
-                          )
-                        ) : (
-                          <ChevronsUpDown className="w-3 h-3 flex-shrink-0 text-slate-400 opacity-60" />
-                        )}
                       </button>
                       <div className="relative flex-shrink-0" ref={(el) => { filterRefs.current[key] = el; }}>
                         <button
@@ -1624,7 +1660,7 @@ export function CustomerDatabaseExcel({
                           className={`p-0.5 rounded ${isFiltered ? 'text-blue-600 bg-blue-100' : 'text-slate-400 hover:text-blue-500 hover:bg-slate-200'}`}
                           title="Filter"
                         >
-                          <Filter className="w-3 h-3" />
+                          <Filter className="w-2.5 h-2.5" />
                         </button>
                         {openFilterCol === key && (
                           <div className="absolute right-0 top-full mt-1 bg-white border border-slate-200 rounded-lg shadow-xl z-50 w-52">

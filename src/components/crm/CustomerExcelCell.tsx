@@ -118,7 +118,7 @@ export const ActiveCellEditor = React.memo(function ActiveCellEditor({
             finishCancel();
           }
         }}
-        className="w-full h-full px-2 py-0 border-2 border-blue-600 focus:outline-none bg-white text-[11px] text-slate-900 shadow-inner"
+        className="w-full h-full px-1 py-0 border-2 border-blue-600 focus:outline-none bg-white text-[11px] text-slate-900 shadow-inner"
       />
     </div>
   );
@@ -235,10 +235,10 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
 
   return (
     <React.Fragment>
-      <tr className={`h-8 min-h-[32px] max-h-[32px] border-b border-slate-200 ${rowBg}`}>
+      <tr className={`h-[26px] border-b border-slate-200 ${rowBg}`}>
         {/* Frozen Checkbox */}
         <td
-          className={`sticky left-0 ${frozenBg} z-20 border-b border-r border-slate-200 text-center h-8 p-0`}
+          className={`sticky left-0 ${frozenBg} z-20 border-b border-r border-slate-200 text-center h-[26px] p-0`}
           style={{ width: 36, minWidth: 36, maxWidth: 36 }}
         >
           <input
@@ -290,7 +290,7 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
             );
           } else if (key === 'status') {
             content = (
-              <div className="px-2 h-full flex items-center">
+              <div className="px-1 h-full flex items-center">
                 <span
                   className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
                     customer.is_active !== false
@@ -304,7 +304,7 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
             );
           } else if (key === 'created_at') {
             content = (
-              <div className="px-2 h-full flex items-center">
+              <div className="px-1 h-full flex items-center">
                 <span className="truncate text-[10.5px] text-slate-500 font-mono">
                   {formatDateShort(customer.created_at)}
                 </span>
@@ -312,7 +312,7 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
             );
           } else if (key === 'updated_at') {
             content = (
-              <div className="px-2 h-full flex items-center">
+              <div className="px-1 h-full flex items-center">
                 <span className="truncate text-[10.5px] text-slate-600 font-mono">
                   {formatDateTimeShort(customer.updated_at)}
                 </span>
@@ -320,7 +320,7 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
             );
           } else if (key === 'created_by_name' || key === 'updated_by_name') {
             content = (
-              <div className="px-2 h-full flex items-center">
+              <div className="px-1 h-full flex items-center">
                 <span className="truncate text-[11px] text-slate-700">
                   {customer[key] || '—'}
                 </span>
@@ -383,7 +383,7 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
             );
           } else if (key === 'company_name') {
             content = (
-              <div className="px-2 h-full flex items-center justify-between gap-1.5">
+              <div className="px-1 h-full flex items-center justify-between gap-1.5">
                 <span className="truncate font-semibold text-slate-900 text-[11.5px]">
                   {customer.company_name || '—'}
                 </span>
@@ -408,7 +408,7 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
           } else if (key === 'mobile') {
             const mob = customer.mobile;
             content = (
-              <div className="flex items-center justify-between gap-1 h-full w-full px-2 group">
+              <div className="flex items-center justify-between gap-1 h-full w-full px-1 group">
                 <span className="truncate font-mono text-[11px] text-slate-800">{mob || '—'}</span>
                 {mob && (
                   <a
@@ -428,7 +428,7 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
           } else if (key === 'email') {
             const email = customer.email;
             content = (
-              <div className="flex items-center justify-between gap-1 h-full w-full px-2 group">
+              <div className="flex items-center justify-between gap-1 h-full w-full px-1 group">
                 <span className="truncate font-mono text-[11px] text-blue-700">{email || '—'}</span>
                 {email && (
                   <a
@@ -454,7 +454,7 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
                   ? 'bg-amber-50 text-amber-700 border-amber-200/70'
                   : 'bg-emerald-50 text-emerald-700 border-emerald-200/70';
             content = (
-              <div className="px-2 h-full flex items-center">
+              <div className="px-1 h-full flex items-center">
                 {val ? (
                   <span className={`inline-block px-1.5 rounded text-[10px] font-semibold border ${badgeClass} truncate`}>
                     {val}
@@ -467,7 +467,7 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
           } else {
             const val = customer[key as keyof CustomerExcelRecord];
             content = (
-              <div className="px-2 h-full flex items-center text-[11px] text-slate-700">
+              <div className="px-1 h-full flex items-center text-[11px] text-slate-700">
                 <span className="truncate">{val ? String(val) : '—'}</span>
               </div>
             );
@@ -484,7 +484,7 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
               }}
               onMouseEnter={() => onCellMouseEnter(rowIndex, colIndex)}
               onDoubleClick={() => onCellDoubleClick(rowIndex, colIndex)}
-              className={`border-b border-r border-slate-200 h-8 p-0 text-[11px] select-none ${
+              className={`border-b border-r border-slate-200 h-[26px] p-0 text-[11px] select-none ${
                 editable ? 'cursor-cell' : 'cursor-default'
               } ${
                 isCompany
@@ -497,7 +497,7 @@ export const CustomerExcelRow = React.memo(function CustomerExcelRow({
                 maxWidth: columnWidths[key],
               }}
             >
-              {content}
+              <div className={isEditing ? "h-[25px] relative z-20" : "h-[25px] overflow-hidden"}>{content}</div>
             </td>
           );
         })}
