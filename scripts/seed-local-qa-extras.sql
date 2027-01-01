@@ -43,6 +43,36 @@ FROM (VALUES
 ) AS v(k, n)
 ON CONFLICT (category_key) DO NOTHING;
 
+-- Open accounting periods covering 2026-01 through 2027-02 for local QA regression tests
+INSERT INTO public.accounting_periods (fiscal_year, period_month, start_date, end_date, status)
+SELECT EXTRACT(YEAR FROM d)::int,
+       EXTRACT(MONTH FROM d)::int,
+       d::date,
+       (d + INTERVAL '1 month - 1 day')::date,
+       'open'
+FROM generate_series('2026-01-01'::date, '2027-02-01'::date, '1 month') AS d
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.accounting_periods ap
+  WHERE ap.fiscal_year = EXTRACT(YEAR FROM d)::int
+    AND ap.period_month = EXTRACT(MONTH FROM d)::int
+);
+
+-- Common operating expense categories required by local QA regression tests
+INSERT INTO public.expense_categories (category_key, name, category_type, tax_behavior, coa_account_id, is_active, is_posting_category)
+SELECT v.k, v.n, v.t, 'standard', (SELECT id FROM public.chart_of_accounts WHERE code = '6400' LIMIT 1), true, true
+FROM (VALUES
+  ('office_supplies', 'Office Supplies', 'admin'),
+  ('water', 'Water Utility', 'admin'),
+  ('telephone', 'Telephone Utility', 'admin'),
+  ('salaries_wages', 'Salaries & Wages', 'admin'),
+  ('bpjs_health', 'BPJS Kesehatan', 'admin'),
+  ('bpjs_tk', 'BPJS Ketenagakerjaan', 'admin'),
+  ('rent', 'Office Rent', 'admin'),
+  ('travel', 'Travel & Transport', 'admin'),
+  ('marketing_advertising', 'Marketing & Advertising', 'admin')
+) AS v(k, n, t)
+ON CONFLICT (category_key) DO NOTHING;
+
 -- PIB import accounting component mappings used by auto_post_expense_accounting()
 INSERT INTO public.expense_categories (category_key, name, category_type, tax_behavior, coa_account_id, is_active, is_posting_category)
 VALUES

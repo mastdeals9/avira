@@ -59,7 +59,7 @@ export function classifyPnLAccount(row: Pick<TrialBalanceRow, 'code' | 'name' | 
 
   if (type === 'revenue' && (code === '4100' || code === '4110' || code === '4120')) return 'gross_sales';
   if (code === '4200') return 'sales_discounts';
-  if (code === '4300' || (type === 'contra' && group === 'Revenue')) return 'sales_returns';
+  if (code === '4300' || type === 'contra_revenue' || (type === 'contra' && group === 'Revenue')) return 'sales_returns';
   if (code === '4930' || name.includes('foreign exchange gain')) return 'fx_gain';
   if (type === 'revenue') return 'other_income';
   if (type === 'expense' && (group === 'COGS' || COGS_CODES.has(code))) return 'cogs';

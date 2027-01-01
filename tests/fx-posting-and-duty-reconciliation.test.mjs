@@ -1,4 +1,4 @@
-import { createLocalPgClient } from './helpers/localQaDb.mjs';
+import { createLocalPgClient, queryProdReadOnly } from './helpers/localQaDb.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -249,10 +249,12 @@ test('FX PI posting without BCA_SELL & deterministic BM duty adjustment edge cas
     `, [pib.id])).rows[0];
     assert.equal(activeAfterDecrease.cnt, 0);
 
-    // 6. EXP/26/221 historical state intact
-    const { rows: [exp221] } = await c.query(
+    // 6. EXP/26/221 historical state intact (verified via DB-enforced read-only production query)
+    const exp221Rows = queryProdReadOnly(
       "SELECT amount, pib_bm_amount, paid_amount FROM finance_expenses WHERE id = 'c0682356-2f3c-478b-be86-0c07e07c9c5b'"
     );
+    const exp221 = exp221Rows[0];
+    assert.ok(exp221, 'EXP/26/221 must exist in production');
     assert.equal(Number(exp221.amount), 142196038);
     assert.equal(Number(exp221.pib_bm_amount), 37079000);
     assert.equal(Number(exp221.paid_amount), 142196038);
