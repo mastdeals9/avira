@@ -6,7 +6,7 @@ import pg from 'pg';
 const connectionString = (process.env.READONLY_AUDIT_DB_URL || '');
 
 test('Payment Voucher Staff Foreign Key & Payee Separation Regression Suite', async (t) => {
-  const pool = new pg.Pool({ connectionString, ssl: { rejectUnauthorized: false } });
+  const pool = new pg.Pool({ connectionString, ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false } });
 
   // ── 1. Target Voucher State Verification (Strictly Preserved) ───────────────
   await t.test('1. Verify target voucher PV/26-26/031 is untouched and ready for posting', async () => {
