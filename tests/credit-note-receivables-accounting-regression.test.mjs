@@ -26,7 +26,7 @@ async function withDbClient(callback) {
 test('1. Migration file structural and accounting contract verification for Credit Notes', () => {
   const migrationPath = path.join(
     process.cwd(),
-    'supabase/migrations/20261028200000_fix_credit_note_receivables_integration.sql'
+    'supabase/migrations_archive/local_only_legacy/20261028200000_fix_credit_note_receivables_integration.sql'
   );
   assert.ok(fs.existsSync(migrationPath), 'Migration 20261028200000 must exist');
   const sql = fs.readFileSync(migrationPath, 'utf8');

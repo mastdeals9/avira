@@ -381,7 +381,7 @@ test('2. Disposable Postgres: Forward + Rollback SQL, private backup permissions
     assert.equal(remainingHalalLinks.length, 2);
 
     // 2e. Apply rollback migration and verify exact restoration
-    const rollbackSql = fs.readFileSync('supabase/migrations/20261208100000_universal_document_bank_redesign.rollback.sql', 'utf8');
+    const rollbackSql = fs.readFileSync('supabase/migrations_archive/local_only_legacy/20261208100000_universal_document_bank_redesign.rollback.sql', 'utf8');
     await client.query(rollbackSql);
     const afterRollback = await countState();
     assert.deepEqual(afterRollback, before);

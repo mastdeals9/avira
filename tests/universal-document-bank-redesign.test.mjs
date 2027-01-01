@@ -97,7 +97,7 @@ test('Bank UI defaults to Product COAs, separates Pending Review, supports Appro
   assert.equal(migSrc.includes('crm_product_documents_backup_20261208'), true);
   assert.equal(migSrc.includes('WHERE uv.storage_bucket = v_bucket AND uv.storage_path = v_path'), true);
 
-  const rollbackSrc = fs.readFileSync(path.resolve('supabase/migrations/20261208100000_universal_document_bank_redesign.rollback.sql'), 'utf8');
+  const rollbackSrc = fs.readFileSync(path.resolve('supabase/migrations_archive/local_only_legacy/20261208100000_universal_document_bank_redesign.rollback.sql'), 'utf8');
   assert.equal(rollbackSrc.includes('FROM private.universal_documents_backup_20261208'), true);
   assert.equal(rollbackSrc.includes('FROM private.universal_document_versions_backup_20261208'), true);
   assert.equal(rollbackSrc.includes('FROM private.universal_document_links_backup_20261208'), true);

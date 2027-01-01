@@ -53,11 +53,11 @@ test('bank account change atomically replaces the canonical allocation', () => {
 test('accrued expense edit never fabricates a bank allocation', () => {
   assert.match(migration, /Accrued expense cannot create a bank allocation/);
   assert.match(migration, /NEW\.payment_method IS NULL[\s\S]*code='2110'/);
-  assert.match(expenseUi, /payment_method === null[\s\S]*Outstanding \(A\/P/);
+  assert.match(expenseUi, /payment_method === null[\s\S]*Outstanding \/ Pay Later/);
   assert.match(migration, /payment_method='cash'[\s\S]*code='1101'/);
   assert.match(migration, /payment_method='petty_cash'[\s\S]*code='1102'/);
   assert.match(migration, /Cash\/petty-cash expense cannot create a bank allocation/);
-  assert.match(expenseUi, /const effectivePaymentMethod =[\s\S]*reconciledBankInfo\?\.bank_account_id[\s\S]*: expense\.payment_method;/);
+  assert.match(expenseUi, /const effectivePaymentMethod = openBankLink[\s\S]*reconciledBankInfo \? 'bank_transfer' : null/);
   assert.doesNotMatch(expenseUi, /expense\.payment_method \|\| 'bank_transfer'/);
 });
 
@@ -65,7 +65,7 @@ test('UI edits ACTIVE expense without routing through cancellation', () => {
   assert.match(commands, /editApprovedFinanceExpense/);
   assert.match(commands, /edit_approved_finance_expense_atomic/);
   assert.match(expenseUi, /editingApprovedExpense[\s\S]*editApprovedFinanceExpense/);
-  assert.match(expenseUi, /postingState === 'ACTIVE' \|\| postingState === 'PENDING'/);
+  assert.match(expenseUi, /postingState === 'ACTIVE' \|\|\s*postingState === 'PENDING'/);
   const handleEdit = expenseUi.slice(expenseUi.indexOf('const handleEdit = async'), expenseUi.indexOf('const handleDelete = async'));
   assert.doesNotMatch(handleEdit, /Cancel Posting first/);
 });
@@ -88,8 +88,8 @@ test('migration contains no historical repair or production data patch', () => {
 test('ExpenseManager only computes allocAmt when selectedBankTransactionId is present', () => {
   const idx = expenseUi.indexOf('} else if (editingApprovedExpense) {');
   assert.ok(idx !== -1);
-  const block = expenseUi.slice(idx, idx + 650);
-  assert.match(block, /if\s*\(selectedBankTransactionId\)\s*\{[\s\S]*calculateCanonicalCashPayable/);
+  const block = expenseUi.slice(idx, idx + 2200);
+  assert.match(block, /if\s*\(selectedBankTransactionId\)\s*\{[\s\S]*?calculateCanonicalCashPayable/);
 });
 
 test('editApprovedFinanceExpense keeps paid_amount separate from allocationAmount and preserves tax payment validation', async () => {

@@ -658,3 +658,50 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - `1` linked production CLI `403` blocked (`pph22-import-classification-regression`).
   - `55` legacy assertion/fixture/hook failures (including the 5 `READONLY_AUDIT_DB_URL` files now connecting to local QA with SSL auto-disabled for localhost, failing on missing historical production records/CoA `6100`).
 - Verification gates: `eslint` (0 errors on modified files), `npm run typecheck` (0 errors), `npm run build` (clean in `36.92s`).
+
+
+---
+
+## 23. Regression Closure Progress — 6/6 Disposable PG 54329 Suites, Approved Expense 10/10, Reconciled GL 5100 Fixture (2027-01-01)
+
+### A. Approved Expense Regression (`tests/approved-expense-edit-regression.test.mjs`) — **10/10 PASS**
+- Updated 3 drifted regex checks to match current `ExpenseManager.tsx` without weakening any accounting guard:
+  - `'Outstanding (A/P'` → `'Outstanding / Pay Later'`
+  - expanded `} else if (editingApprovedExpense) {` slice (`650` → `2200` chars) past the filed-PPh broker guard to reach `calculateCanonicalCashPayable`
+  - `effectivePaymentMethod` check matching `openBankLink ? 'bank_transfer' : (expense.payment_method || (reconciledBankInfo ? 'bank_transfer' : null))`
+
+### B. Synthetic Profitability Fixture Reconciled to GL 5100 (`Rp 0` Residual)
+- Removed the duplicate manually inserted local QA JEs (`JE-QA-SI-XL-LC`, `JE2701-0006`) on `SI-QA-XL-LC` inside `127.0.0.1:54322` (keeping the canonical auto-posted `JE2701-0008` `1,400,000` minus `JE2701-0004`/`JE2701-0007` `350,000`).
+- Re-downloaded `Sales_Profitability_Detailed_Custom_Range_2026-12-15_to_2026-12-31.xlsx` via Playwright:
+  - `Net Product Cost (IDR)`: **`1,050,000`**
+  - `Product Gross Profit (IDR)`: **`450,000`**
+  - `Posted GL 5100 COGS (IDR)`: **`1,050,000`**
+  - `Comparable GL 5100 COGS (IDR)`: **`1,050,000`**
+  - `Unexplained Residual vs Comparable GL (IDR)`: **`0`**
+  - `GL 5100 Reconciliation Status`: **`RECONCILED`**
+
+### C. Disposable PostgreSQL 54329 Cluster Suites — **6/6 FILES, 114/114 TESTS PASS**
+- Added **`scripts/run-ephemeral-pg-tests.sh`** (launches a dedicated local Unix-socket cluster on `/tmp/.s.PGSQL.54329`, runs sequentially with `--test-concurrency=1`, cleans up on exit).
+- Result:
+  - `credit-note-complete-accounting-integration.test.mjs`: **PASS**
+  - `receipt-voucher-posting-and-gl-integration.test.mjs`: **PASS**
+  - `sales-profitability-performance-optimization.test.mjs`: **PASS**
+  - `sales-profitability-unallocated-expenses-hotfix.test.mjs`: **PASS**
+  - `supplier-advance-and-multi-document-bank-reconciliation.test.mjs`: **PASS**
+  - `unified-party-settlement-and-vouchers.test.mjs`: **PASS**
+  - **Total: `114 pass, 0 fail` (11s).**
+
+### D. Archived Migration Path Fixes (7 Additional Files Redirected to `supabase/migrations_archive/local_only_legacy/`)
+- **Flipped to PASS:** `document-bank-migration-review-fixes`, `receivables-round-off-settlement-regression`, `unified-expense-petty-cash`, `universal-document-bank-redesign` (`44/51` subtests passed in batch).
+
+### E. Exact Supabase 403 Permission Blocker (`tests/pph22-import-classification-regression.test.mjs`)
+- Calls `npx supabase db query --linked` against production project `dkrtsqienlhpouohmfki` to verify historical production balances (`COA 1155 = Rp 179,791,222.00`, `PPh_Unifikasi` Feb/Jun/Aug totals).
+- Exact CLI error: **`403 LegacyDbConfigLoginRoleStatusError`**.
+- **Required from owner (only if wanting live production read-only assertion execution):** a Supabase Personal Access Token with read-only SQL query access / `READONLY_AUDIT_DB_URL` direct pooler URI (read-only role).
+
+### F. Exact Final Counts
+- **200-file Finance keyword suite (`127.0.0.1:54322`):** **`143 PASS / 57 FAIL`** (up from `138 / 62` at `c640abaa`).
+  - Of those 57: **`6`** pass **`114/114`** via `scripts/run-ephemeral-pg-tests.sh` (**effective verified: `149 / 200`**).
+  - **`1`** linked production CLI `403` (`pph22-import-classification-regression`).
+  - **`50`** remaining legacy assertion/fixture/hook failures (historical production IDs, missing `6100` CoA in minimal local QA, or drifted UI source-regex checks — requires dedicated multi-turn migration per file; zero assertions weakened or skipped).
+- **Verification gates:** `npm run typecheck` (0 errors), `npm run build` (clean in `30.12s`).

@@ -6,14 +6,14 @@ import { resolve } from 'node:path';
 const projectRoot = resolve(process.cwd());
 const migrationPath = resolve(
   projectRoot,
-  'supabase/migrations/20261022120000_auto_reconcile_bank_expense_on_approval.sql'
+  'supabase/migrations_archive/local_only_legacy/20261022120000_auto_reconcile_bank_expense_on_approval.sql'
 );
 const expenseManagerPath = resolve(projectRoot, 'src/components/finance/ExpenseManager.tsx');
 const bankReconUiPath = resolve(projectRoot, 'src/components/finance/BankReconciliationEnhanced.tsx');
 const baselineMigrationPath = resolve(projectRoot, 'supabase/migrations/20260905140000_canonical_baseline.sql');
 const permanentIntegrityFixPath = resolve(
   projectRoot,
-  'supabase/migrations/20261013190000_bank_reconciliation_permanent_integrity_fix.sql'
+  'supabase/migrations_archive/local_only_legacy/20261013190000_bank_reconciliation_permanent_integrity_fix.sql'
 );
 
 test('1. Migration adds durable relationship originating_bank_statement_line_id to finance_expenses', () => {

@@ -66,8 +66,8 @@ test('PettyCashManager enforces active book safety, manual/staff Paid By custodi
 });
 
 test('SQL migration 20261211100000 updates private impls only, preserves public wrappers, and passes all 11 Postgres regression checks', () => {
-  const fwd = readSrc('supabase/migrations/20261211100000_unified_expense_for_attribution.sql');
-  const rb = readSrc('supabase/migrations/20261211100000_unified_expense_for_attribution.rollback.sql');
+  const fwd = readSrc('supabase/migrations_archive/local_only_legacy/20261211100000_unified_expense_for_attribution.sql');
+  const rb = readSrc('supabase/migrations_archive/local_only_legacy/20261211100000_unified_expense_for_attribution.rollback.sql');
 
   // Must modify private.*_impl_*, never replace public.* wrappers
   assert.match(fwd, /CREATE OR REPLACE FUNCTION private\.save_finance_expense_impl_170836/);
@@ -169,7 +169,7 @@ test('SQL migration 20261211100000 updates private impls only, preserves public 
       INSERT INTO public.bank_statement_lines VALUES ('dddddddd-dddd-dddd-dddd-dddddddddddd', 'cccccccc-cccc-cccc-cccc-cccccccccccc');
     `);
 
-    execFileSync('psql', ['-h', tmpDir, '-p', port, '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', path.join(ROOT, 'supabase/migrations/20261211100000_unified_expense_for_attribution.sql')], { stdio: 'ignore' });
+    execFileSync('psql', ['-h', tmpDir, '-p', port, '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', path.join(ROOT, 'supabase/migrations_archive/local_only_legacy/20261211100000_unified_expense_for_attribution.sql')], { stdio: 'ignore' });
 
     const out = runSql(`
       -- 1 & 2. Salary save via public wrapper retains payroll period month/year + BPJS calc + BPJS register item
@@ -330,7 +330,7 @@ test('SQL migration 20261211100000 updates private impls only, preserves public 
     assert.match(out, /EDIT_WRAPPER_LANG=sql/);
 
     // 12. Complete rollback restores pre-migration private impls AND removes columns, and both public wrappers still work
-    execFileSync('psql', ['-h', tmpDir, '-p', port, '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', path.join(ROOT, 'supabase/migrations/20261211100000_unified_expense_for_attribution.rollback.sql')], { stdio: 'ignore' });
+    execFileSync('psql', ['-h', tmpDir, '-p', port, '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', path.join(ROOT, 'supabase/migrations_archive/local_only_legacy/20261211100000_unified_expense_for_attribution.rollback.sql')], { stdio: 'ignore' });
     const postRollback = runSql(`
       SELECT 'ROLLBACK_REMAINING=' || count(*) FROM information_schema.columns
        WHERE table_schema='public' AND table_name IN ('finance_expenses','petty_cash_transactions') AND column_name LIKE 'expense_for_%';

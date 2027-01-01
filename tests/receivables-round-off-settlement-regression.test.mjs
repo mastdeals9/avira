@@ -26,7 +26,7 @@ async function withDbClient(callback) {
 test('1. Migration file structural and accounting contract verification for Receivables round-off', () => {
   const migrationPath = path.join(
     process.cwd(),
-    'supabase/migrations/20261028190000_fix_receivables_rounding_and_write_scope.sql'
+    'supabase/migrations_archive/local_only_legacy/20261028190000_fix_receivables_rounding_and_write_scope.sql'
   );
   assert.ok(fs.existsSync(migrationPath), 'Migration 20261028190000 must exist');
   const sql = fs.readFileSync(migrationPath, 'utf8');
@@ -83,7 +83,7 @@ test('3. Simulated Case: Invoice Rp 6,501,131.25 settled by Rp 6,501,131.00 rece
     try {
       // Apply the migration functions in the transaction
       const migrationSql = fs.readFileSync(
-        path.join(process.cwd(), 'supabase/migrations/20261028190000_fix_receivables_rounding_and_write_scope.sql'),
+        path.join(process.cwd(), 'supabase/migrations_archive/local_only_legacy/20261028190000_fix_receivables_rounding_and_write_scope.sql'),
         'utf8'
       );
       await client.query(migrationSql);
@@ -203,7 +203,7 @@ test('4. Material difference (> tolerance) is NOT written off and remains partia
     await client.query('BEGIN');
     try {
       const migrationSql = fs.readFileSync(
-        path.join(process.cwd(), 'supabase/migrations/20261028190000_fix_receivables_rounding_and_write_scope.sql'),
+        path.join(process.cwd(), 'supabase/migrations_archive/local_only_legacy/20261028190000_fix_receivables_rounding_and_write_scope.sql'),
         'utf8'
       );
       await client.query(migrationSql);
@@ -277,7 +277,7 @@ test('5. Idempotency and duplicate prevention: repeatedly applying adjustment do
     await client.query('BEGIN');
     try {
       const migrationSql = fs.readFileSync(
-        path.join(process.cwd(), 'supabase/migrations/20261028190000_fix_receivables_rounding_and_write_scope.sql'),
+        path.join(process.cwd(), 'supabase/migrations_archive/local_only_legacy/20261028190000_fix_receivables_rounding_and_write_scope.sql'),
         'utf8'
       );
       await client.query(migrationSql);

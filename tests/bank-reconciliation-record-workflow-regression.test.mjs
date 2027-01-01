@@ -5,7 +5,7 @@ import test from 'node:test';
 
 const ambiguityFixMigrationPath = path.join(
   process.cwd(),
-  'supabase/migrations/20261022110000_fix_receipt_allocation_rounding_overload_ambiguity.sql'
+  'supabase/migrations_archive/local_only_legacy/20261022110000_fix_receipt_allocation_rounding_overload_ambiguity.sql'
 );
 const dateFixMigrationPath = path.join(
   process.cwd(),
@@ -37,7 +37,7 @@ const receiptSecurityMigrationPath = path.join(
 );
 const bankReconIntegrityMigrationPath = path.join(
   process.cwd(),
-  'supabase/migrations/20261013190000_bank_reconciliation_permanent_integrity_fix.sql'
+  'supabase/migrations_archive/local_only_legacy/20261013190000_bank_reconciliation_permanent_integrity_fix.sql'
 );
 
 test('1. Migration resolves function ambiguity by dropping the 2-parameter overload', () => {
