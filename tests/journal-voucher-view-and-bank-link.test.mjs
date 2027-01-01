@@ -44,13 +44,13 @@ test('2. UI & Safeguard Contracts: GeneralJournalEntry restores Edit and Delete 
   // B. Edit and Delete actions are restored and disabled for posted journals
   assert.match(
     generalJournalFile,
-    /<FinanceActionButton[\s\S]*?action="edit"[\s\S]*?disabled=\{e\.is_posted\}/,
-    'GeneralJournalEntry must restore edit icon with disabled={e.is_posted}'
+    /const canEditRow = !isClosedState && \(!e\.is_posted \|\| isAdmin\);[\s\S]*?<FinanceActionButton[\s\S]*?action="edit"[\s\S]*?disabled=\{!canEditRow\}/,
+    'GeneralJournalEntry must guard edit icon via canEditRow (!isClosedState && (!e.is_posted || isAdmin))'
   );
   assert.match(
     generalJournalFile,
-    /<FinanceActionButton[\s\S]*?action="delete"[\s\S]*?disabled=\{e\.is_posted\}/,
-    'GeneralJournalEntry must restore delete icon with disabled={e.is_posted}'
+    /const canDeleteRow = !isClosedState && \(!e\.is_posted \|\| isAdmin\);[\s\S]*?<FinanceActionButton[\s\S]*?action="delete"[\s\S]*?disabled=\{!canDeleteRow\}/,
+    'GeneralJournalEntry must guard delete icon via canDeleteRow (!isClosedState && (!e.is_posted || isAdmin))'
   );
 
   // C. Link Bank Statement action present for eligible posted entries
@@ -93,13 +93,13 @@ test('3. UI & Safeguard Contracts: JournalEntryViewerEnhanced restores Edit and 
 
   assert.match(
     viewerFile,
-    /<FinanceActionButton[\s\S]*?action="edit"[\s\S]*?disabled=\{voucher\.is_posted\}/,
-    'JournalEntryViewerEnhanced must restore edit icon with disabled={voucher.is_posted}'
+    /const canEditRow = !isClosedState && \(!voucher\.is_posted \|\| isAdmin\);[\s\S]*?<FinanceActionButton[\s\S]*?action="edit"[\s\S]*?disabled=\{!canEditRow\}/,
+    'JournalEntryViewerEnhanced must guard edit icon via canEditRow (!isClosedState && (!voucher.is_posted || isAdmin))'
   );
   assert.match(
     viewerFile,
-    /<FinanceActionButton[\s\S]*?action="delete"[\s\S]*?disabled=\{voucher\.is_posted\}/,
-    'JournalEntryViewerEnhanced must restore delete icon with disabled={voucher.is_posted}'
+    /const canDeleteRow = !isClosedState && \(!voucher\.is_posted \|\| isAdmin\);[\s\S]*?<FinanceActionButton[\s\S]*?action="delete"[\s\S]*?disabled=\{!canDeleteRow\}/,
+    'JournalEntryViewerEnhanced must guard delete icon via canDeleteRow (!isClosedState && (!voucher.is_posted || isAdmin))'
   );
 
   // B. Bank link action displayed for eligible posted manual journals

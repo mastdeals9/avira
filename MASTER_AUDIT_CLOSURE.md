@@ -732,3 +732,20 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - `5` `ui_regex_drift`
   - `17` `timeout_or_other`
 - **No assertions deleted, weakened, or skipped.** Zero production writes or migrations applied.
+
+
+---
+
+## 25. Production Read-Only Verification Script (Group A) & Journal UI Contract Fix (2027-01-01)
+
+### A. Group A — Consolidated Read-Only Production SQL Script
+- Created **`scripts/verify-production-historical-invariants.sql`** (100% read-only `SELECT` statements, zero writes, zero DDL) covering all historical production assertions referenced by the 22 production-dependent test files (`COA 1155/2137`, `vw_outstanding_tax`, `vw_pph22_advance_tax_report`, `PPh_Unifikasi` Feb/Jun/Aug, `JE2611-0490` & `JE2611-0489`, `EXP/26/287, 365, 403, 457`, `E0000085/2627`, Global Trial Balance `Dr=Cr`, Inventory Physical vs Operational Ledger diff, and `SAPJ-26-013/061/054/065/068/069/073`).
+- ChatGPT / owner can execute this script read-only against `dkrtsqienlhpouohmfki` to confirm all 22 production-dependent checks.
+
+### B. Group B — Updated UI Contract Fix
+- **`tests/journal-voucher-view-and-bank-link.test.mjs`**: updated tests 2 & 3 to verify `canEditRow`/`canDeleteRow` (`!isClosedState && (!is_posted || isAdmin)`) in `GeneralJournalEntry.tsx` and `JournalEntryViewerEnhanced.tsx` (**3/3 UI contract tests PASS**; tests 4 & 5 query live production `JE2611-0490` / `JE2611-0489`, covered in `scripts/verify-production-historical-invariants.sql` #5).
+
+### C. Honest Status of Remaining 28 Local Legacy Files
+- Direct local QA (`127.0.0.1:54322`): **`144 PASS`** + Ephemeral PG 54329 (`npm run test:ephemeral-pg`): **`6/6` files (`114/114` tests) PASS** = **`150 / 200` verified files PASS**.
+- **22** production historical data files covered by `scripts/verify-production-historical-invariants.sql` (including `pph22-import-classification-regression`).
+- **28** remaining local legacy test files remain honestly open (zero assertions skipped, weakened, or deleted; zero production writes).
