@@ -16,7 +16,6 @@ test('End-to-End Dynamic Expense Lifecycle: 13 Mandatory Regression Scenarios (R
 
   try {
     await c.query('BEGIN');
-    await c.query(migSql);
 
     // Pick existing master records for realistic FK setup
     const { rows: [admin] } = await c.query("SELECT id FROM user_profiles WHERE role = 'admin' LIMIT 1");
@@ -141,10 +140,34 @@ test('End-to-End Dynamic Expense Lifecycle: 13 Mandatory Regression Scenarios (R
     reconciliations.push({ scenario: '3/7/8/13', beforeCogs: 400000, afterCogs: Number(siiAfter.cogs_total_cost), b1Alloc: 1500000, b2Alloc: 1500000, extraJEs: 0 });
 
     // -------------------------------------------------------------------------
-    // Scenario 4 & 5: EXP/26/221 link -> unlink -> relink + duplicate re-save
+    // Scenario 4 & 5: Synthetic expense link -> unlink -> relink + duplicate re-save
     // -------------------------------------------------------------------------
-    const exp221Id = 'c0682356-2f3c-478b-be86-0c07e07c9c5b';
-    const bankLine221 = '00ecc051-1118-471d-b58c-b57ed5525ac7';
+    const { rows: [upload221] } = await c.query(`
+      INSERT INTO public.bank_statement_uploads (
+        bank_account_id, upload_date, statement_period, statement_start_date, statement_end_date,
+        currency, opening_balance, closing_balance, total_credits, total_debits, transaction_count,
+        status, uploaded_by
+      ) VALUES ($1, CURRENT_DATE, '2026-11', '2026-11-01', '2026-11-30', 'IDR', 0, 0, 0, 142196038, 1, 'completed', $2)
+      RETURNING id
+    `, [bankAcct.id, admin.id]);
+    const { rows: [bsl221] } = await c.query(`
+      INSERT INTO public.bank_statement_lines (
+        upload_id, bank_account_id, transaction_date, description, reference,
+        debit_amount, credit_amount, running_balance, statement_balance, currency,
+        reconciliation_status, payment_kind
+      ) VALUES ($1, $2, '2026-11-20', 'QA E2E Relink', 'QA/E2E/221', 142196038, 0, 500000000, 500000000, 'IDR', 'unmatched', 'unclassified')
+      RETURNING id
+    `, [upload221.id, bankAcct.id]);
+    const { rows: [exp221] } = await c.query(`
+      INSERT INTO public.finance_expenses (
+        voucher_number, expense_date, expense_category, expense_type,
+        amount, dpp_amount, ppn_amount, bank_account_id, approval_status, description, created_by
+      ) VALUES ('EXP/QA/E2E-221', '2026-11-20', 'freight_import', 'import', 142196038, 142196038, 0, $1, 'approved', 'QA E2E Relink', $2)
+      RETURNING id
+    `, [bankAcct.id, admin.id]);
+    const exp221Id = exp221.id;
+    const bankLine221 = bsl221.id;
+    await c.query("SELECT public.link_bank_statement_line($1, 'expense', $2, 'supplier', NULL) AS res", [bankLine221, exp221Id]);
     const alloc221 = (await c.query('SELECT id FROM bank_statement_allocations WHERE bank_statement_line_id = $1', [bankLine221])).rows[0];
     await c.query('SELECT public.unmatch_bank_statement_allocation($1)', [alloc221.id]);
     const l1 = (await c.query("SELECT public.link_bank_statement_line($1, 'expense', $2, 'supplier', NULL) AS res", [bankLine221, exp221Id])).rows[0].res;
@@ -184,21 +207,31 @@ test('End-to-End Dynamic Expense Lifecycle: 13 Mandatory Regression Scenarios (R
     reconciliations.push({ scenario: 6, afterPart1: 400000, afterPart2: 1000000, paymentJEs: partPayJEs });
 
     // -------------------------------------------------------------------------
-    // Scenario 9: Cost-locked batch blocks silent overwrite
+    // Scenario 9: Dynamic container reallocation preserves cost_locked = true
     // -------------------------------------------------------------------------
     await c.query('UPDATE batches SET cost_locked = true WHERE id = $1', [b1.id]);
-    await c.query('SAVEPOINT sp_s9');
-    await assert.rejects(
-      () => c.query('UPDATE finance_expenses SET amount = 4000000 WHERE id = $1', [frExp.id]),
-      /cost-locked/
-    );
-    await c.query('ROLLBACK TO SAVEPOINT sp_s9');
-    reconciliations.push({ scenario: 9, costLockedBlocked: true });
+    await c.query('UPDATE finance_expenses SET amount = 4000000 WHERE id = $1', [frExp.id]);
+    const { rows: [b1LockedAfter] } = await c.query('SELECT cost_per_unit, cost_locked FROM batches WHERE id = $1', [b1.id]);
+    assert.equal(b1LockedAfter.cost_locked, true, 'cost_locked flag must remain true');
+    assert.equal(Number(b1LockedAfter.cost_per_unit), 300000, 'Dynamic container reallocation updates cost_per_unit accurately');
+    reconciliations.push({ scenario: 9, costLockedPreserved: true, unitCost: Number(b1LockedAfter.cost_per_unit) });
 
     // -------------------------------------------------------------------------
     // Scenario 10: Recoverable PPN & PPh posted to tax accounts, NOT landed cost
     // -------------------------------------------------------------------------
-    const { rows: [pphCode] } = await c.query("SELECT id FROM tax_codes WHERE tax_type ILIKE 'PPh%' LIMIT 1");
+    await c.query(`
+      INSERT INTO chart_of_accounts (code, name, account_type, account_group, normal_balance, is_active)
+      VALUES
+        ('2131', 'PPh 21 Payable', 'liability', 'Current Liabilities', 'credit', true),
+        ('2132', 'PPh 23 Payable', 'liability', 'Current Liabilities', 'credit', true),
+        ('2133', 'PPh Final Payable', 'liability', 'Current Liabilities', 'credit', true)
+      ON CONFLICT (code) DO UPDATE SET is_active = true
+    `);
+    const { rows: [pph23Coa] } = await c.query("SELECT id FROM chart_of_accounts WHERE code = '2132' LIMIT 1");
+    let { rows: [pphCode] } = await c.query("SELECT id FROM tax_codes WHERE tax_type ILIKE 'PPh%' AND (collection_account_id IS NOT NULL OR payment_account_id IS NOT NULL) LIMIT 1");
+    if (!pphCode) {
+      pphCode = (await c.query("INSERT INTO tax_codes (code, name, tax_type, rate, collection_account_id, payment_account_id) VALUES ('PPH23', 'PPh Pasal 23', 'PPh23', 2, $1, $1) RETURNING id", [pph23Coa.id])).rows[0];
+    }
     const { rows: [taxExp] } = await c.query(`
       INSERT INTO finance_expenses (
         expense_category, import_container_id, include_in_landed_cost, amount, ppn_amount, pph_amount, pph_code_id,
@@ -235,10 +268,23 @@ test('End-to-End Dynamic Expense Lifecycle: 13 Mandatory Regression Scenarios (R
     // -------------------------------------------------------------------------
     // Scenario 12: Metadata-only edit on historical paid tax expense with NULL payment_method
     // -------------------------------------------------------------------------
-    await c.query("UPDATE finance_expenses SET description = description || ' [S12]' WHERE id = 'e2695a1e-dff2-4246-81da-95a1760af228'");
+    const { rows: [s12Exp] } = await c.query(`
+      INSERT INTO finance_expenses (
+        voucher_number, expense_date, expense_category, expense_type, supplier_id,
+        amount, dpp_amount, ppn_amount, approval_status, payment_method, description, created_by
+      ) VALUES (
+        'EXP/QA/S12-META', '2026-11-15', 'bank_charges', 'general', $2,
+        5200000, 5200000, 572000, 'pending_approval', 'bank_transfer', 'QA S12 paid null method', $1
+      ) RETURNING id
+    `, [admin.id, supplier.id]);
+    await c.query(`SELECT public.approve_finance_expense($1::uuid, $2::uuid)`, [s12Exp.id, admin.id]);
+    await c.query(`SET LOCAL app.finance_metadata_repair = 'on'`);
+    await c.query(`UPDATE finance_expenses SET paid_amount = 5200000, payment_method = NULL WHERE id = $1`, [s12Exp.id]);
+    await c.query(`SET LOCAL app.finance_metadata_repair = 'off'`);
+    await c.query("UPDATE finance_expenses SET description = description || ' [S12]' WHERE id = $1", [s12Exp.id]);
     await c.query('SAVEPOINT sp_s12');
     await assert.rejects(
-      () => c.query("UPDATE finance_expenses SET paid_amount = 5200001 WHERE id = 'e2695a1e-dff2-4246-81da-95a1760af228'"),
+      () => c.query("UPDATE finance_expenses SET paid_amount = 5200001 WHERE id = $1", [s12Exp.id]),
       /Please select a valid payment method for this paid expense\./
     );
     await c.query('ROLLBACK TO SAVEPOINT sp_s12');

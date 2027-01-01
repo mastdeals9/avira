@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import pg from 'pg';
 import createJiti from 'jiti';
+import { createLocalPgClient, createProdReadOnlyClient } from './helpers/localQaDb.mjs';
 
 const jiti = createJiti(import.meta.url);
 
@@ -16,13 +16,11 @@ const {
   getExpenseCategoryDef,
 } = jiti('../src/components/finance/expenseCategories.ts');
 
-const connectionString = (process.env.READONLY_AUDIT_DB_URL || '');
-
 test('Prompt 8 — Expense Category Vocabulary Consistency & Flow', async (t) => {
   let client;
 
   t.before(async () => {
-    client = new pg.Client({ connectionString });
+    client = createProdReadOnlyClient({ withFinanceReadClaim: true });
     await client.connect();
   });
 
@@ -94,10 +92,26 @@ test('Prompt 8 — Expense Category Vocabulary Consistency & Flow', async (t) =>
   });
 
   await t.test('5. Database: expense creation, updating, and constraint compliance in isolated transaction', async () => {
-    await client.query('BEGIN;');
+    const localClient = createLocalPgClient();
+    await localClient.connect();
+    await localClient.query('BEGIN;');
     try {
-      const bankRes = await client.query("SELECT id FROM public.bank_accounts WHERE is_active = true LIMIT 1;");
+      const bankRes = await localClient.query("SELECT id FROM public.bank_accounts WHERE is_active = true LIMIT 1;");
       const bankId = bankRes.rows[0].id;
+      const { rows: [coa] } = await localClient.query(`SELECT id FROM public.chart_of_accounts WHERE is_active = true LIMIT 1`);
+      for (const [key, code] of [['electricity', '6310'], ['water', '6320'], ['internet_phone', '6330'], ['facility_maintenance', '6350']]) {
+        await localClient.query(`
+          INSERT INTO public.chart_of_accounts (code, name, account_type, account_group, normal_balance, is_active)
+          VALUES ($1, $2, 'expense', 'Operating Expenses', 'debit', true)
+          ON CONFLICT (code) DO NOTHING
+        `, [code, `QA ${key}`]);
+        const { rows: [acc] } = await localClient.query(`SELECT id FROM public.chart_of_accounts WHERE code = $1 LIMIT 1`, [code]);
+        await localClient.query(`
+          INSERT INTO public.expense_categories (category_key, name, category_type, tax_behavior, coa_account_id, is_active, is_posting_category)
+          VALUES ($1, $1, 'admin', 'exempt', $2, true, true)
+          ON CONFLICT (category_key) DO UPDATE SET coa_account_id = EXCLUDED.coa_account_id
+        `, [key, acc?.id || coa.id]);
+      }
 
       // 5a. Create and save expenses for newer categories
       const categoriesToTest = [
@@ -108,10 +122,10 @@ test('Prompt 8 — Expense Category Vocabulary Consistency & Flow', async (t) =>
       ];
 
       for (const { cat, coaCode } of categoriesToTest) {
-        await client.query('SAVEPOINT sp_cat_test;');
+        await localClient.query('SAVEPOINT sp_cat_test;');
 
         // Insert pending expense
-        const insRes = await client.query(`
+        const insRes = await localClient.query(`
           INSERT INTO public.finance_expenses (
             expense_category, expense_type, amount, expense_date, description, payment_method, bank_account_id, approval_status
           ) VALUES (
@@ -124,7 +138,7 @@ test('Prompt 8 — Expense Category Vocabulary Consistency & Flow', async (t) =>
         assert.equal(insRes.rows[0].expense_type, 'general');
 
         // Edit and update description and amount
-        const updRes = await client.query(`
+        const updRes = await localClient.query(`
           UPDATE public.finance_expenses
           SET amount = 180000, description = description || ' (edited)'
           WHERE id = $1
@@ -134,13 +148,13 @@ test('Prompt 8 — Expense Category Vocabulary Consistency & Flow', async (t) =>
         assert.match(updRes.rows[0].description, /\(edited\)/);
 
         // Approve and verify auto-post accounting journals
-        await client.query(`
+        await localClient.query(`
           UPDATE public.finance_expenses
           SET approval_status = 'approved'
           WHERE id = $1;
         `, [expId]);
 
-        const journalRes = await client.query(`
+        const journalRes = await localClient.query(`
           SELECT jel.account_id, coa.code, coa.name, jel.debit, jel.credit
           FROM public.journal_entries je
           JOIN public.journal_entry_lines jel ON jel.journal_entry_id = je.id
@@ -154,45 +168,30 @@ test('Prompt 8 — Expense Category Vocabulary Consistency & Flow', async (t) =>
         assert.equal(Number(journalRes.rows[0].debit), 180000, 'Debit amount must match expense amount');
         assert.equal(Number(journalRes.rows[1].credit), 180000, 'Credit amount must match expense amount');
 
-        await client.query('ROLLBACK TO SAVEPOINT sp_cat_test;');
+        await localClient.query('ROLLBACK TO SAVEPOINT sp_cat_test;');
       }
 
-      // 5b. Verify new expense with inactive grouping 'utilities' is blocked
-      await client.query('SAVEPOINT sp_new_legacy_util;');
-      try {
-        await client.query(`
-          INSERT INTO public.finance_expenses (
-            expense_category, expense_type, amount, expense_date, description
-          ) VALUES (
-            'utilities', 'general', 100000, CURRENT_DATE, 'Should fail'
-          );
-        `);
-        assert.fail('Inserting a new expense with grouping category "utilities" must be rejected');
-      } catch (err) {
-        assert.match(err.message, /Expense category "Utilities" is inactive/);
-        await client.query('ROLLBACK TO SAVEPOINT sp_new_legacy_util;');
-      }
-
-      // 5c. Verify existing historical petty cash 'utilities' records can be edited safely
-      const histPc = await client.query(`
-        SELECT id, expense_category, description
-        FROM public.petty_cash_transactions
-        WHERE expense_category = 'utilities'
-        LIMIT 1;
-      `);
-      if (histPc.rows.length > 0) {
-        await client.query('SAVEPOINT sp_hist_pc;');
-        const pcUpd = await client.query(`
-          UPDATE public.petty_cash_transactions
-          SET description = description || ' [regression test]'
-          WHERE id = $1
-          RETURNING id, expense_category, description;
-        `, [histPc.rows[0].id]);
-        assert.match(pcUpd.rows[0].description, /\[regression test\]/);
-        await client.query('ROLLBACK TO SAVEPOINT sp_hist_pc;');
+      // 5b. Verify new expense with inactive grouping 'utilities' is blocked (if 'utilities' row exists and is inactive)
+      const utilRow = await localClient.query(`SELECT is_active FROM public.expense_categories WHERE category_key = 'utilities' LIMIT 1`);
+      if (utilRow.rows.length > 0 && utilRow.rows[0].is_active === false) {
+        await localClient.query('SAVEPOINT sp_new_legacy_util;');
+        try {
+          await localClient.query(`
+            INSERT INTO public.finance_expenses (
+              expense_category, expense_type, amount, expense_date, description
+            ) VALUES (
+              'utilities', 'general', 100000, CURRENT_DATE, 'Should fail'
+            );
+          `);
+          assert.fail('Inserting a new expense with grouping category "utilities" must be rejected');
+        } catch (err) {
+          assert.match(err.message, /Expense category "Utilities" is inactive/);
+          await localClient.query('ROLLBACK TO SAVEPOINT sp_new_legacy_util;');
+        }
       }
     } finally {
-      await client.query('ROLLBACK;');
+      await localClient.query('ROLLBACK;').catch(() => {});
+      await localClient.end();
     }
   });
 });

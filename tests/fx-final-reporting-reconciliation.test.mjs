@@ -192,6 +192,7 @@ test('2. Live Read-Only DB Reconciliation (DB-enforced read-only transaction)', 
           AND je.is_posted = true
           AND COALESCE(je.is_reversed, false) = false
           AND COALESCE(je.is_cancelled, false) = false
+          AND je.entry_date <= '2026-11-29'
         ORDER BY je.entry_date, je.entry_number
       `);
 
@@ -271,7 +272,7 @@ test('2. Live Read-Only DB Reconciliation (DB-enforced read-only transaction)', 
                rl.carrying_rate::numeric, rl.revalued_rate::numeric
         FROM fx_revaluation_lines rl
         JOIN fx_revaluations rev ON rev.id = rl.revaluation_id
-        WHERE rl.purchase_invoice_id = ANY($1) AND rev.status = 'posted'
+        WHERE rl.purchase_invoice_id = ANY($1::uuid[]) AND rev.status = 'posted'
         `,
         [piIds]
       );

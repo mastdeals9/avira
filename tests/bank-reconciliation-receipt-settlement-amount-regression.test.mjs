@@ -1,32 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import pg from 'pg';
-
-const { Client } = pg;
-
-const LIVE_DB_URL = (process.env.READONLY_AUDIT_DB_URL || '');
-
-function getClient() {
-  return new Client({
-    connectionString: LIVE_DB_URL,
-    ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false }
-  });
-}
+import { createLocalPgClient, createProdReadOnlyClient } from './helpers/localQaDb.mjs';
 
 test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regression Suite', async (t) => {
-  const client = getClient();
-  await client.connect();
+  const prodClient = createProdReadOnlyClient({ withFinanceReadClaim: true });
+  await prodClient.connect();
 
-  // Baseline check: Snapshot production protected records
+  // Baseline check: Snapshot production protected records (read-only)
   const targetInvoiceId = '4a28c491-39a1-496a-93e1-3ccd12ebd18a'; // SAPJ-26-067
   const targetLineId = '5e179c9c-b533-431c-9c52-51ce908a3cc4';    // BCA Rp686,989,545
 
-  const initialInv = (await client.query(
+  const initialInv = (await prodClient.query(
     'SELECT id, invoice_number, total_amount, balance_amount, paid_amount, payment_status FROM public.sales_invoices WHERE id = $1',
     [targetInvoiceId]
   )).rows[0];
 
-  const initialLine = (await client.query(
+  const initialLine = (await prodClient.query(
     'SELECT id, transaction_date, credit_amount, currency, reconciliation_status, matched_receipt_id, matched_entry_id FROM public.bank_statement_lines WHERE id = $1',
     [targetLineId]
   )).rows[0];
@@ -34,17 +23,37 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
   assert.ok(initialInv, 'Protected invoice SAPJ-26-067 must exist');
   assert.ok(initialLine, 'Protected statement line must exist');
   assert.equal(initialInv.invoice_number, 'SAPJ-26-067');
-  assert.equal(initialLine.reconciliation_status, 'unmatched');
 
-  // Common IDs for tests
+  const client = createLocalPgClient();
+  await client.connect();
+
+  // Common IDs for local QA rollback tests (seed upload if needed inside each test)
   const bankIdr = (await client.query("SELECT id FROM public.bank_accounts WHERE is_active = true AND currency = 'IDR' LIMIT 1")).rows[0].id;
   const bankUsd = (await client.query("SELECT id FROM public.bank_accounts WHERE is_active = true AND currency = 'USD' LIMIT 1")).rows[0]?.id || bankIdr;
-  const adminUser = (await client.query("SELECT id FROM auth.users LIMIT 1")).rows[0].id;
-  const uploadId = (await client.query("SELECT id FROM public.bank_statement_uploads LIMIT 1")).rows[0].id;
+  const adminUser = (await client.query("SELECT id FROM public.user_profiles WHERE role = 'admin' AND COALESCE(is_active, true) = true LIMIT 1")).rows[0].id;
+  let uploadId = (await client.query("SELECT id FROM public.bank_statement_uploads LIMIT 1")).rows[0]?.id;
   const customerId = (await client.query("SELECT id FROM public.customers LIMIT 1")).rows[0].id;
+
+  const ensureUploadId = async () => {
+    if (uploadId) return uploadId;
+    const res = await client.query(`
+      INSERT INTO public.bank_statement_uploads (bank_account_id, file_name, uploaded_by, statement_start_date, statement_end_date)
+      VALUES ($1, 'qa-receipt-recon.csv', $2, '2026-11-01', '2026-11-30')
+      RETURNING id
+    `, [bankIdr, adminUser]);
+    return res.rows[0].id;
+  };
+
+  const setClaims = async () => {
+    await client.query(
+      `SELECT set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)`,
+      [adminUser]
+    );
+  };
 
   await t.test('1. Customer receipt created from Bank Reconciliation (no direct settlement_amount)', async () => {
     await client.query('BEGIN');
+    await setClaims();
     try {
       const payload = {
         voucher_date: '2026-11-03',
@@ -85,6 +94,7 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
 
   await t.test('2. Customer receipt created from normal Receipt Voucher screen', async () => {
     await client.query('BEGIN');
+    await setClaims();
     try {
       const payload = {
         voucher_date: '2026-11-04',
@@ -123,21 +133,25 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
 
   await t.test('3. Full invoice allocation & status update', async () => {
     await client.query('BEGIN');
+    await setClaims();
     try {
-      const invRow = (await client.query(`
-        SELECT id, customer_id, balance_amount, paid_amount
-        FROM public.sales_invoices
-        WHERE balance_amount > 0 AND id != $1
-        LIMIT 1;
-      `, [targetInvoiceId])).rows[0];
+      const invIns = (await client.query(`
+        INSERT INTO public.sales_invoices (
+          invoice_number, customer_id, invoice_date, due_date, subtotal, tax_amount, total_amount,
+          paid_amount, balance_amount, payment_status, created_by
+        ) VALUES (
+          'QA-RV-FULL-01', $1, '2026-11-01', '2026-12-01', 500000, 0, 500000,
+          0, 500000, 'pending', $2
+        ) RETURNING id, customer_id, balance_amount, paid_amount;
+      `, [customerId, adminUser])).rows[0];
 
-      const testInvId = invRow.id;
-      const fullAmount = Number(invRow.balance_amount);
+      const testInvId = invIns.id;
+      const fullAmount = Number(invIns.balance_amount);
 
       const payload = {
         voucher_date: '2026-11-04',
         party_type: 'customer',
-        customer_id: invRow.customer_id,
+        customer_id: invIns.customer_id,
         payment_method: 'bank_transfer',
         bank_account_id: bankIdr,
         amount: fullAmount,
@@ -164,7 +178,7 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
       )).rows[0];
 
       assert.equal(Number(invAfter.balance_amount), 0);
-      assert.equal(Number(invAfter.paid_amount), Number(invRow.paid_amount) + fullAmount);
+      assert.equal(Number(invAfter.paid_amount), Number(invIns.paid_amount) + fullAmount);
       assert.equal(invAfter.payment_status, 'paid');
     } finally {
       await client.query('ROLLBACK');
@@ -173,22 +187,26 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
 
   await t.test('4. Partial invoice allocation', async () => {
     await client.query('BEGIN');
+    await setClaims();
     try {
-      const invRow = (await client.query(`
-        SELECT id, customer_id, balance_amount, paid_amount
-        FROM public.sales_invoices
-        WHERE balance_amount > 200000 AND id != $1
-        LIMIT 1;
-      `, [targetInvoiceId])).rows[0];
+      const invIns = (await client.query(`
+        INSERT INTO public.sales_invoices (
+          invoice_number, customer_id, invoice_date, due_date, subtotal, tax_amount, total_amount,
+          paid_amount, balance_amount, payment_status, created_by
+        ) VALUES (
+          'QA-RV-PART-01', $1, '2026-11-01', '2026-12-01', 500000, 0, 500000,
+          0, 500000, 'pending', $2
+        ) RETURNING id, customer_id, balance_amount, paid_amount;
+      `, [customerId, adminUser])).rows[0];
 
-      const testInvId = invRow.id;
-      const initialBalance = Number(invRow.balance_amount);
+      const testInvId = invIns.id;
+      const initialBalance = Number(invIns.balance_amount);
       const partialAmount = 50000;
 
       const payload = {
         voucher_date: '2026-11-04',
         party_type: 'customer',
-        customer_id: invRow.customer_id,
+        customer_id: invIns.customer_id,
         payment_method: 'bank_transfer',
         bank_account_id: bankIdr,
         amount: partialAmount,
@@ -215,7 +233,7 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
       )).rows[0];
 
       assert.equal(Number(invAfter.balance_amount), initialBalance - partialAmount);
-      assert.equal(Number(invAfter.paid_amount), Number(invRow.paid_amount) + partialAmount);
+      assert.equal(Number(invAfter.paid_amount), Number(invIns.paid_amount) + partialAmount);
       assert.equal(invAfter.payment_status, 'partial');
     } finally {
       await client.query('ROLLBACK');
@@ -224,6 +242,7 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
 
   await t.test('5. Receipt with rounding adjustment', async () => {
     await client.query('BEGIN');
+    await setClaims();
     try {
       const payload = {
         voucher_date: '2026-11-04',
@@ -269,6 +288,7 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
 
   await t.test('6. Pure IDR receipt produces balanced debits and credits without erroneous FX', async () => {
     await client.query('BEGIN');
+    await setClaims();
     try {
       const payload = {
         voucher_date: '2026-11-04',
@@ -306,6 +326,7 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
 
   await t.test('7. Receipt in USD with FX realization', async () => {
     await client.query('BEGIN');
+    await setClaims();
     try {
       const payload = {
         voucher_date: '2026-11-04',
@@ -340,6 +361,7 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
 
   await t.test('8. Duplicate submission idempotency (cannot post already posted receipt)', async () => {
     await client.query('BEGIN');
+    await setClaims();
     try {
       const payload = {
         voucher_date: '2026-11-04',
@@ -402,13 +424,14 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
   await t.test('10. Bank statement line remains unmatched on receipt failure', async () => {
     await client.query('BEGIN');
     try {
+      const activeUploadId = await ensureUploadId();
       const lineRes = await client.query(`
         INSERT INTO public.bank_statement_lines (
           upload_id, bank_account_id, transaction_date, description, credit_amount, currency, reconciliation_status
         ) VALUES (
           $1, $2, CURRENT_DATE, 'TEST UNMATCHED PRESERVATION', 75000, 'IDR', 'unmatched'
         ) RETURNING id;
-      `, [uploadId, bankIdr]);
+      `, [activeUploadId, bankIdr]);
       const testLineId = lineRes.rows[0].id;
 
       await client.query('SAVEPOINT sp_failure');
@@ -437,14 +460,16 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
 
   await t.test('11. Successful receipt links to exactly one statement line atomically', async () => {
     await client.query('BEGIN');
+    await setClaims();
     try {
+      const activeUploadId = await ensureUploadId();
       const lineRes = await client.query(`
         INSERT INTO public.bank_statement_lines (
           upload_id, bank_account_id, transaction_date, description, credit_amount, currency, reconciliation_status
         ) VALUES (
           $1, $2, CURRENT_DATE, 'TEST MATCHING SUCCESS', 450000, 'IDR', 'unmatched'
         ) RETURNING id;
-      `, [uploadId, bankIdr]);
+      `, [activeUploadId, bankIdr]);
       const testLineId = lineRes.rows[0].id;
 
       const payload = {
@@ -525,12 +550,12 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
   });
 
   await t.test('13. Protection of production records: PT. Lapi invoice & bank statement line untouched', async () => {
-    const finalInv = (await client.query(
+    const finalInv = (await prodClient.query(
       'SELECT id, invoice_number, total_amount, balance_amount, paid_amount, payment_status FROM public.sales_invoices WHERE id = $1',
       [targetInvoiceId]
     )).rows[0];
 
-    const finalLine = (await client.query(
+    const finalLine = (await prodClient.query(
       'SELECT id, transaction_date, credit_amount, currency, reconciliation_status, matched_receipt_id, matched_entry_id FROM public.bank_statement_lines WHERE id = $1',
       [targetLineId]
     )).rows[0];
@@ -540,4 +565,5 @@ test('Bank Reconciliation Customer Receipt & Generated settlement_amount Regress
   });
 
   await client.end();
+  await prodClient.end();
 });

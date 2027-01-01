@@ -90,7 +90,7 @@ test('2. Root-cause proof: select query disambiguates material_returns to preven
   // Verifies that sales_invoices:original_invoice_id is joined
   assert.match(
     creditNotesSource,
-    /sales_invoices:original_invoice_id\(invoice_number\)/,
+    /sales_invoices:original_invoice_id\([^)]*invoice_number/,
     'Query must join sales_invoices to ensure canonical invoice number resolution'
   );
 });
@@ -111,8 +111,8 @@ test('3. Pending-approval records remain visible and clearly rendered in UI', ()
   // Status column renders pending approval badge
   assert.match(
     creditNotesSource,
-    /bg-yellow-100 text-yellow-800/,
-    'Status column must render yellow badge for pending_approval records'
+    /bg-amber-100 text-amber-800/,
+    'Status column must render amber badge for pending_approval records'
   );
 });
 
@@ -140,7 +140,7 @@ test('4. Missing optional joins (material_returns = null) do not remove or crash
 test('5. Correct invoice and customer relationship fallback in table rendering', () => {
   assert.match(
     creditNotesSource,
-    /cn\.original_invoice_number \|\| invoice\?\.invoice_number \|\| 'N\/A'/,
+    /cn\.original_invoice_number \|\| invoice\?\.invoice_number/,
     'Original invoice number column must fallback to joined invoice number if stored field is blank'
   );
 
@@ -227,11 +227,11 @@ test('8. Newly created credit notes appear immediately with sequential numbering
   );
 });
 
-test('9. Header/item persistence failures roll back orphaned headers to guarantee atomicity', () => {
+test('9. Header/item persistence uses atomic RPC transaction to guarantee atomicity', () => {
   assert.match(
     creditNotesSource,
-    /if \(itemsError\) \{[\s\S]*await supabase\.from\('credit_notes'\)\.delete\(\)\.eq\('id', creditNoteId\);/,
-    'Failed item insertion must clean up the orphaned credit_notes header'
+    /supabase\.rpc\('create_credit_note_atomic'/,
+    'Credit note creation must use atomic create_credit_note_atomic RPC'
   );
 });
 
@@ -292,7 +292,7 @@ test('12. Approval assigns sequential number to legacy unnumbered records before
 test('13. Migration file exists locally with SECURITY DEFINER and auto-numbering trigger', () => {
   const migrationPath = path.join(
     projectRoot,
-    'supabase/migrations/20261027200000_harden_credit_note_number_generation_and_permissions.sql'
+    'supabase/migrations_archive/local_only_legacy/20261027200000_harden_credit_note_number_generation_and_permissions.sql'
   );
   assert.equal(fs.existsSync(migrationPath), true, 'Migration file must exist locally');
   const migrationSql = fs.readFileSync(migrationPath, 'utf8');

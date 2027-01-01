@@ -32,8 +32,8 @@ test('report correction is read-only and does not modify accounting data', () =>
 });
 
 test('partial products display known proven COGS without fabricating a margin', () => {
-  assert.match(ui, /Known COGS \{formatCurrency\(p\.product_cost \?\? 0\)\}/);
-  assert.match(ui, /Partial coverage/);
-  assert.match(ui, /hasFullCostCoverage \? formatCurrency\(p\.profit_per_unit\) : '—'/);
-  assert.match(ui, /p\.costed_lines === p\.total_lines \? p\.profit_margin_pct : null/);
+  assert.match(ui, /p\.product_cost == null \|\| p\.costed_lines === 0/);
+  assert.match(ui, /Cost Unresolved/);
+  assert.match(ui, /hasPartialCostCoverage/);
+  assert.match(ui, /p\.costed_lines === p\.total_lines/);
 });

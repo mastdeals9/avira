@@ -202,7 +202,7 @@ test('4. Verified Production Acceptance Figures: Revenue GL (6,974,156,798.75), 
 
   // 5. Unmatched bank statement lines remain visible by default in BankReconciliationEnhanced.tsx
   const bankReconSrc = readFileSync(resolve(root, 'src/components/finance/BankReconciliationEnhanced.tsx'), 'utf8');
-  assert.match(bankReconSrc, />\(\s*'unmatched'\s*\)/);
+  assert.match(bankReconSrc, /\?\s*urlFilter\s*:\s*'unmatched'/);
 });
 
 test('5. All 5 Finance Mutation Modules emitErpSync on Success & Bank Cutoff 2026-11-20 excludes 22-27 Nov and separates 6 suggested entries', async () => {

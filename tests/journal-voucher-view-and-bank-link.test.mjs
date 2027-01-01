@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import pg from 'pg';
+import { createProdReadOnlyClient } from './helpers/localQaDb.mjs';
 
 const financeUIFile = fs.readFileSync(path.resolve('src/components/finance/FinanceUI.tsx'), 'utf8');
 const generalJournalFile = fs.readFileSync(path.resolve('src/components/finance/GeneralJournalEntry.tsx'), 'utf8');
@@ -168,10 +168,7 @@ test('3. UI & Safeguard Contracts: JournalEntryViewerEnhanced restores Edit and 
 // SECTION 2: LIVE SUPABASE DATABASE VERIFICATION (READ-ONLY)
 // -----------------------------------------------------------------------------
 test('4. Target Record 1: JE2611-0490 has valid bank GL movement and qualifies for Link Bank Statement action', async () => {
-  const client = new pg.Client({
-    connectionString: DB_CONNECTION,
-    ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false },
-  });
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
 
   await client.connect();
 
@@ -220,10 +217,7 @@ test('4. Target Record 1: JE2611-0490 has valid bank GL movement and qualifies f
 });
 
 test('5. Target Record 2: JE2611-0489 shows its linked Rp 500,000 FATMAWATI bank transaction as Matched', async () => {
-  const client = new pg.Client({
-    connectionString: DB_CONNECTION,
-    ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false },
-  });
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
 
   await client.connect();
 

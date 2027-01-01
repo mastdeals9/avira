@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import pg from 'pg';
+import { createProdReadOnlyClient } from './helpers/localQaDb.mjs';
 import { calculateExpenseTotals } from '../src/utils/taxCalculations.ts';
 
-const DB_CONNECTION = process.env.READONLY_AUDIT_DB_URL || (process.env.READONLY_AUDIT_DB_URL || '');
-
 async function withDbClient(callback) {
-  const client = new pg.Client({
-    connectionString: DB_CONNECTION,
-    ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false },
-  });
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
   await client.connect();
   try {
     return await callback(client);

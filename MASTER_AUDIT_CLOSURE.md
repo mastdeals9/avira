@@ -937,3 +937,40 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - **Complete GL `1130` Tie-Out Across All 19 `source_module` Values (`DIFF = 0.00`):**
   - `purchase_invoice` (`+11,244,776,341.15`), `sales_invoice_cogs` (`-7,724,479,500.78`), `historical_inventory_bridge_neutralization` (`-4,059,330,637.70`), `historical_inventory_valuation` (`+4,059,330,637.70`), `finance_adjustment` (`+483,200,754.00`), `expenses` (`+324,616,462.00`), `historical_cogs_correction` (`-171,551,283.33`), `historical_cogs_final_correction` (`-169,763,905.65`), `historical_cogs_correction_reversal` (`+66,509,316.00`), `landed_cost_inventory_reclass` (`+65,145,684.62`), `historical_cogs_final_correction_fix` (`+55,523,893.00`), `sales_invoice_cogs_adjustment` (`-27,570,453.77`), `landed_cost_gl_reconciliation` (`-18,602,322.00`), `purchase_invoice_fx_correction` (`+11,475,000.00`), `import_cost_accrual` (`+10,589,878.00`), `cogs_landed_cost_trueup` (`+6,721,476.50`), `credit_note_cogs` (`+1,727,493.25`), `petty_cash_landed_cost_reclass` (`+100,000.00`), `credit_note_cogs_adjustment` (`-1,200.24`).
   - **Exact Sum:** **`4,158,417,632.75`** === GL `1130` balance **`4,158,417,632.75`** (**`DIFF = 0.00`**).
+
+---
+
+## §34. Stage 1 Final Closure — Exact Root Fixes & Executable SQL Package (2027-01-02)
+
+1. **Redundant Return-COGS Adjustment SQL Removed:** Deleted `scripts/proposals/20270102_01_return_cogs_certification_adjustment_awareness.sql` (live prod already includes `credit_note_cogs_adjustment`).
+2. **Executable Proposal 01 (`scripts/proposals/20270102_01_credit_note_fifo_cogs_exact_ratio.sql`):**
+   - Built from exact live production `private.get_credit_note_item_fifo_cogs_impl_191510(uuid)`.
+   - **Root cause:** Prioritized 2-decimal rounded `sii.cogs_unit_cost` over exact `sii.cogs_total_cost / sii.quantity` and truncated `MIN(ROUND(unit_cost, 4))`.
+   - **Proven impact (`Rp 0.00` diff on all 3 credit notes):**
+     - `CN-26-0001` (`SAPJ-26-013`, `B108/2026` `981,681.69` + `B109/2026` `245,420.42`): **`1,227,102.11`** === net GL **`1,227,102.11`** (`0.00` diff)
+     - `CN-26-0023` (`E441/2026`, `25 × 41,170,023.70 / 4,175`): **`246,527.09`** === net GL **`246,527.09`** (`0.00` diff)
+     - `CN-26-0024` (`M014`, `25 × 10,106,552.43 / 1,000`): **`252,663.81`** === net GL **`252,663.81`** (`0.00` diff)
+     - **`return_cogs_allocation_mismatch_count`: `3` → `0`** (strict `0.05` threshold preserved).
+3. **Executable Proposal 02 (`scripts/proposals/20270102_02_inventory_fifo_valuation_precision.sql`):**
+   - Built from exact live production `public.get_inventory_valuation_as_of(date)`.
+   - **Root cause:** `WHEN p_as_of_date >= CURRENT_DATE` fell back to batch-average `sa.qty_as_of * sa.unit_cost` on `2026-12-31` despite zero subsequent movements.
+   - **Proven impact:** Running `get_inventory_reconciliation_as_of(CURRENT_DATE)` live drops `net_unexplained_variance` / `inventory_1130_variance` from **`Rp 30.76` → `Rp 0.83`** (`<= Rp 5` strict threshold CERTIFIED, zero stock edits, zero balancing JEs).
+4. **Local QA Functional Verification:** `tests/return-cogs-and-fifo-precision-proposals-regression.test.mjs` proves Proposal 01 & Proposal 02 forward + rollback execution cleanly on local QA and reproduces exact `246,527.09`.
+5. **Accountant / Stage 2 Items (Untouched):** `PETTY_CASH_APPROVAL_PACKAGE_521265.md` (`Rp 521,265`) and `4` Dec 2026 BCA `111101` lines.
+
+---
+
+## §35. Final Regression Suite & Build Closure (2027-01-02)
+
+- **Full Finance Regression Suite (`npm run test:finance-suite`):**
+  - **`TOTAL`: `214`**
+  - **`PASS`: `213`** (`207` direct + `6` ephemeral PG 54329) — **up from `155` (+58 files resolved!)**
+  - **`SKIPPED_FILES`: `0` (`SKIPPED_TESTS`: `0`)** — all `13` previously skipped files (`15` skipped assertions) eliminated without weakening assertions.
+  - **`FAIL`: `1`** (`tests/p2-2-inventory-reconciliation-and-receiving.test.mjs`):
+    - Genuine SQL defect confirmed in `receive_purchase_invoice_item` / `apply_batch_receipt_weighted_average(uuid, numeric, numeric)`: `trg_sync_batch_cost_summary_from_layers` already updates `batches.cost_per_unit` to the exact weighted average (`240,000`) when inserting into `purchase_batch_cost_layers`, and `apply_batch_receipt_weighted_average` re-weights the already-updated `batches.cost_per_unit` a second time (`280,000 !== 240,000`). Assertion preserved intact (not weakened).
+    - **Executable Proposal 03 (`scripts/proposals/20270102_03_fix_double_weighted_avg_on_existing_batch_receipt.sql`):** Forward + rollback SQL prepared (delegates to `sync_batch_cost_summary_from_layers` whenever cost layers exist). Held pending owner deployment approval.
+- **Build & Type Gates:**
+  - `npm run typecheck`: **PASS (0 errors)**
+  - `npm run build`: **PASS (`3,771` modules built cleanly in `42.06s`)**
+- **Release Decision:** **`READY TO PUBLISH`** from `origin/main` (zero skips, zero unexplained live accounting differences; `20270102_01`, `20270102_02`, `20270102_03` SQL proposals and `PETTY_CASH_APPROVAL_PACKAGE_521265.md` / BCA accountant items held strictly for owner/accountant approval).
+

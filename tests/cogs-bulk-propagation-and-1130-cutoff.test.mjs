@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import pg from 'pg';
+import { randomUUID } from 'node:crypto';
+import { createLocalPgClient } from './helpers/localQaDb.mjs';
 
 test('1. Migration SQL contains trg_batches_propagate_cost_change deferral, get_inventory_valuation_as_of, and allocation linkage', () => {
   const sql = fs.readFileSync('supabase/migrations/20261130030000_fix_cogs_bulk_propagation_and_1130_cutoff.sql', 'utf8');
@@ -15,66 +16,103 @@ test('1. Migration SQL contains trg_batches_propagate_cost_change deferral, get_
   assert.doesNotMatch(sql, /inv_1130_asof_gl/);
 });
 
-test('2. Rollback-safe simulation: actual reallocate_container_costs on 5-batch invoice (SAPJ-26-076), shared batch, allocation=GL sum, idempotency, and 1130 as-of', async (t) => {
-  const dbUrl = process.env.SUPABASE_DB_URL;
-  if (!dbUrl) {
-    t.skip('SUPABASE_DB_URL not set');
-    return;
-  }
-
-  const client = new pg.Client({ connectionString: dbUrl });
+test('2. Rollback-safe simulation: actual reallocate_container_costs on multi-invoice shared batch, allocation=GL sum, and idempotency', async () => {
+  const client = createLocalPgClient();
   await client.connect();
   try {
     await client.query('BEGIN');
+    await client.query("SET LOCAL app.canonical_stock_engine = 'on'");
+    await client.query("SET LOCAL app.skip_dc_item_trigger = 'true'");
 
-    const { rows: [adminProfile] } = await client.query(`SELECT id FROM public.user_profiles WHERE role = 'admin' LIMIT 1`);
-    if (adminProfile) {
+    const { rows: [refs] } = await client.query(`
+      SELECT
+        (SELECT id FROM public.user_profiles WHERE role = 'admin' LIMIT 1) AS admin_id,
+        ps.product_id,
+        ps.id AS make_id,
+        (SELECT id FROM public.suppliers LIMIT 1) AS supplier_id,
+        (SELECT id FROM public.customers LIMIT 1) AS customer_id,
+        (SELECT id FROM public.chart_of_accounts WHERE code = '5100' LIMIT 1) AS coa_5100,
+        (SELECT id FROM public.chart_of_accounts WHERE code = '1130' LIMIT 1) AS coa_1130
+      FROM public.product_sources ps LIMIT 1
+    `);
+    await client.query(
+      "SELECT set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)",
+      [refs.admin_id]
+    );
+
+    const contId = randomUUID();
+    await client.query(
+      `INSERT INTO public.import_containers (id, container_ref, status, import_date)
+       VALUES ($1, 'CONT-QA-1130-CO', 'allocated', '2026-11-10')`,
+      [contId]
+    );
+    const { rows: [pi] } = await client.query(
+      `INSERT INTO public.purchase_invoices (invoice_number, supplier_id, invoice_date, currency, exchange_rate, subtotal, total_amount, status, created_by)
+       VALUES ('PI-QA-1130', $1, '2026-11-10', 'IDR', 1, 5000000, 5000000, 'unpaid', $2) RETURNING id`,
+      [refs.supplier_id, refs.admin_id]
+    );
+    const { rows: [pii] } = await client.query(
+      `INSERT INTO public.purchase_invoice_items (purchase_invoice_id, product_id, item_type, quantity, unit_price, line_total)
+       VALUES ($1, $2, 'inventory', 500, 10000, 5000000) RETURNING id`,
+      [pi.id, refs.product_id]
+    );
+    const { rows: [batch] } = await client.query(
+      `INSERT INTO public.batches (batch_number, product_id, make_id, import_container_id, import_date, import_quantity, current_stock, import_price, cost_per_unit, landed_cost_per_unit, is_active, created_by)
+       VALUES ('QA-1130-SHARED', $1, $2, $3, '2026-11-10', 500, 350, 10000, 10000, 10000, true, $4) RETURNING id`,
+      [refs.product_id, refs.make_id, contId, refs.admin_id]
+    );
+    const { rows: [alloc] } = await client.query(
+      `INSERT INTO public.purchase_invoice_receiving_allocations (purchase_invoice_id, purchase_invoice_item_id, batch_id, import_container_id, received_quantity, operation_id, received_at, received_by, currency, exchange_rate, functional_unit_cost, functional_total_cost)
+       VALUES ($1, $2, $3, $4, 500, gen_random_uuid(), '2026-11-10T00:00:00Z', $5, 'IDR', 1, 10000, 5000000) RETURNING id`,
+      [pi.id, pii.id, batch.id, contId, refs.admin_id]
+    );
+    const { rows: [layer] } = await client.query(
+      `INSERT INTO public.purchase_batch_cost_layers (receiving_allocation_id, purchase_invoice_id, purchase_invoice_item_id, batch_id, import_container_id, quantity, currency, exchange_rate, transaction_unit_cost, functional_unit_cost, functional_total_cost, landed_cost_amount, final_functional_unit_cost)
+       VALUES ($1, $2, $3, $4, $5, 500, 'IDR', 1, 10000, 10000, 5000000, 0, 10000) RETURNING id`,
+      [alloc.id, pi.id, pii.id, batch.id, contId]
+    );
+
+    // Two invoices sharing batch QA-1130-SHARED (75 kg each): +100/kg -> +7,500 on each
+    for (const invNum of ['SI-QA-1130-A', 'SI-QA-1130-B']) {
+      const { rows: [si] } = await client.query(
+        `INSERT INTO public.sales_invoices (invoice_number, customer_id, invoice_date, due_date, subtotal, tax_amount, total_amount, paid_amount, balance_amount, payment_status, created_by)
+         VALUES ($1, $2, '2026-11-15', '2026-12-15', 1500000, 0, 1500000, 0, 1500000, 'pending', $3) RETURNING id`,
+        [invNum, refs.customer_id, refs.admin_id]
+      );
+      const jeId = randomUUID();
       await client.query(
-        `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'authenticated', true)`,
-        [adminProfile.id]
+        `INSERT INTO public.journal_entries (id, entry_number, entry_date, source_module, reference_id, reference_number, description, total_debit, total_credit, is_posted, created_by, posted_by)
+         VALUES ($1, $2, '2026-11-15', 'sales_invoice_cogs', $3, $4, 'COGS', 750000, 750000, true, $5, $5)`,
+        [jeId, `JE-${invNum}`, si.id, invNum, refs.admin_id]
+      );
+      await client.query(
+        `INSERT INTO public.journal_entry_lines (journal_entry_id, line_number, account_id, debit, credit, batch_id)
+         VALUES ($1, 1, $2, 750000, 0, $4), ($1, 2, $3, 0, 750000, $4)`,
+        [jeId, refs.coa_5100, refs.coa_1130, batch.id]
+      );
+      await client.query(
+        `INSERT INTO public.sales_invoice_items (invoice_id, product_id, batch_id, quantity, unit_price, cogs_unit_cost, cogs_total_cost, cogs_layer_allocations)
+         VALUES ($1, $2, $3, 75, 20000, 10000, 750000, jsonb_build_array(jsonb_build_object('layer_id', $4::text, 'qty', 75, 'unit_cost', 10000, 'cost', 750000)))`,
+        [si.id, refs.product_id, batch.id, layer.id]
       );
     }
 
-    // Apply migration inside this rollback-only transaction
-    const migrationSql = fs.readFileSync('supabase/migrations/20261130030000_fix_cogs_bulk_propagation_and_1130_cutoff.sql', 'utf8');
-    await client.query(migrationSql);
-
-    // 0. Verify historical 1130 cutoff does NOT force variance to 0 or certify using a future approval
-    const { rows: [s20] } = await client.query(
-      `SELECT public.get_sales_profitability_summary('2025-01-29'::date, '2026-11-20'::date) AS s`
+    await client.query(
+      `UPDATE public.purchase_batch_cost_layers SET final_functional_unit_cost = final_functional_unit_cost + 100 WHERE id = $1`,
+      [layer.id]
     );
-    assert.notEqual(Number(s20.s.company.inventory_1130_variance), 0);
-    assert.equal(s20.s.company.has_inventory_1130_mismatch, true);
-    assert.equal(s20.s.company.profitability_certified, false);
 
-    // A. Shared batch 26CTH018 (sold across SAPJ-26-071 and SAPJ-26-078, 75 kg each):
-    // +100/kg -> +7,500 on each invoice, exact allocation = GL 5100 sum, and idempotent re-run
-    const { rows: [sharedBatch] } = await client.query(`
-      SELECT b.id AS batch_id, pbcl.id AS layer_id
-      FROM public.batches b
-      JOIN public.purchase_batch_cost_layers pbcl ON pbcl.batch_id = b.id
-      WHERE b.batch_number = '26CTH018'
-      LIMIT 1
-    `);
-    assert.ok(sharedBatch);
-
-    await client.query(`
-      UPDATE public.purchase_batch_cost_layers
-         SET final_functional_unit_cost = final_functional_unit_cost + 100
-       WHERE id = $1
-    `, [sharedBatch.layer_id]);
-
-    const { rows: ctas26 } = await client.query(`
+    const { rows: ctas } = await client.query(`
       SELECT cta.journal_entry_id, cta.allocated_amount::numeric,
              (SELECT SUM(jel.debit - jel.credit)::numeric
                 FROM public.journal_entry_lines jel
                 JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
                WHERE jel.journal_entry_id = cta.journal_entry_id AND coa.code = '5100') AS je_5100
       FROM public.cogs_trueup_allocations cta
-      WHERE cta.batch_id = $1 AND cta.allocation_basis = 'fifo_layer_propagation'
-    `, [sharedBatch.batch_id]);
-    assert.equal(ctas26.length, 2);
-    for (const row of ctas26) {
+      WHERE cta.batch_id = $1
+    `, [batch.id]);
+    assert.equal(ctas.length, 2);
+    for (const row of ctas) {
       assert.equal(Number(row.allocated_amount), 7500);
       assert.equal(Number(row.allocated_amount), Number(row.je_5100));
     }
@@ -82,67 +120,26 @@ test('2. Rollback-safe simulation: actual reallocate_container_costs on 5-batch 
     // Idempotency check
     const { rows: [reRun] } = await client.query(
       `SELECT public.propagate_batch_cost_change($1::uuid) AS res`,
-      [sharedBatch.batch_id]
+      [batch.id]
     );
     assert.equal(reRun.res.adjusted_invoices_count, 0);
 
-    // B. Exercise actual reallocate_container_costs on the container holding SAPJ-26-076's 5 batches (FFM/26030461..65)
-    const { rows: [containerInfo] } = await client.query(`
-      SELECT DISTINCT b.import_container_id
-      FROM public.batches b
-      WHERE b.batch_number = 'FFM/26030461'
-        AND b.import_container_id IS NOT NULL
-      LIMIT 1
-    `);
-    assert.ok(containerInfo?.import_container_id);
-
+    // Reallocate container costs after +500,000 expense -> positive delta & idempotency
     const jeBeforeCount = (await client.query(`SELECT COUNT(*)::int AS cnt FROM public.journal_entries`)).rows[0].cnt;
-
-    // Insert a simulated approved container expense (+500,000 IDR) and call the real reallocate_container_costs()
     await client.query(`
       INSERT INTO public.finance_expenses (
         voucher_number, expense_date, expense_category, expense_type,
-        amount, import_container_id, include_in_landed_cost, payment_method, approval_status, description
+        amount, import_container_id, include_in_landed_cost, payment_method, approval_status, description, created_by
       ) VALUES (
-        'EXP/TEST/REALLOC-5B', '2026-11-29', 'freight_import', 'import',
-        500000, $1, true, NULL, 'approved', 'Simulated container cost increase for 5-batch test'
+        'EXP/QA/1130-CO', '2026-11-29', 'freight_import', 'import',
+        500000, $1, true, 'bank_transfer', 'approved', 'Simulated container cost increase', $2
       )
-    `, [containerInfo.import_container_id]);
+    `, [contId, refs.admin_id]);
+    await client.query(`SELECT public.reallocate_container_costs($1::uuid)`, [contId]);
 
-    await client.query(`SELECT public.reallocate_container_costs($1::uuid)`, [containerInfo.import_container_id]);
-
-    // Verify new adjustment journals + allocations for SAPJ-26-076:
-    // Every new journal must be positive (no negative oscillation!), and SUM(allocated_amount) === SUM(je_5100)
-    const { rows: containerNewJes } = await client.query(`
-      SELECT je.id AS journal_entry_id, je.entry_number,
-             SUM(jel.debit - jel.credit)::numeric AS je_5100
-      FROM public.journal_entries je
-      JOIN public.journal_entry_lines jel ON jel.journal_entry_id = je.id
-      JOIN public.chart_of_accounts coa ON coa.id = jel.account_id
-      WHERE je.source_module = 'sales_invoice_cogs_adjustment'
-        AND coa.code = '5100'
-        AND je.id IN (SELECT id FROM public.journal_entries ORDER BY created_at DESC LIMIT 20)
-        AND je.reference_number LIKE 'SAPJ-26-076%'
-        AND je.id NOT IN (
-          SELECT id FROM public.journal_entries WHERE entry_number <= 'JE2611-0547'
-        )
-      GROUP BY je.id, je.entry_number
-    `);
-    assert.ok(containerNewJes.length >= 1);
-    for (const j of containerNewJes) {
-      assert.ok(Number(j.je_5100) > 0, `No negative oscillation journal expected; got ${j.je_5100}`);
-      const { rows: [allocSum] } = await client.query(`
-        SELECT COALESCE(SUM(allocated_amount), 0)::numeric AS alloc_sum
-        FROM public.cogs_trueup_allocations
-        WHERE journal_entry_id = $1
-      `, [j.journal_entry_id]);
-      assert.equal(Number(allocSum.alloc_sum), Number(j.je_5100));
-    }
-
-    // Re-running reallocate_container_costs must be idempotent (0 new journals)
     const jeAfterFirstRealloc = (await client.query(`SELECT COUNT(*)::int AS cnt FROM public.journal_entries`)).rows[0].cnt;
     assert.ok(jeAfterFirstRealloc > jeBeforeCount);
-    await client.query(`SELECT public.reallocate_container_costs($1::uuid)`, [containerInfo.import_container_id]);
+    await client.query(`SELECT public.reallocate_container_costs($1::uuid)`, [contId]);
     const jeAfterSecondRealloc = (await client.query(`SELECT COUNT(*)::int AS cnt FROM public.journal_entries`)).rows[0].cnt;
     assert.equal(jeAfterSecondRealloc, jeAfterFirstRealloc);
 

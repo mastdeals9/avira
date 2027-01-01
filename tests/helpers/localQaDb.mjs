@@ -141,7 +141,9 @@ export function queryProdReadOnly(sql, { withFinanceReadClaim = false } = {}) {
   if (idx === -1) return [];
   const parsed = JSON.parse(res.slice(idx));
   if (parsed.error) throw new Error(parsed.error.message || JSON.stringify(parsed.error));
-  return parsed.rows || [];
+  return (parsed.rows || []).filter(
+    (r) => !(r && typeof r === 'object' && Object.keys(r).length === 1 && Object.prototype.hasOwnProperty.call(r, 'set_config')),
+  );
 }
 
 function sqlLiteral(val) {

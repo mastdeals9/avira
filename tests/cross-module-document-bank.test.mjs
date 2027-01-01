@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import pg from 'pg';
-
-const DB_CONN =
-  process.env.READONLY_AUDIT_DB_URL ||
-  (process.env.READONLY_AUDIT_DB_URL || '');
+import { createLocalPgClient } from './helpers/localQaDb.mjs';
 
 test('Universal Document Bank — Cross-Module Synchronization & Batch COA Verification Suite', async (t) => {
-  const client = new pg.Client({ connectionString: DB_CONN, ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false } });
+  const client = createLocalPgClient();
   await client.connect();
+  await client.query('BEGIN');
+  await client.query(`
+    SELECT set_config('request.jwt.claims', json_build_object('sub', (SELECT id::text FROM public.user_profiles WHERE role = 'admin' AND is_active = true LIMIT 1), 'role', 'authenticated')::text, true)
+  `);
 
   let testProductId = null;
   let testProductName = null;
@@ -34,10 +34,25 @@ test('Universal Document Bank — Cross-Module Synchronization & Batch COA Verif
       testProductSourceId = sourceRes.rows[0].id;
     }
 
-    const batchRes = await client.query(
+    let batchRes = await client.query(
       'SELECT id, batch_number FROM batches WHERE product_id = $1 LIMIT 2',
       [testProductId]
     );
+    if (batchRes.rows.length < 2) {
+      const { rows: [sup] } = await client.query('SELECT id FROM suppliers LIMIT 1');
+      await client.query(`SET LOCAL app.canonical_stock_engine = 'on'`);
+      await client.query(`
+        INSERT INTO batches (batch_number, product_id, supplier_id, import_date, import_quantity, current_stock, import_price, is_active)
+        VALUES
+          ('QA-DOC-B1', $1, $2, '2026-10-01', 0, 0, 0, true),
+          ('QA-DOC-B2', $1, $2, '2026-10-02', 0, 0, 0, true)
+        ON CONFLICT DO NOTHING
+      `, [testProductId, sup?.id || null]);
+      batchRes = await client.query(
+        'SELECT id, batch_number FROM batches WHERE product_id = $1 LIMIT 2',
+        [testProductId]
+      );
+    }
     assert.ok(batchRes.rows.length >= 2, 'At least 2 batches required for batch-specificity test');
     testBatch1Id = batchRes.rows[0].id;
     testBatch1Number = batchRes.rows[0].batch_number;
@@ -248,6 +263,7 @@ test('Universal Document Bank — Cross-Module Synchronization & Batch COA Verif
       await client.query('DELETE FROM universal_documents WHERE id = $1', [pricingUDocId]);
     });
   } finally {
+    await client.query('ROLLBACK').catch(() => {});
     await client.end();
   }
 });

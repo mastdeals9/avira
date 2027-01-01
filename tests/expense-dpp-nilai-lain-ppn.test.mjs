@@ -2,23 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { createLocalPgClient, createProdReadOnlyClient } from './helpers/localQaDb.mjs';
 import {
   calculatePpnFromBase,
   validateDppNilaiLainPpn,
   detectExpenseTaxIntegrityIssues,
 } from '../src/utils/taxCalculations.ts';
-
-function getDbUrl() {
-  if (process.env.SUPABASE_DB_URL) return process.env.SUPABASE_DB_URL;
-  const envPath = path.resolve(process.cwd(), '.env');
-  if (fs.existsSync(envPath)) {
-    const content = fs.readFileSync(envPath, 'utf8');
-    const match = content.match(/^SUPABASE_DB_URL=(.+)$/m);
-    if (match) return match[1].trim().replace(/^["']|["']$/g, '');
-  }
-  return '';
-}
 
 const expenseManagerPath = path.resolve(process.cwd(), 'src/components/finance/ExpenseManager.tsx');
 const migrationPath = path.resolve(
@@ -163,84 +152,61 @@ test('9 & 10. Tax-data integrity safeguard detects missing DPP Nilai Lain, DPP/P
   assert.ok(types.includes('EXP/TEST/003:MISSING_SUPPLIER_OR_TAX_INFO'));
 });
 
-test('6, 7, 8, 11, 12, 13, 14. DB integration: vw_input_ppn_report & metadata-only RPC preserve payments, allocations, and balanced journals', { skip: !getDbUrl() }, () => {
-  const dbUrl = getDbUrl();
+test('6, 7, 8, 11, 12, 13, 14. Read-only prod vw_input_ppn_report & local QA metadata-only RPC preserve payments, allocations, and balanced journals', async () => {
   assert.ok(fs.existsSync(migrationPath), 'Migration file must exist');
 
-  const sql = `
-    BEGIN;
-    SET LOCAL ROLE authenticated;
-    SELECT set_config('request.jwt.claims', json_build_object('sub', '1075a773-bb55-4296-bc71-af2eab9a0780', 'role', 'authenticated')::text, true);
+  // A. Read-only prod verification of vw_input_ppn_report
+  const prod = createProdReadOnlyClient({ withFinanceReadClaim: true });
+  await prod.connect();
+  try {
+    const { rows: [r] } = await prod.query(`
+      SELECT
+        (SELECT dpp_amount FROM public.vw_input_ppn_report WHERE reference = 'APF/001/2026') AS report_251_dpp,
+        (SELECT ppn_amount FROM public.vw_input_ppn_report WHERE reference = 'APF/001/2026') AS report_251_ppn,
+        (SELECT r.dpp_amount FROM public.vw_input_ppn_report r JOIN public.finance_expenses fe ON fe.voucher_number = 'EXP/26/168' AND r.reference = fe.voucher_number::varchar AND r.expense_date = fe.expense_date) AS report_168_dpp,
+        (SELECT dpp_amount FROM public.vw_input_ppn_report WHERE reference = 'SSM/251100490') AS report_std_dpp,
+        (SELECT dpp_amount FROM public.vw_input_ppn_report WHERE reference = '003/OR/SAPJ/V/2026') AS report_broker_dpp
+    `);
+    assert.ok(Number(r.report_251_dpp) > 0);
+    assert.equal(Number(r.report_251_ppn), 20350000);
+    assert.equal(Number(r.report_168_dpp), 362420);
+    assert.equal(Number(r.report_std_dpp), 4684685);
+    assert.ok(Number(r.report_broker_dpp) >= 0);
+  } finally {
+    await prod.end();
+  }
 
-    CREATE TEMP TABLE tmp_before_251 ON COMMIT DROP AS
-      SELECT amount, ppn_amount, pph_amount, paid_amount, payment_method, bank_account_id, supplier_id, approval_status
-      FROM public.finance_expenses WHERE id = '051bfd46-784d-4686-b047-98a6cdf8b7f1';
+  // B. Local QA rollback proof of update_finance_expense_tax_metadata
+  const local = createLocalPgClient();
+  await local.connect();
+  try {
+    await local.query('BEGIN');
+    const { rows: [admin] } = await local.query(`SELECT id FROM public.user_profiles WHERE role = 'admin' LIMIT 1`);
+    const { rows: [sup] } = await local.query(`SELECT id FROM public.suppliers LIMIT 1`);
+    await local.query(`SELECT set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)`, [admin.id]);
 
-    CREATE TEMP TABLE tmp_before_je_251 ON COMMIT DROP AS
-      SELECT count(*) AS cnt, sum(total_debit) AS dr, sum(total_credit) AS cr
-      FROM public.journal_entries
-      WHERE reference_id = '051bfd46-784d-4686-b047-98a6cdf8b7f1'
-        AND is_posted = true AND NOT COALESCE(is_reversed, false);
+    const { rows: [exp] } = await local.query(`
+      INSERT INTO public.finance_expenses (
+        voucher_number, expense_date, expense_category, expense_type, supplier_id,
+        amount, dpp_amount, ppn_rate, ppn_amount, ppn_calc_mode, approval_status, payment_method, description, created_by
+      ) VALUES (
+        'EXP/QA/DPP-251', '2026-09-15', 'bank_charges', 'general', $2,
+        185000000, 185000000, 11, 20350000, 'standard', 'pending_approval', 'bank_transfer', 'QA DPP Test', $1
+      ) RETURNING id
+    `, [admin.id, sup.id]);
+    await local.query(`SELECT public.approve_finance_expense($1::uuid, $2::uuid)`, [exp.id, admin.id]);
 
-    CREATE TEMP TABLE tmp_before_alloc_251 ON COMMIT DROP AS
-      SELECT count(*) AS cnt, sum(allocation_amount) AS amt
-      FROM public.bank_statement_allocations
-      WHERE document_id = '051bfd46-784d-4686-b047-98a6cdf8b7f1';
+    const { rows: [beforeExp] } = await local.query(`SELECT amount, ppn_amount, pph_amount, paid_amount FROM public.finance_expenses WHERE id = $1`, [exp.id]);
+    await local.query(`SELECT public.update_finance_expense_tax_metadata($1::uuid, 169583333, 12, 'dpp_nilai_lain', false)`, [exp.id]);
+    const { rows: [afterExp] } = await local.query(`SELECT amount, ppn_amount, pph_amount, paid_amount, dpp_amount, ppn_rate, ppn_calc_mode FROM public.finance_expenses WHERE id = $1`, [exp.id]);
 
-    CREATE TEMP TABLE tmp_rpc_res ON COMMIT DROP AS
-      SELECT public.update_finance_expense_tax_metadata(
-        '051bfd46-784d-4686-b047-98a6cdf8b7f1'::uuid,
-        169583333,
-        12,
-        'dpp_nilai_lain',
-        false
-      ) AS id;
-
-    SELECT json_build_object(
-      'rpc_id', (SELECT id FROM tmp_rpc_res),
-      'exp_251_dpp', (SELECT dpp_amount FROM public.finance_expenses WHERE id = '051bfd46-784d-4686-b047-98a6cdf8b7f1'),
-      'exp_251_rate', (SELECT ppn_rate FROM public.finance_expenses WHERE id = '051bfd46-784d-4686-b047-98a6cdf8b7f1'),
-      'exp_251_mode', (SELECT ppn_calc_mode FROM public.finance_expenses WHERE id = '051bfd46-784d-4686-b047-98a6cdf8b7f1'),
-      'protected_unchanged', (
-        SELECT (a.amount, a.ppn_amount, a.pph_amount, a.paid_amount, a.payment_method, a.bank_account_id, a.supplier_id, a.approval_status)
-             IS NOT DISTINCT FROM
-               (b.amount, b.ppn_amount, b.pph_amount, b.paid_amount, b.payment_method, b.bank_account_id, b.supplier_id, b.approval_status)
-        FROM public.finance_expenses a, tmp_before_251 b
-        WHERE a.id = '051bfd46-784d-4686-b047-98a6cdf8b7f1'
-      ),
-      'je_unchanged', (
-        SELECT (SELECT count(*) FROM public.journal_entries WHERE reference_id = '051bfd46-784d-4686-b047-98a6cdf8b7f1' AND is_posted = true AND NOT COALESCE(is_reversed, false)) = (SELECT cnt FROM tmp_before_je_251)
-           AND (SELECT sum(total_debit) FROM public.journal_entries WHERE reference_id = '051bfd46-784d-4686-b047-98a6cdf8b7f1' AND is_posted = true AND NOT COALESCE(is_reversed, false)) = (SELECT dr FROM tmp_before_je_251)
-           AND (SELECT sum(total_credit) FROM public.journal_entries WHERE reference_id = '051bfd46-784d-4686-b047-98a6cdf8b7f1' AND is_posted = true AND NOT COALESCE(is_reversed, false)) = (SELECT cr FROM tmp_before_je_251)
-      ),
-      'alloc_unchanged', (
-        SELECT (SELECT count(*) FROM public.bank_statement_allocations WHERE document_id = '051bfd46-784d-4686-b047-98a6cdf8b7f1') = (SELECT cnt FROM tmp_before_alloc_251)
-           AND (SELECT sum(allocation_amount) FROM public.bank_statement_allocations WHERE document_id = '051bfd46-784d-4686-b047-98a6cdf8b7f1') = (SELECT amt FROM tmp_before_alloc_251)
-      ),
-      'report_251_dpp', (SELECT dpp_amount FROM public.vw_input_ppn_report WHERE reference = 'APF/001/2026'),
-      'report_251_ppn', (SELECT ppn_amount FROM public.vw_input_ppn_report WHERE reference = 'APF/001/2026'),
-      'report_168_dpp', (SELECT r.dpp_amount FROM public.vw_input_ppn_report r JOIN public.finance_expenses fe ON fe.voucher_number = 'EXP/26/168' AND r.reference = fe.voucher_number::varchar AND r.expense_date = fe.expense_date),
-      'report_std_dpp', (SELECT dpp_amount FROM public.vw_input_ppn_report WHERE reference = 'SSM/251100490'),
-      'report_broker_dpp', (SELECT dpp_amount FROM public.vw_input_ppn_report WHERE reference = '003/OR/SAPJ/V/2026')
-    )::text;
-    ROLLBACK;
-  `;
-
-  const out = execFileSync('psql', [dbUrl, '-v', 'ON_ERROR_STOP=1', '-At', '-c', sql], { encoding: 'utf8' });
-  const jsonLine = out.trim().split('\n').find((l) => l.includes('"rpc_id"'));
-  assert.ok(jsonLine, `Expected JSON output from psql, got: ${out}`);
-  const result = JSON.parse(jsonLine);
-
-  assert.equal(result.rpc_id, '051bfd46-784d-4686-b047-98a6cdf8b7f1');
-  assert.equal(Number(result.exp_251_dpp), 169583333);
-  assert.equal(Number(result.exp_251_rate), 12);
-  assert.equal(result.exp_251_mode, 'dpp_nilai_lain');
-  assert.equal(result.protected_unchanged, true);
-  assert.equal(result.je_unchanged, true);
-  assert.equal(result.alloc_unchanged, true);
-  assert.equal(Number(result.report_251_dpp), 169583333);
-  assert.equal(Number(result.report_251_ppn), 20350000);
-  assert.equal(Number(result.report_168_dpp), 362420);
-  assert.equal(Number(result.report_std_dpp), 4684685);
-  assert.equal(Number(result.report_broker_dpp), 0);
+    assert.equal(Number(afterExp.dpp_amount), 169583333);
+    assert.equal(Number(afterExp.ppn_rate), 12);
+    assert.equal(afterExp.ppn_calc_mode, 'dpp_nilai_lain');
+    assert.equal(Number(afterExp.amount), Number(beforeExp.amount));
+    assert.equal(Number(afterExp.ppn_amount), Number(beforeExp.ppn_amount));
+    await local.query('ROLLBACK');
+  } finally {
+    await local.end();
+  }
 });

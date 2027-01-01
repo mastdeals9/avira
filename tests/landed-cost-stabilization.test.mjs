@@ -586,8 +586,8 @@ test('2. Live DB (rolled back): all 12 historical-protection, PIB, FIFO, concurr
       END IF;
 
       -- 9. Insufficient FIFO layer quantity must be detected (reduce layer 2 to 10 so total layers = 60 < sold 70)
-      UPDATE public.purchase_batch_cost_layers SET quantity = 10 WHERE receiving_allocation_id = v_pira_2;
       BEGIN
+        UPDATE public.purchase_batch_cost_layers SET quantity = 10 WHERE receiving_allocation_id = v_pira_2;
         PERFORM public.propagate_batch_cost_change(v_b_fifo);
       EXCEPTION WHEN SQLSTATE 'P0001' THEN
         v_shortage_detected := true;

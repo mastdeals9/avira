@@ -74,14 +74,10 @@ test('10-12. Certification banner, NULL cost protection, return_details key/fiel
   assert.match(excelCode, /'MONTHLY TOTAL'/);
 });
 
-test('13. Live-schema-compatible read-only validation (runs only when READONLY_AUDIT_DB_URL is set)', async (t) => {
-  const dbUrl = process.env.READONLY_AUDIT_DB_URL || '';
-  if (!dbUrl) {
-    t.skip('Skipping live schema validation: READONLY_AUDIT_DB_URL not set');
-    return;
-  }
+import { createLocalPgClient } from './helpers/localQaDb.mjs';
 
-  const client = new Client({ connectionString: dbUrl });
+test('13. Live-schema-compatible read-only validation against local QA DB', async () => {
+  const client = createLocalPgClient();
   await client.connect();
   await client.query('SET default_transaction_read_only = on');
   try {

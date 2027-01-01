@@ -1,15 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import pg from 'pg';
+import { createLocalPgClient, createProdReadOnlyClient } from './helpers/localQaDb.mjs';
 
-const DB_CONNECTION = process.env.READONLY_AUDIT_DB_URL || (process.env.READONLY_AUDIT_DB_URL || '');
-
-async function withDbClient(callback) {
-  const client = new pg.Client({
-    connectionString: DB_CONNECTION,
-    ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false },
-  });
+async function withProdReadOnlyClient(callback) {
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
   await client.connect();
   try {
     return await callback(client);
@@ -18,10 +13,44 @@ async function withDbClient(callback) {
   }
 }
 
+async function withLocalQaClient(callback) {
+  const client = createLocalPgClient();
+  await client.connect();
+  try {
+    return await callback(client);
+  } finally {
+    await client.end();
+  }
+}
+
+async function ensureLocalQaStaff(client) {
+  await client.query(`
+    INSERT INTO public.chart_of_accounts (code, name, account_type, account_group, normal_balance, is_active)
+    VALUES
+      ('6100', 'Salaries & Wages', 'expense', 'Operating Expenses', 'debit', true),
+      ('2134', 'BPJS Payable', 'liability', 'Current Liabilities', 'credit', true)
+    ON CONFLICT (code) DO UPDATE SET is_active = true
+  `);
+  const { rows: [salCoa] } = await client.query(`SELECT id FROM public.chart_of_accounts WHERE code = '6100' LIMIT 1`);
+  await client.query(`
+    INSERT INTO public.expense_categories (category_key, name, category_type, tax_behavior, coa_account_id, is_active, is_posting_category)
+    VALUES ('salary', 'Salary', 'admin', 'exempt', $1, true, true)
+    ON CONFLICT (category_key) DO UPDATE SET coa_account_id = EXCLUDED.coa_account_id, is_active = true
+  `, [salCoa.id]);
+  const res = await client.query(`SELECT id FROM public.finance_staff_master WHERE status = 'active' LIMIT 1`);
+  if (res.rows.length > 0) return res.rows[0].id;
+  const ins = await client.query(`
+    INSERT INTO public.finance_staff_master (employee_code, full_name, status)
+    VALUES ('QA-STF-01', 'QA Staff Member', 'active')
+    RETURNING id
+  `);
+  return ins.rows[0].id;
+}
+
 test('BPJS Final Database & Payroll Reconciliation Suite', async (t) => {
 
   await t.test('1. Static Trigger and Frontend Code Verification', async () => {
-    await withDbClient(async (client) => {
+    await withLocalQaClient(async (client) => {
       // Verify live trigger definition includes bpjs_employee_deduction
       const trigRes = await client.query(`
         SELECT pg_get_triggerdef(oid, true) as def
@@ -46,14 +75,11 @@ test('BPJS Final Database & Payroll Reconciliation Suite', async (t) => {
   });
 
   await t.test('2. New Salary Creation with BPJS Deduction creates 2134 BPJS Payable line', async () => {
-    await withDbClient(async (client) => {
+    await withLocalQaClient(async (client) => {
       await client.query('BEGIN');
       await client.query("SELECT set_config('request.jwt.claim.role', 'service_role', true)");
       try {
-        const staffRes = await client.query(`
-          SELECT id FROM public.finance_staff_master WHERE status = 'active' LIMIT 1
-        `);
-        const staffId = staffRes.rows[0].id;
+        const staffId = await ensureLocalQaStaff(client);
 
         // Insert new approved salary expense
         const expRes = await client.query(`
@@ -95,14 +121,11 @@ test('BPJS Final Database & Payroll Reconciliation Suite', async (t) => {
   });
 
   await t.test('3. Updating BPJS Deduction on Approved Salary regenerates Journal without duplicate lines', async () => {
-    await withDbClient(async (client) => {
+    await withLocalQaClient(async (client) => {
       await client.query('BEGIN');
       await client.query("SELECT set_config('request.jwt.claim.role', 'service_role', true)");
       try {
-        const staffRes = await client.query(`
-          SELECT id FROM public.finance_staff_master WHERE status = 'active' LIMIT 1
-        `);
-        const staffId = staffRes.rows[0].id;
+        const staffId = await ensureLocalQaStaff(client);
 
         // Create salary with 0 BPJS deduction
         const expRes = await client.query(`
@@ -178,7 +201,7 @@ test('BPJS Final Database & Payroll Reconciliation Suite', async (t) => {
   });
 
   await t.test('4. Approved BPJS Register Protection and Explicit Reopen Workflow', async () => {
-    await withDbClient(async (client) => {
+    await withLocalQaClient(async (client) => {
       await client.query('BEGIN');
       await client.query("SELECT set_config('request.jwt.claim.role', 'service_role', true)");
       try {
@@ -232,7 +255,7 @@ test('BPJS Final Database & Payroll Reconciliation Suite', async (t) => {
   });
 
   await t.test('5. Accrual-Before-Payment Enforcement in reconcile_bpjs_register_payment', async () => {
-    await withDbClient(async (client) => {
+    await withLocalQaClient(async (client) => {
       await client.query('BEGIN');
       await client.query("SELECT set_config('request.jwt.claim.role', 'service_role', true)");
       try {
@@ -290,7 +313,7 @@ test('BPJS Final Database & Payroll Reconciliation Suite', async (t) => {
   });
 
   await t.test('6. Production October 2026 BPJS Data Invariance', async () => {
-    await withDbClient(async (client) => {
+    await withProdReadOnlyClient(async (client) => {
       const regRes = await client.query(`
         SELECT * FROM public.bpjs_monthly_registers WHERE period_year = 2026 AND period_month = 10
       `);
@@ -320,7 +343,7 @@ test('BPJS Final Database & Payroll Reconciliation Suite', async (t) => {
   });
 
   await t.test('7. September 2026 Bank Line & Payment Journal Invariance', async () => {
-    await withDbClient(async (client) => {
+    await withProdReadOnlyClient(async (client) => {
       const bslRes = await client.query(`
         SELECT debit_amount, matched_entry_id, reconciliation_status
         FROM public.bank_statement_lines
@@ -343,7 +366,7 @@ test('BPJS Final Database & Payroll Reconciliation Suite', async (t) => {
   });
 
   await t.test('8. September 2026 BPJS Adjusting Journal & Register Linkage Closure', async () => {
-    await withDbClient(async (client) => {
+    await withProdReadOnlyClient(async (client) => {
       // 1. Adjustment journal
       const adjRes = await client.query(`
         SELECT id, entry_number, entry_date, total_debit, total_credit, is_posted, reference_number

@@ -48,8 +48,8 @@ test('every product and batch drilldown uses the shared resolver', () => {
 
 test('the migration is read-only with respect to historical accounting data', () => {
   assert.doesNotMatch(sql, /\b(?:INSERT|UPDATE|DELETE)\s+(?:INTO\s+)?public\.(?:journal_entries|journal_entry_lines|sales_invoices|sales_invoice_items|batches|inventory_transactions)/i);
-  assert.match(ui, /Cost unavailable/);
-  assert.match(ui, /Partial coverage/);
+  assert.match(ui, /Cost Unresolved/);
+  assert.match(ui, /Partial \(/);
 });
 
 test('current batch costs are evidence only and never replace company or monthly posted COGS', () => {

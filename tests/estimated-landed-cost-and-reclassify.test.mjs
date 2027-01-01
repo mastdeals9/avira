@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
+import { getLocalQaDbUrl } from './helpers/localQaDb.mjs';
 import { isCapitalizableLandedCostCategory } from '../src/utils/landedCost.ts';
 import {
   ELIGIBLE_RECLASSIFY_CATEGORY_SET,
@@ -73,17 +74,16 @@ test('targeted estimate settlement settles ONLY matching estimate, supports part
   assert.equal(totals.settledEstimateTotal, 4_000_000);
 });
 
-test('DB ROLLBACK: controlled PC-202611-074 reclassification enforces Finance auth, reason, eligibility, audit & duplicate guard', (t) => {
-  if (!process.env.SUPABASE_DB_URL) {
-    t.skip('SUPABASE_DB_URL not set');
-    return;
-  }
+test('DB ROLLBACK: controlled PC-QA-074 reclassification enforces Finance auth, reason, eligibility, audit & duplicate guard', () => {
+  const localUrl = getLocalQaDbUrl();
   const sql = `
 BEGIN;
-\\i supabase/migrations/20261224170000_import_container_estimated_costs_and_reclassify_audit.sql
 
 DO $$
 DECLARE
+  v_coa_id uuid;
+  v_ic_id uuid;
+  v_book_id uuid;
   v_pc_id uuid;
   v_admin_uid uuid;
   v_sales_uid uuid;
@@ -91,12 +91,37 @@ DECLARE
   v_audit_cnt int;
   v_fake_exp_id uuid;
 BEGIN
-  SELECT id INTO v_pc_id FROM public.petty_cash_transactions WHERE transaction_number = 'PC-202611-074' LIMIT 1;
-  IF v_pc_id IS NULL THEN
-    RAISE EXCEPTION 'PC-202611-074 not found';
+  SELECT id INTO v_admin_uid FROM public.user_profiles WHERE is_active = true AND role = 'admin' LIMIT 1;
+  SELECT coa_account_id INTO v_coa_id FROM public.expense_categories WHERE coa_account_id IS NOT NULL LIMIT 1;
+
+  INSERT INTO public.expense_categories (category_key, name, category_type, tax_behavior, coa_account_id, is_active, is_posting_category)
+  VALUES
+    ('staff_welfare', 'Staff Welfare', 'admin', 'exempt', v_coa_id, true, true),
+    ('loading_import', 'Loading & Unloading (Import)', 'import', 'exempt', v_coa_id, true, true),
+    ('other_import', 'Other Import Costs', 'import', 'exempt', v_coa_id, true, true)
+  ON CONFLICT (category_key) DO NOTHING;
+
+  SELECT id INTO v_book_id FROM public.petty_cash_books LIMIT 1;
+  IF v_book_id IS NULL THEN
+    INSERT INTO public.petty_cash_books (name, custodian_id, float_amount, current_balance, is_active)
+    VALUES ('QA Book', v_admin_uid, 5000000, 5000000, true)
+    RETURNING id INTO v_book_id;
   END IF;
 
-  SELECT id INTO v_admin_uid FROM public.user_profiles WHERE is_active = true AND role = 'admin' LIMIT 1;
+  INSERT INTO public.import_containers (container_ref, import_date, import_invoice_value, exchange_rate)
+  VALUES ('CONT-QA-074', '2026-11-10', 10000, 16000)
+  RETURNING id INTO v_ic_id;
+
+  INSERT INTO public.petty_cash_transactions (
+    petty_cash_book_id, transaction_number, transaction_date, transaction_type,
+    expense_category, amount, description, approval_status, import_container_id, created_by
+  )
+  VALUES (
+    v_book_id, 'PC-QA-202611-074', '2026-11-15', 'expense',
+    'staff_welfare', 50000, 'Coolie drink test', 'approved', v_ic_id, v_admin_uid
+  )
+  RETURNING id INTO v_pc_id;
+
   SELECT id INTO v_sales_uid FROM public.user_profiles WHERE is_active = true AND role = 'sales'
    AND NOT public.user_has_permission('module.finance', id) LIMIT 1;
 
@@ -156,7 +181,7 @@ END $$;
 ROLLBACK;
 `;
   try {
-    execFileSync('psql', [process.env.SUPABASE_DB_URL, '-v', 'ON_ERROR_STOP=1'], { input: sql, stdio: 'pipe' });
+    execFileSync('psql', [localUrl, '-v', 'ON_ERROR_STOP=1'], { input: sql, stdio: 'pipe' });
   } catch (err) {
     const stderr = err?.stderr ? String(err.stderr) : '';
     throw new Error(`psql ROLLBACK test failed:\n${stderr.slice(0, 1200)}`);

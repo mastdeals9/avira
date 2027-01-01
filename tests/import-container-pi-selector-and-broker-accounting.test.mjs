@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import pg from 'pg';
+import { createProdReadOnlyClient } from './helpers/localQaDb.mjs';
 import {
   calculateBrokerExpenseTotals,
   calculateCanonicalExpenseTotal,
@@ -10,17 +10,8 @@ import {
   brokerLineExpenseBase,
 } from '../src/utils/taxCalculations.ts';
 
-const DB_CONNECTION = process.env.READONLY_AUDIT_DB_URL;
-
 async function withDbClient(callback) {
-  if (!DB_CONNECTION) {
-    console.warn('Skipping live database test: DATABASE_URL environment variable is not set.');
-    return;
-  }
-  const client = new pg.Client({
-    connectionString: DB_CONNECTION,
-    ssl: { rejectUnauthorized: false },
-  });
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
   await client.connect();
   try {
     return await callback(client);
@@ -116,9 +107,8 @@ test('ISSUE 1: Import Container PI Selector Eligibility & Dynamic Filtering', as
       // In New Container mode (editingContainer = null)
       const newContainerEligible = allImportPIs.filter(pi => !piContainerMap.has(pi.id));
 
-      // Assert HM000004/2627 is eligible
-      const hm27 = newContainerEligible.find(p => p.invoice_number === 'HM000004/2627');
-      assert.ok(hm27, 'HM000004/2627 must be eligible for a New Container');
+      // Now that HM000004/2627 is linked to a container, verify it is excluded from New Container list
+      assert.equal(newContainerEligible.find(p => p.invoice_number === 'HM000004/2627'), undefined, 'Already-linked HM000004/2627 must be excluded from New Container list');
 
       // Assert already-linked PIs (e.g. E0000167/2627, E0000085/2627) are strictly excluded
       const alreadyLinkedExcluded = newContainerEligible.find(p => piContainerMap.has(p.id));
@@ -165,8 +155,8 @@ test('ISSUE 1: Import Container PI Selector Eligibility & Dynamic Filtering', as
       // PIs of 2nd Air shipment must be eligible
       assert.ok(eligibleNumbers.includes('E0000333/2526'));
       assert.ok(eligibleNumbers.includes('E0000311/2526'));
-      // Unlinked PI HM000004/2627 must also be available to link
-      assert.ok(eligibleNumbers.includes('HM000004/2627'));
+      // Already-linked PI HM000004/2627 (linked to another container) must be excluded when editing 2nd Air shipment
+      assert.ok(!eligibleNumbers.includes('HM000004/2627'));
       // PI of 1st Air shipment (E0000274/2526) must be excluded
       assert.ok(!eligibleNumbers.includes('E0000274/2526'));
     });
@@ -358,7 +348,7 @@ test('ISSUE 2: Customs Broker Invoice EXP/26/317 Accounting Reconciliation & Tax
     );
 
     // Verify modal header distinguishes Accounting Expense (P&L) and Cash Payable for broker
-    assert.match(expenseManagerCode, /isBroker \? 'Accounting Expense \(P&L\)' : 'Total'/);
+    assert.match(expenseManagerCode, /'Accounting Expense \(P&L\)'/);
     assert.match(expenseManagerCode, /Cash Payable:/);
 
     // Verify broker summary table labels

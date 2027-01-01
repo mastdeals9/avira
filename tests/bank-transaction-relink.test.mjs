@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import pg from 'pg';
+import { createLocalPgClient } from './helpers/localQaDb.mjs';
 
 fs.mkdirSync('node_modules/.cache', { recursive: true });
 execFileSync('npx', [
@@ -114,14 +114,8 @@ test('2. BankTransactionLinkField supports date, debit/credit amount, narration,
   assert.doesNotMatch(src, /candidates\.slice\(0,\s*12\)/);
 });
 
-test('3. Rollback-safe DB E2E: link -> unlink -> eligible for relink -> relink (Expense debit & Receipt credit)', async (t) => {
-  const dbUrl = process.env.SUPABASE_DB_URL;
-  if (!dbUrl) {
-    t.skip('SUPABASE_DB_URL not set');
-    return;
-  }
-
-  const client = new pg.Client({ connectionString: dbUrl });
+test('3. Rollback-safe DB E2E: link -> unlink -> eligible for relink -> relink (Expense debit & Receipt credit)', async () => {
+  const client = createLocalPgClient();
   await client.connect();
   try {
     await client.query('BEGIN');
@@ -137,18 +131,45 @@ test('3. Rollback-safe DB E2E: link -> unlink -> eligible for relink -> relink (
       );
     }
 
-    // A. Verify actual reproduction case: 00ecc051... (142,196,038) & EXP/26/221
+    const { rows: [ba] } = await client.query(`SELECT id FROM public.bank_accounts LIMIT 1`);
+    assert.ok(ba, 'Local QA must have a bank_account');
+
+    const { rows: [upload] } = await client.query(`
+      INSERT INTO public.bank_statement_uploads (
+        bank_account_id, upload_date, statement_period, statement_start_date, statement_end_date,
+        currency, opening_balance, closing_balance, total_credits, total_debits, transaction_count,
+        status, uploaded_by
+      )
+      VALUES ($1, CURRENT_DATE, '2026-11', '2026-11-01', '2026-11-30', 'IDR', 0, 0, 0, 142196038, 1, 'completed', $2)
+      RETURNING id
+    `, [ba.id, adminProfile.id]);
+
     const { rows: [bslBefore] } = await client.query(`
-      SELECT id, bank_account_id, transaction_date::text, debit_amount::numeric, credit_amount::numeric,
-             description, reference, reconciliation_status, manually_unlinked
-      FROM public.bank_statement_lines
-      WHERE id = '00ecc051-1118-471d-b58c-b57ed5525ac7'
-    `);
+      INSERT INTO public.bank_statement_lines (
+        upload_id, bank_account_id, transaction_date, description, reference,
+        debit_amount, credit_amount, running_balance, statement_balance, currency,
+        reconciliation_status, payment_kind
+      )
+      VALUES (
+        $1, $2, '2026-11-20', 'QA Relink Test Debit', 'QA/RELINK/01',
+        142196038, 0, 500000000, 500000000, 'IDR', 'unmatched', 'unclassified'
+      )
+      RETURNING id, bank_account_id, transaction_date::text, debit_amount::numeric, credit_amount::numeric,
+                description, reference, reconciliation_status, manually_unlinked
+    `, [upload.id, ba.id]);
+
     const { rows: [expBefore] } = await client.query(`
-      SELECT id, voucher_number, bank_account_id, amount::numeric, paid_amount::numeric, approval_status
-      FROM public.finance_expenses
-      WHERE voucher_number = 'EXP/26/221'
-    `);
+      INSERT INTO public.finance_expenses (
+        voucher_number, expense_date, expense_category, expense_type,
+        amount, dpp_amount, ppn_amount, bank_account_id, approval_status, description
+      )
+      VALUES (
+        'EXP/QA/RELINK-221', '2026-11-20', 'freight_import', 'import',
+        142196038, 142196038, 0, $1, 'approved', 'QA Relink Test Expense'
+      )
+      RETURNING id, voucher_number, bank_account_id, amount::numeric, paid_amount::numeric, approval_status
+    `, [ba.id]);
+
     assert.ok(bslBefore);
     assert.ok(expBefore);
     assert.equal(bslBefore.bank_account_id, expBefore.bank_account_id);

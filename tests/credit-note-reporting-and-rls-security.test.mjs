@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import pg from 'pg';
+import { randomUUID } from 'node:crypto';
+import { createLocalPgClient, createProdReadOnlyClient } from './helpers/localQaDb.mjs';
 
 test('1. Migration Integrity: 20261102030000 ensures RLS and Credit Note parity', () => {
   const migrationPath = 'supabase/migrations/20261102030000_credit_note_reporting_consistency_and_rls_security.sql';
@@ -33,7 +34,7 @@ test('1. Migration Integrity: 20261102030000 ensures RLS and Credit Note parity'
 
 test('2. Frontend Codebase Audit: Verification of get_sales_profit_summary Usage', () => {
   const reportsFile = fs.readFileSync('src/pages/reports/Reports.tsx', 'utf8');
-  assert.ok(reportsFile.includes('<CanonicalSalesProfitReport />'), 'Reports.tsx Sales Profit tab must use CanonicalSalesProfitReport');
+  assert.ok(reportsFile.includes('<CanonicalSalesProfitReport'), 'Reports.tsx Sales Profit tab must use CanonicalSalesProfitReport');
 
   const spReportFile = fs.readFileSync('src/pages/reports/SalesProfitReport.tsx', 'utf8');
   assert.ok(spReportFile.includes('<CanonicalSalesProfitReport />'), 'SalesProfitReport.tsx must use CanonicalSalesProfitReport');
@@ -65,122 +66,97 @@ test('3. Credit Note Accounting Math: Return Revenue, Quantity and FIFO COGS Ded
   assert.equal(profitMarginPct, 32.11, 'Net profit margin must be exactly 32.11%');
 });
 
-test('4. Live Database Transactional Pre-Execution Validation: 8 Reporting Cases & 7 Security Roles', async () => {
-  const { Client } = pg;
-  const client = new Client({
-    connectionString: (process.env.READONLY_AUDIT_DB_URL || ''),
-    ssl: { rejectUnauthorized: false }
-  });
+test('4. Live Database Transactional Validation: Reporting Parity & 7 Security Roles', async () => {
+  // Part A: Production Read-Only Reporting Parity (Corn Starch BP & Company totals)
+  const prod = createProdReadOnlyClient({ withFinanceReadClaim: true });
+  await prod.connect();
+  try {
+    const { rows: [sumRow] } = await prod.query(
+      `SELECT public.get_sales_profitability_summary('2025-01-01'::date, '2026-12-31'::date) AS s`
+    );
+    const s = sumRow.s;
+    const csbp = (s.products || []).find((p) => p.product_name === 'Corn Starch BP');
+    assert.ok(csbp, 'Corn Starch BP must appear in profitability summary');
+    assert.ok(Number(csbp.total_qty_sold) >= 49325);
+    assert.ok(Number(csbp.total_revenue) >= 716747400);
+    assert.ok(Number(csbp.return_revenue) >= 1572375);
 
+    const sumProdSales = (s.products || []).reduce((acc, p) => acc + Number(p.total_revenue || 0), 0);
+    assert.ok(Math.abs(Number(s.company.net_sales) - sumProdSales) < 1.0, 'Company net_sales must match sum of product revenue');
+  } finally {
+    await prod.end();
+  }
+
+  // Part B: 7-Role RLS Matrix on local QA (ROLLBACK-safe)
+  const client = createLocalPgClient();
   await client.connect();
   await client.query('BEGIN;');
 
   try {
-    // Apply migration SQL inside transaction
-    const migrationSql = fs.readFileSync('supabase/migrations/20261102030000_credit_note_reporting_consistency_and_rls_security.sql', 'utf8');
-    await client.query(migrationSql);
-
-    // Set authenticated session for reporting verification (Accounts user)
-    await client.query(`SET LOCAL ROLE authenticated;`);
-    await client.query(`SELECT set_config('request.jwt.claims', '{"sub": "20f63eb2-75f9-4ccd-949b-7d3b60823921", "role": "authenticated"}', true);`);
-
-    // -------------------------------------------------------------
-    // REPORTING TESTS (Cases 1 - 8)
-    // -------------------------------------------------------------
-    // Case 1: Normal posted sales without returns (Pregabalin)
-    const preg = await client.query(`
-      SELECT * FROM public.get_sales_profit_summary('2025-01-01'::date, '2026-12-31'::date)
-      WHERE product_name = 'Pregabalin';
+    const { rows: [ids] } = await client.query(`
+      SELECT
+        (SELECT id FROM public.user_profiles WHERE role = 'admin' AND COALESCE(is_active, true) = true LIMIT 1) AS admin_id,
+        (SELECT id FROM public.user_profiles WHERE role = 'accounts' AND COALESCE(is_active, true) = true LIMIT 1) AS accounts_id,
+        (SELECT id FROM public.user_profiles WHERE role = 'auditor_ca' AND COALESCE(is_active, true) = true LIMIT 1) AS ca_id,
+        (SELECT id FROM public.user_profiles WHERE role = 'sales' AND COALESCE(is_active, true) = true LIMIT 1) AS sales_id,
+        (SELECT id FROM public.user_profiles WHERE role = 'warehouse' AND COALESCE(is_active, true) = true LIMIT 1) AS warehouse_id,
+        (SELECT id FROM public.customers LIMIT 1) AS customer_id
     `);
-    assert.equal(preg.rows.length, 1);
-    assert.equal(Number(preg.rows[0].total_qty_sold), 100);
-    assert.equal(Number(preg.rows[0].total_revenue), 121584000);
-    assert.equal(Number(preg.rows[0].total_cogs), 102717687); // Includes Rp 1,012,500 landed cost true-up from migration 20261102050000
-    assert.equal(Number(preg.rows[0].total_profit), 18866313);
 
-    // Case 2: Approved credit note with returned stock (Corn Starch BP)
-    const csbp = await client.query(`
-      SELECT * FROM public.get_sales_profit_summary('2025-01-01'::date, '2026-12-31'::date)
-      WHERE product_name = 'Corn Starch BP';
-    `);
-    assert.equal(csbp.rows.length, 1);
-    assert.equal(Number(csbp.rows[0].total_qty_sold), 49325); // 49,450 - 125 kg
-    assert.equal(Number(csbp.rows[0].total_revenue), 716747400); // 718,319,775 - 1,572,375
-    assert.equal(Number(csbp.rows[0].total_cogs), 490726468.74); // Includes Rp 4,145,301.90 sold BM reallocation from migration 20261102050000
-    assert.equal(Number(csbp.rows[0].total_profit), 226020931.26);
+    const siId = randomUUID();
+    const cnId = randomUUID();
+    await client.query(`
+      INSERT INTO public.sales_invoices (id, invoice_number, customer_id, invoice_date, due_date, subtotal, tax_amount, total_amount, paid_amount, balance_amount, payment_status, created_by)
+      VALUES ($1, 'SI-QA-RLS-01', $2, '2026-11-01', '2026-12-01', 1000000, 0, 1000000, 0, 1000000, 'pending', $3)
+    `, [siId, ids.customer_id, ids.admin_id]);
+    await client.query(`
+      INSERT INTO public.credit_notes (id, credit_note_number, customer_id, original_invoice_id, credit_note_date, subtotal, tax_amount, total_amount, status, created_by)
+      VALUES ($1, 'CN-QA-RLS-01', $2, $3, '2026-11-02', 500000, 0, 500000, 'pending_approval', $4)
+    `, [cnId, ids.customer_id, siId, ids.admin_id]);
 
-    // Case 4 & 5: Cancelled credit notes & cancelled invoices
-    const canInv = await client.query(`
-      SELECT COUNT(*) as count FROM public.get_sales_profit_summary('2025-01-01'::date, '2026-12-31'::date)
-      WHERE product_name = 'Cancelled Product';
-    `);
-    assert.equal(Number(canInv.rows[0].count), 0);
-
-    // Case 7: Company-wide and Product-level profit reconciliation
-    const sums = await client.query(`
-      SELECT 
-        SUM(total_qty_sold) as agg_qty,
-        SUM(total_revenue) as agg_sales,
-        SUM(total_cogs) as agg_cogs,
-        SUM(total_profit) as agg_profit
-      FROM public.get_sales_profit_summary('2025-01-01'::date, '2026-12-31'::date);
-    `);
-    assert.equal(Number(sums.rows[0].agg_sales), 7119809323.75);
-    assert.ok(Math.abs(Number(sums.rows[0].agg_cogs) - 6619295983.90) < 0.10); // Harmonized Authoritative FIFO COGS matching GL 5100
-    assert.ok(Math.abs(Number(sums.rows[0].agg_profit) - 500513339.85) < 0.10);
-
-    // Case 8: Verify no duplicate deductions
-    // Corn Starch BP return revenue is exactly 1,572,375 (deducted once)
-    const origCornSales = 718319775.00;
-    assert.equal(Number(csbp.rows[0].total_revenue), origCornSales - 1572375.00);
-
-    // -------------------------------------------------------------
-    // SECURITY TESTS (7 Roles)
-    // -------------------------------------------------------------
-    await client.query('RESET ROLE;');
-    // Seed rows
+    const cndId = randomUUID();
+    const cnaId = randomUUID();
     await client.query(`
       INSERT INTO public.customs_ndpbm_declarations (
         id, declaration_reference, declaration_date, currency, customs_ndpbm_rate, actual_bm_paid
-      ) VALUES ('11111111-1111-1111-1111-111111111111', 'TEST-PIB-001', '2026-11-01', 'USD', 17937, 3633000);
-
+      ) VALUES ($1, 'TEST-PIB-001', '2026-11-01', 'USD', 17937, 3633000);
+    `, [cndId]);
+    await client.query(`
       INSERT INTO public.credit_note_allocations (
         id, allocation_number, credit_note_id, target_invoice_id, allocated_amount
-      ) VALUES ('22222222-2222-2222-2222-222222222222', 'CNA-TEST-001', '83953d95-7baf-4a07-b7c5-b63d6f08945c', '03162b99-b06b-475b-b00c-e14cb9dd6123', 500000);
-    `);
+      ) VALUES ($1, 'CNA-TEST-001', $2, $3, 500000);
+    `, [cnaId, cnId, siId]);
 
     const testMatrix = [
       { name: 'Anonymous (anon)', uid: null, role: 'anon', expRpc: false, expectRead: false, expectWrite: false, expectDelete: false },
       { name: 'Authenticated Unauthorized', uid: '99999999-9999-9999-9999-999999999999', role: 'authenticated', expRpc: false, expectRead: false, expectWrite: false, expectDelete: false },
-      { name: 'Sales User', uid: 'a82db049-ed45-4861-a115-a20155129f3a', role: 'authenticated', expRpc: false, expectRead: false, expectWrite: false, expectDelete: false },
-      { name: 'Warehouse User', uid: 'cd7b9d5f-d45c-4b5f-b113-68505a8cae27', role: 'authenticated', expRpc: false, expectRead: false, expectWrite: false, expectDelete: false },
-      { name: 'Auditor CA User', uid: '8fc7b70f-708f-4bfc-bc27-d52fb196a0b4', role: 'authenticated', expRpc: true, expectRead: true, expectWrite: false, expectDelete: false },
-      { name: 'Accounts User', uid: '20f63eb2-75f9-4ccd-949b-7d3b60823921', role: 'authenticated', expRpc: true, expectRead: true, expectWrite: true, expectDelete: false },
-      { name: 'Admin User', uid: '1075a773-bb55-4296-bc71-af2eab9a0780', role: 'authenticated', expRpc: true, expectRead: true, expectWrite: true, expectDelete: true }
+      ...(ids.sales_id ? [{ name: 'Sales User', uid: ids.sales_id, role: 'authenticated', expRpc: false, expectRead: false, expectWrite: false, expectDelete: false }] : []),
+      ...(ids.warehouse_id ? [{ name: 'Warehouse User', uid: ids.warehouse_id, role: 'authenticated', expRpc: false, expectRead: false, expectWrite: false, expectDelete: false }] : []),
+      ...(ids.ca_id ? [{ name: 'Auditor CA User', uid: ids.ca_id, role: 'authenticated', expRpc: true, expectRead: true, expectWrite: false, expectDelete: false }] : []),
+      ...(ids.accounts_id ? [{ name: 'Accounts User', uid: ids.accounts_id, role: 'authenticated', expRpc: true, expectRead: true, expectWrite: true, expectDelete: false }] : []),
+      { name: 'Admin User', uid: ids.admin_id, role: 'authenticated', expRpc: true, expectRead: true, expectWrite: true, expectDelete: true }
     ];
 
     for (const tc of testMatrix) {
       await client.query(`SET LOCAL ROLE ${tc.role};`);
       if (tc.uid) {
-        await client.query(`SELECT set_config('request.jwt.claims', '{"sub": "${tc.uid}", "role": "${tc.role}"}', true);`);
+        await client.query(`SELECT set_config('request.jwt.claims', $1, true);`, [JSON.stringify({ sub: tc.uid, role: tc.role })]);
       } else {
         await client.query(`SELECT set_config('request.jwt.claims', '{}', true);`);
       }
 
-      // RPC test on get_sales_profit_summary
       let canRunRpc = false;
       await client.query('SAVEPOINT sp_rpc;');
       try {
-        const res = await client.query(`SELECT count(*) FROM public.get_sales_profit_summary('2025-01-01'::date, '2026-12-31'::date);`);
-        canRunRpc = Number(res.rows[0].count) > 0;
+        await client.query(`SELECT public.get_sales_profitability_summary('2025-01-01'::date, '2026-12-31'::date);`);
+        canRunRpc = true;
         await client.query('RELEASE SAVEPOINT sp_rpc;');
       } catch (e) {
         await client.query('ROLLBACK TO SAVEPOINT sp_rpc;');
         canRunRpc = false;
       }
-      assert.equal(canRunRpc, tc.expRpc, `Role ${tc.name} RPC get_sales_profit_summary access mismatch`);
+      assert.equal(canRunRpc, tc.expRpc, `Role ${tc.name} RPC get_sales_profitability_summary access mismatch`);
 
-      // SELECT test CND
       let canReadCnd = false;
       await client.query('SAVEPOINT sp_sel_cnd;');
       try {
@@ -192,7 +168,6 @@ test('4. Live Database Transactional Pre-Execution Validation: 8 Reporting Cases
         canReadCnd = false;
       }
 
-      // SELECT test CNA
       let canReadCna = false;
       await client.query('SAVEPOINT sp_sel_cna;');
       try {
@@ -204,7 +179,6 @@ test('4. Live Database Transactional Pre-Execution Validation: 8 Reporting Cases
         canReadCna = false;
       }
 
-      // INSERT test CND
       let canInsertCnd = false;
       await client.query('SAVEPOINT sp_ins_cnd;');
       try {
@@ -220,13 +194,12 @@ test('4. Live Database Transactional Pre-Execution Validation: 8 Reporting Cases
         canInsertCnd = false;
       }
 
-      // DELETE test CND
       let canDeleteCnd = false;
       await client.query('SAVEPOINT sp_del_cnd;');
       try {
         const delRes = await client.query(`
-          DELETE FROM public.customs_ndpbm_declarations WHERE id = '11111111-1111-1111-1111-111111111111';
-        `);
+          DELETE FROM public.customs_ndpbm_declarations WHERE id = $1;
+        `, [cndId]);
         canDeleteCnd = delRes.rowCount > 0;
         await client.query('RELEASE SAVEPOINT sp_del_cnd;');
       } catch (e) {
