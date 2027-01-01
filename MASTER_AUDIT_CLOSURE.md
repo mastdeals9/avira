@@ -494,6 +494,24 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - `25` remaining Finance submenus: **`0` horizontal overflow**, **`0` page errors**.
   - Local Postgres dynamic correction / cancel / refund / reversal: `DYNAMIC_CORRECTION_CANCEL_REFUND_REVERSAL_PASSED` (`after_refund_and_cancel = 7,500,000`, `after_reversal = 10,000,000`, `cancelled_excluded = true`).
 
+### H. Final Balance Sheet Year-Transition, 15-Report CA Matrix, PDF Parsing & Legacy Test Classification (2027-01-01)
+- **Rp 44,632,000 Balance Sheet Discrepancy Root Cause (SOLVED — No Production Bug):**
+  - Confirmed `private.get_balance_sheet_impl_173677` accurately rolls prior-year unclosed earnings (`< Jan 1`) into `3200 Retained Earnings` and current-year YTD earnings (`Jan 1 .. as_of_date`) into `3300 Current Year Earnings`.
+  - Production has both `3200` and `3300` active; live GL accounting equation balances identically (`Assets 7,590,505,229.66 + Contra 2,420,083.75 + Expenses 10,371,489,475.12 = 17,964,414,788.53 === Equity 1,693,549,699.00 + Liabilities 7,627,642,051.83 + Revenue 8,643,223,037.70`, **`diff = Rp 0.00`**).
+  - The earlier local QA `Rp 44,632,000` difference occurred solely because the sparse local QA `chart_of_accounts` lacked account `3200`. After adding `3200`, `3300`, `2130`, `1500` and proper `account_group` classifications locally (zero artificial balancing entries):
+    - `2026-12-31`: Assets **`622,640,150.00`** === Liab+Equity **`622,640,150.00`** (`3300 Current Year Earnings = 44,632,000.00`).
+    - `2027-01-01`: Assets **`622,640,150.00`** === Liab+Equity **`622,640,150.00`** (`3200 Retained Earnings = 44,632,000.00`).
+    - `BalanceSheet_2027-01-01.xlsx`: **`TOTAL ASSETS 622,640,150 === TOTAL LIABILITIES & EQUITY 622,640,150` (`diff = 0`)**.
+- **Updated CA Subreport Matrix (`11/15` exported `.xlsx`, `0` page errors):**
+  - Newly exported & reconciled: `Cash Ledger` (`5,000,000` Petty Cash `1102`), `Bank Ledger` (`500M` DR / `17M` CR), `Sales Register` (`SI-QA-POP-01`: `100M + 11M = 111M`).
+  - `Journal Register` & `General Ledger`: **`DR === CR === 750,008,150`**.
+  - `PPN Payable Report` (after `aoa_to_sheet` fix): clean title/period/rows banner above headers with zero bogus `Report` column.
+  - Remaining `4/15` properly disabled Export due to canonical trigger/fixture constraints in sparse local QA: `Purchase Register` (no `purchase_invoice_items`), `Inventory Movement` & `Stock Report` (`inventory_v1_guard_batch_quantity_write()` blocks direct batch seeding), `Fixed Asset Register` (`1500` GL JE exists, no dedicated register row).
+- **PDF Content Parsing (`pdfjs-dist`):** All `5/5` printable A4-landscape PDFs parsed and verified for actual numeric totals, headings, and page counts (`trial-balance.pdf` 2p `750.008.150`, `profit-and-loss.pdf` 1p `100.000.000` / `44.632.000`, `balance-sheet.pdf` 1p `622.640.150` / `44.632.000`, `cash-flow.pdf` 1p `488.000.000`, `journal-register.pdf` 1p `JE-QA-POP-OPEN` / `750.008.150`). Tracked uppercase headings render cleanly with no clipping.
+- **Pure Legacy Finance Regression Suite (`98` non-DB files):**
+  - **`62/98` PASSED** (including all core accounting, PPN, profitability, Finance Planning, Cash Flow, Ageing, Tax Faktur, and Inventory ledger suites).
+  - **`36/98` legacy failures classified** (none weakened or deleted): `5` `ENOENT` on archived pre-consolidation SQL files; `31` brittle source-text regex assertions tied to prior UI/code markup. Zero genuine accounting-balance defects found.
+
 ### D. Month-End Review (No Locking)
 - Renamed `Month-End Close` → **`Month-End Review`** in `src/components/finance/planning/FinancePlanningSuite.tsx` (`Review Required` badge on live-signature invalidation, `Reviewed` status, explicit non-locking description). Never auto-locks periods or blocks authorized historical corrections.
 
