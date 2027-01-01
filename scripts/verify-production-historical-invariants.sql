@@ -326,9 +326,10 @@ ORDER BY b.matching_status;
 -- lines whose allocated total differs from statement amount (target Rp 6,164,803.50 diff).
 SELECT '20_BCA_111101_UNMATCHED_AND_DIFF' AS check_name,
        bsl.transaction_date,
-       bsl.reference_number,
+       bsl.reference,
        LEFT(COALESCE(bsl.description, ''), 80) AS description,
        bsl.matching_status,
+       bsl.reconciliation_status,
        ROUND(COALESCE(bsl.debit_amount, 0), 2) AS debit_amount,
        ROUND(COALESCE(bsl.credit_amount, 0), 2) AS credit_amount,
        ROUND(COALESCE(bsl.credit_amount, 0) - COALESCE(bsl.debit_amount, 0), 2) AS net_stmt_amt,
@@ -338,8 +339,8 @@ JOIN public.bank_accounts ba ON ba.id = bsl.bank_account_id
 JOIN public.chart_of_accounts coa ON coa.id = ba.coa_id
 LEFT JOIN public.bank_statement_allocations bsa ON bsa.bank_statement_line_id = bsl.id
 WHERE coa.code = '111101'
-GROUP BY bsl.id, bsl.transaction_date, bsl.reference_number, bsl.description,
-         bsl.matching_status, bsl.debit_amount, bsl.credit_amount
+GROUP BY bsl.id, bsl.transaction_date, bsl.reference, bsl.description,
+         bsl.matching_status, bsl.reconciliation_status, bsl.debit_amount, bsl.credit_amount
 HAVING bsl.matching_status <> 'matched'
     OR ABS(ABS(COALESCE(bsl.credit_amount, 0) - COALESCE(bsl.debit_amount, 0)) - COALESCE(SUM(bsa.allocation_amount), 0)) > 0.01
-ORDER BY bsl.transaction_date, bsl.reference_number;
+ORDER BY bsl.transaction_date, bsl.reference;

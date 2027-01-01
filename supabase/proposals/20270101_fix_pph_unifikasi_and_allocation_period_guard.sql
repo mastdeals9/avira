@@ -156,13 +156,13 @@ amounts AS (
   SELECT ba.*,
          CASE
            WHEN ba.tax_type = 'PPN' THEN 0::numeric(18,2)
-           WHEN ba.tax_type = 'PPh_Unifikasi' AND NOT ba.is_locked THEN
+           WHEN ba.tax_type = 'PPh_Unifikasi' AND (NOT ba.is_locked OR (ba.own_resolved_pph_total = 0 AND COALESCE(sp.siblings_total, 0) > 0)) THEN
              (COALESCE(sp.siblings_total, 0) + ba.own_resolved_pph_total)::numeric(18,2)
            ELSE ba.own_resolved_pph_total
          END AS resolved_pph_total,
          CASE
-           WHEN ba.tax_type = 'PPh_Unifikasi' AND ba.actual_paid = 0 AND COALESCE(sp.siblings_paid, 0) > 0
-             THEN COALESCE(sp.siblings_paid, 0)
+           WHEN ba.tax_type = 'PPh_Unifikasi'
+             THEN (ba.actual_paid + COALESCE(sp.siblings_paid, 0))::numeric(18,2)
            ELSE ba.actual_paid
          END AS resolved_paid_amount
     FROM base_amounts ba

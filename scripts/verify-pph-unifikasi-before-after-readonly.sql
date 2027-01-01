@@ -114,6 +114,8 @@ base_amounts AS (
 sibling_pph_totals AS (
   SELECT fiscal_year,
          period_month,
+         SUM(own_resolved_pph_total) FILTER (WHERE tax_type IN ('PPh21', 'PPh22', 'PPh23'))::numeric(18,2) AS siblings_excl_pph42,
+         SUM(own_resolved_pph_total) FILTER (WHERE tax_type = 'PPh4(2)')::numeric(18,2) AS siblings_pph42,
          SUM(own_resolved_pph_total)::numeric(18,2) AS siblings_total,
          SUM(direct_paid)::numeric(18,2) AS siblings_paid
     FROM base_amounts
@@ -122,16 +124,19 @@ sibling_pph_totals AS (
 ),
 after_calc AS (
   SELECT ba.*,
+         COALESCE(sp.siblings_excl_pph42, 0) AS siblings_excl_pph42,
+         COALESCE(sp.siblings_pph42, 0) AS siblings_pph42,
          COALESCE(sp.siblings_total, 0) AS siblings_total,
          COALESCE(sp.siblings_paid, 0) AS siblings_paid,
          CASE
-           WHEN ba.tax_type = 'PPh_Unifikasi' AND NOT ba.is_locked
+           WHEN ba.tax_type = 'PPh_Unifikasi' AND (NOT ba.is_locked OR (ba.own_resolved_pph_total = 0 AND COALESCE(sp.siblings_total, 0) > 0))
              THEN (COALESCE(sp.siblings_total, 0) + ba.own_resolved_pph_total)::numeric(18,2)
            ELSE ba.own_resolved_pph_total
          END AS after_pph_total,
          CASE
-           WHEN ba.tax_type = 'PPh_Unifikasi' AND ba.direct_paid = 0 AND COALESCE(sp.siblings_paid, 0) > 0
-             THEN COALESCE(sp.siblings_paid, 0)
+           -- tax_payments.tax_period_id belongs to exactly one period row, so direct + sibling payments are disjoint
+           WHEN ba.tax_type = 'PPh_Unifikasi'
+             THEN (ba.direct_paid + COALESCE(sp.siblings_paid, 0))::numeric(18,2)
            ELSE ba.direct_paid
          END AS after_paid_amount
     FROM base_amounts ba
@@ -147,12 +152,15 @@ SELECT a.fiscal_year,
        a.is_locked,
        ROUND(a.snapshot_pph_total, 2) AS snapshot_total,
        ROUND(b.pph_total, 2) AS before_pph_total,
+       ROUND(a.siblings_excl_pph42, 2) AS siblings_excl_pph42,
+       ROUND(a.siblings_pph42, 2) AS siblings_pph42,
        ROUND(a.after_pph_total, 2) AS after_pph_total,
        ROUND(a.after_pph_total - b.pph_total, 2) AS diff_total,
        ROUND(a.direct_paid, 2) AS direct_paid,
        ROUND(a.siblings_paid, 2) AS sibling_paid,
        ROUND(a.after_paid_amount, 2) AS after_paid_amount,
-       ROUND(GREATEST(a.after_pph_total - a.after_paid_amount, 0), 2) AS after_outstanding
+       ROUND(GREATEST(a.after_pph_total - a.after_paid_amount, 0), 2) AS after_outstanding,
+       ROUND(GREATEST(a.after_paid_amount - a.after_pph_total, 0), 2) AS after_overpaid
   FROM after_calc a
   JOIN public.vw_canonical_tax_period_amounts b ON b.tax_period_id = a.id
  ORDER BY a.fiscal_year, a.period_month, a.tax_type;
