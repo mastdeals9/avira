@@ -120,7 +120,7 @@ const getFinanceMenu = (t: TFunction): MenuGroup[] => [
       { id: 'pnl', label: t.finance.profitLoss },
       { id: 'balance_sheet', label: t.finance.balanceSheet },
       { id: 'cash_flow', label: 'Cash Flow Statement' },
-      { id: 'planning', label: 'Planning & Close' },
+      { id: 'planning', label: 'Planning & Review' },
       { id: 'receivables', label: t.finance.receivables },
       { id: 'payables', label: t.finance.payables },
       { id: 'ageing', label: t.finance.ageing },

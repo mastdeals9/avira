@@ -477,6 +477,23 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - Downloaded & parsed **`Journal_Register_2026-12-01_to_2027-01-01.xlsx`** (`23,881` bytes): `Cover Sheet` (`9` rows) + `Report` (`19` rows, `14` data lines across all `5` journals including `JE2612-0001` `365,000 + 40,150 + 3,000 = 408,150`).
   - Exported totals match local Postgres **exactly**: `SUM(Debit) = 733,008,150 === SUM(Credit) = 733,008,150` (`diff = 0`).
 
+### G. Individual CA Subreport Exports, PDFs, Submenus & Dynamic Corrections (2027-01-01)
+- **All 15 CA Subreports Tested:** `9/15` exported real `.xlsx` files (`Chart of Accounts`, `Bank Ledger`, `Journal Register`, `General Ledger`, `Trial Balance`, `Profit & Loss`, `Balance Sheet`, `FX Gain & Loss` 4 sheets, `Tax Reports` / `PPN Payable`); `6/15` had zero rows in sparse local fixture and properly disabled Export (`Cash Ledger`, `Sales Register`, `Purchase Register`, `Inventory Movement`, `Stock Report`, `Fixed Asset Register`). **`pageErrorsCount: 0`**.
+- **Numeric Parity Verified from Parsed `.xlsx`:**
+  - `Journal Register` & `General Ledger`: `DR === 733,008,150 === CR === 733,008,150`.
+  - `Trial Balance`: Period `DR === CR === 733,008,150`, Closing `DR === CR === 678,008,150`, `6400 = 365,000`, `6900 = 3,000`.
+  - `Profit & Loss`: Sales `100,000,000`, Net Profit `44,632,000`.
+  - `PPN Payable Report`: `Dec-26` Carry Forward `6,640,150` (`6,600,000` PI + `40,150` inclusive expense `EXP/26/441`).
+  - `Balance Sheet`: Total Assets `622,640,150` vs Liabilities + Equity `578,008,150` (diff `44,632,000` = unclosed Net Profit in sparse local QA DB lacking `3200`/`3300` current-year-earnings mapping).
+- **5 Printable A4-Landscape PDFs Valid (`%PDF`):** `trial-balance.pdf` (`152,912` B), `profit-and-loss.pdf` (`202,321` B), `balance-sheet.pdf` (`177,613` B), `cash-flow.pdf` (`137,534` B), `journal-register.pdf` (`134,502` B).
+- **Defects Fixed:**
+  1. `src/components/finance/tax/TaxReportsPanel.tsx`: Fixed Excel export metadata ordering (`aoa_to_sheet` replaces `json_to_sheet([...meta, ...rows])`), placing title/period/rows cleanly above column headers across all 10 Tax Reports with no bogus `Report` column.
+  2. `src/pages/Finance.tsx`: Renamed sidebar label `Planning & Close` → `Planning & Review` for consistency with non-locking `Month-End Review`.
+- **Account Ledger, Submenus & Dynamic Corrections:**
+  - `/finance/ledger` account selection (`111101`): **`ledger111101Ok: true`** (`500,000,000` rendered).
+  - `25` remaining Finance submenus: **`0` horizontal overflow**, **`0` page errors**.
+  - Local Postgres dynamic correction / cancel / refund / reversal: `DYNAMIC_CORRECTION_CANCEL_REFUND_REVERSAL_PASSED` (`after_refund_and_cancel = 7,500,000`, `after_reversal = 10,000,000`, `cancelled_excluded = true`).
+
 ### D. Month-End Review (No Locking)
 - Renamed `Month-End Close` → **`Month-End Review`** in `src/components/finance/planning/FinancePlanningSuite.tsx` (`Review Required` badge on live-signature invalidation, `Reviewed` status, explicit non-locking description). Never auto-locks periods or blocks authorized historical corrections.
 

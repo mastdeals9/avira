@@ -503,14 +503,16 @@ export function TaxReportsPanel() {
   }, [rows]);
 
   function exportExcel() {
-    const meta: Row[] = [
-      { 'Report': activeReport.label },
-      { 'Report': `Period: ${dateRange.startDate} to ${dateRange.endDate}` },
-      { 'Report': `Created: ${new Date().toISOString().slice(0, 19).replace('T', ' ')}` },
-      { 'Report': `Rows: ${rows.length}` },
-      { 'Report': '' },
+    const aoa: (string | number | null)[][] = [
+      [activeReport.label],
+      [`Period: ${dateRange.startDate} to ${dateRange.endDate}`],
+      [`Created: ${new Date().toISOString().slice(0, 19).replace('T', ' ')}`],
+      [`Rows: ${rows.length}`],
+      [],
+      columns,
+      ...sanitizeExportRows(rows).map((r) => columns.map((c) => r[c] ?? null)),
     ];
-    const ws = XLSX.utils.json_to_sheet(sanitizeExportRows([...meta, ...rows]), { skipHeader: false });
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, activeReport.label.slice(0, 30));
     XLSX.writeFile(wb, `${activeReport.label.replace(/\s+/g, '_')}_${dateRange.startDate}_${dateRange.endDate}.xlsx`);
