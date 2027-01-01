@@ -164,14 +164,14 @@ test('1. TypeScript & SQL landed-cost engines produce identical results across a
   };
 
   const tsRes = tsMod.calculateContainerLandedCostPool(fixtureInput);
-  // Shared pool = freight 200k + broker net 190k + BPOM included 10k + petty cash 100k = 500k
+  // Shared operational pool = freight 200k + broker net 190k + BPOM included 10k + petty cash 100k = 500k
   assert.equal(tsRes.selectedLandedLinkedTotal, 500000);
-  // PIB duty = only p1 (include_in_landed_cost = true -> 120k); false & NULL excluded
-  assert.equal(tsRes.pibDutyTotal, 120000);
+  // PIB duty is tracked separately from the operational landed-cost pool across all approved PIB rows
+  assert.equal(tsRes.pibDutyTotal, 660000);
   assert.equal(tsRes.otherImportCosts, 0);
-  assert.equal(tsRes.containerLandedCostPool, 620000);
+  assert.equal(tsRes.containerLandedCostPool, 500000);
 
-  // Direct calculateExpenseLandedCostAmount parity for post-cutover & pre-cutover PIB inclusion states
+  // Direct calculateExpenseLandedCostAmount: pib_import is always excluded from operational pool (tracked in pibDutyTotal)
   assert.equal(
     tsMod.calculateExpenseLandedCostAmount({
       id: 'dp1',
@@ -182,7 +182,7 @@ test('1. TypeScript & SQL landed-cost engines produce identical results across a
       include_in_landed_cost: true,
       approval_status: 'approved',
     }).amount,
-    120000
+    0
   );
   assert.equal(
     tsMod.calculateExpenseLandedCostAmount({
@@ -218,7 +218,7 @@ test('1. TypeScript & SQL landed-cost engines produce identical results across a
       include_in_landed_cost: false,
       approval_status: 'approved',
     }).amount,
-    120000
+    0
   );
 
   // Verify SQL calculate_expense_landed_cost_amount matches TS for every item
