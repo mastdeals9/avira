@@ -1,19 +1,14 @@
 {
-  "generatedAt": "2027-01-01T17:25:42.766Z",
+  "generatedAt": "2027-01-01T17:31:13.366Z",
   "total": 200,
   "staticCount": 118,
   "dbCount": 76,
   "ephemeralPgCount": 6,
-  "directPass": 151,
+  "directPass": 153,
   "ephemeralPgPass": 6,
-  "effectivePass": 157,
-  "unresolvedCount": 43,
+  "effectivePass": 159,
+  "unresolvedCount": 41,
   "failed": [
-    {
-      "file": "tests/accounting-integrity-and-recurrence-prevention.test.mjs",
-      "reason": "error: 'src/components/finance/tax/PphRegisterPanel.tsx must filter or check is_cancelled'",
-      "category": "unresolved"
-    },
     {
       "file": "tests/bank-reconciliation-auto-reconcile-on-approval-regression.test.mjs",
       "reason": "error: 'Bank reconciliation must prohibit confirming matches for unapproved expenses'",
@@ -31,7 +26,7 @@
     },
     {
       "file": "tests/batch-stock-movements-ledger.test.mjs",
-      "reason": "exit 1",
+      "reason": "terminated (SIGKILL)",
       "category": "unresolved"
     },
     {
@@ -47,11 +42,6 @@
     {
       "file": "tests/canonical-integrity-reconciliation.test.mjs",
       "reason": "name: 'AssertionError'",
-      "category": "unresolved"
-    },
-    {
-      "file": "tests/credit-note-receivables-accounting-regression.test.mjs",
-      "reason": "error: 'CreditNotes.tsx must distinguish commercial credit notes'",
       "category": "unresolved"
     },
     {
@@ -186,7 +176,7 @@
     },
     {
       "file": "tests/receipt-voucher-cancellation-and-reallocation-regression.test.mjs",
-      "reason": "error: 'Migration must set ON DELETE SET NULL on created_allocation_id'",
+      "reason": "terminated (SIGKILL)",
       "category": "unresolved"
     },
     {
