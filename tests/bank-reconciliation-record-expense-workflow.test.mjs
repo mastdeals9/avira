@@ -15,7 +15,7 @@ const expenseManagerUi = readFileSync(
   'utf8',
 );
 const autoReconcileMigration = readFileSync(
-  new URL('../supabase/migrations/20261022120000_auto_reconcile_bank_expense_on_approval.sql', import.meta.url),
+  new URL('../supabase/migrations/20261114160000_mandatory_supplier_and_payment_validation_for_tax_expenses.sql', import.meta.url),
   'utf8',
 );
 

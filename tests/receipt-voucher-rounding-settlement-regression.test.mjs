@@ -6,9 +6,9 @@ import path from 'path';
 test('1. Migration file structural and accounting contract verification for receipt voucher rounding', () => {
   const migrationPath = path.join(
     process.cwd(),
-    'supabase/migrations/20261023170000_fix_receipt_voucher_settlement_rounding.sql'
+    'supabase/migrations/20261023134102_fix_receipt_voucher_settlement_rounding.sql'
   );
-  assert.ok(fs.existsSync(migrationPath), 'Migration file 20261023170000 must exist');
+  assert.ok(fs.existsSync(migrationPath), 'Migration file 20261023134102 must exist');
 
   const content = fs.readFileSync(migrationPath, 'utf-8');
 
@@ -203,7 +203,7 @@ test('6. Partial allocations across multiple documents', () => {
 test('7. Repeated save/retry idempotency & duplicate prevention', () => {
   const migrationPath = path.join(
     process.cwd(),
-    'supabase/migrations/20261023170000_fix_receipt_voucher_settlement_rounding.sql'
+    'supabase/migrations/20261023134102_fix_receipt_voucher_settlement_rounding.sql'
   );
   const content = fs.readFileSync(migrationPath, 'utf-8');
 
@@ -239,12 +239,12 @@ test('8. Decimal precision and UI integration in ReceiptVoucherManager.tsx', () 
     'Summary footer must display Round-off Gain chip when within tolerance');
 });
 
-test('9. Migration 20261023210000 verifies bounded invoice paid amount and posted-only allocations', () => {
+test('9. Migration 20261023153932 verifies bounded invoice paid amount and posted-only allocations', () => {
   const migrationPath = path.join(
     process.cwd(),
-    'supabase/migrations/20261023210000_fix_sales_invoice_paid_amount_calculation.sql'
+    'supabase/migrations/20261023153932_fix_sales_invoice_paid_amount_calculation.sql'
   );
-  assert.ok(fs.existsSync(migrationPath), 'Migration file 20261023210000 must exist');
+  assert.ok(fs.existsSync(migrationPath), 'Migration file 20261023153932 must exist');
 
   const content = fs.readFileSync(migrationPath, 'utf-8');
 

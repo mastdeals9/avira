@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const migration = readFileSync(
-  new URL('../supabase/migrations/20261024170000_fix_expense_recognition_and_partial_payment.sql', import.meta.url),
+  new URL('../supabase/migrations/20261114160000_mandatory_supplier_and_payment_validation_for_tax_expenses.sql', import.meta.url),
   'utf8',
 );
 

@@ -7,11 +7,11 @@ const migration = readFileSync(
   'utf8',
 );
 const atomicEditMigration = readFileSync(
-  new URL('../supabase/migrations/20260922230000_edit_approved_finance_expense_so_allocations.sql', import.meta.url),
+  new URL('../supabase/migrations/20261118140000_fix_approved_expense_atomic_bank_link_and_reconcile_ricardo.sql', import.meta.url),
   'utf8',
 );
 const saveExpenseMigration = readFileSync(
-  new URL('../supabase/migrations/20260922220000_final_workflow_and_security_stabilization.sql', import.meta.url),
+  new URL('../supabase/migrations/20261114160000_mandatory_supplier_and_payment_validation_for_tax_expenses.sql', import.meta.url),
   'utf8',
 );
 const expenseUi = readFileSync(

@@ -7,7 +7,7 @@ const expenseManagerSrc = readFileSync(
   'utf8',
 );
 const migrationSrc = readFileSync(
-  new URL('../supabase/migrations/20261026170000_fix_bank_recon_auto_link_expense_charges.sql', import.meta.url),
+  new URL('../supabase/migrations/20261117173000_fix_bank_reconciliation_auto_match_and_canonical_allocation.sql', import.meta.url),
   'utf8',
 );
 

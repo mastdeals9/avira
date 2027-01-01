@@ -26,7 +26,7 @@ function runSql(sql) {
 }
 
 test('1. Migration file and FK constraint verification', () => {
-  const migrationPath = path.join(process.cwd(), 'supabase/migrations/20260923140000_fix_receipt_voucher_cancellation_and_repair_fk.sql');
+  const migrationPath = path.join(process.cwd(), 'supabase/migrations/20261023153932_fix_sales_invoice_paid_amount_calculation.sql');
   assert.ok(fs.existsSync(migrationPath), 'Migration file must exist');
 
   const content = fs.readFileSync(migrationPath, 'utf-8');
