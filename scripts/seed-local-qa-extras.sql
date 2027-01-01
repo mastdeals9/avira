@@ -9,6 +9,13 @@ INSERT INTO public.chart_of_accounts (code, name, account_type, is_active, is_he
 VALUES ('5200', 'Import Duty & Customs Expense', 'expense', true, false)
 ON CONFLICT (code) DO NOTHING;
 
+INSERT INTO public.chart_of_accounts (code, name, account_type, is_active, is_header)
+VALUES
+  ('1310', 'Loans Receivable - Related Party', 'asset', true, false),
+  ('2105', 'Director Loan Payable', 'liability', true, false),
+  ('2210', 'Bank Loans Payable', 'liability', true, false)
+ON CONFLICT (code) DO NOTHING;
+
 INSERT INTO public.expense_categories (category_key, name, category_type, tax_behavior, coa_account_id, is_active, is_posting_category)
 SELECT 'professional_services', 'Professional Services', 'admin', 'standard', id, true, true
 FROM public.chart_of_accounts WHERE code = '6400'

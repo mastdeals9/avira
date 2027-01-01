@@ -1,28 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execSync } from 'child_process';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
+import { queryProdReadOnly } from './helpers/localQaDb.mjs';
 
 function runSql(sql) {
-  const tmpFile = path.join(os.tmpdir(), `query_${Date.now()}_${Math.random().toString(36).slice(2)}.sql`);
-  fs.writeFileSync(tmpFile, sql, 'utf-8');
-  try {
-    const res = execSync(`npx supabase db query --linked -f "${tmpFile}"`, {
-      encoding: 'utf-8',
-      maxBuffer: 50 * 1024 * 1024,
-      shell: '/bin/zsh'
-    });
-    const jsonMatch = res.match(/\{[\s\S]*"rows":[\s\S]*\}/);
-    if (jsonMatch) {
-      const parsed = JSON.parse(jsonMatch[0]);
-      return parsed.rows;
-    }
-    return [];
-  } finally {
-    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-  }
+  return queryProdReadOnly(sql);
 }
 
 const ANZEN_SUPPLIER_ID = '8df2e209-0dc3-4ce4-8359-e619dace1d5f';

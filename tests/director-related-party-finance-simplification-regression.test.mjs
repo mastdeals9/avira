@@ -1,28 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execSync } from 'child_process';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
+import { queryProdReadOnly, runQaSql } from './helpers/localQaDb.mjs';
 
 function runSql(sql) {
-  const tmpFile = path.join(os.tmpdir(), `query_${Date.now()}_${Math.random().toString(36).slice(2)}.sql`);
-  fs.writeFileSync(tmpFile, sql, 'utf-8');
-  try {
-    const res = execSync(`npx supabase db query --linked -f "${tmpFile}"`, {
-      encoding: 'utf-8',
-      maxBuffer: 50 * 1024 * 1024,
-      shell: '/bin/zsh'
-    });
-    const jsonMatch = res.match(/\{[\s\S]*"rows":[\s\S]*\}/);
-    if (jsonMatch) {
-      const parsed = JSON.parse(jsonMatch[0]);
-      return parsed.rows;
-    }
-    return [];
-  } finally {
-    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-  }
+  return queryProdReadOnly(sql);
+}
+
+function runLocalGuard(sql) {
+  runQaSql(`BEGIN;\n${sql}\nROLLBACK;\n`);
+  return [{ passed: true }];
 }
 
 test('1. Migration file and database structure exists', () => {
@@ -136,8 +124,8 @@ test('5. Bank statement allocation completeness and lineage for historical direc
 });
 
 test('6. Direction integrity validation: bank debit vs bank credit cannot be inverted', () => {
-  // Test that record_director_related_party_bank_transaction validates matching bank statement line
-  const invalidLineRows = runSql(`
+  // Test on isolated local QA that record_director_related_party_bank_transaction validates matching bank statement line
+  const invalidLineRows = runLocalGuard(`
     DO $$
     DECLARE
       v_admin_id uuid;
@@ -157,7 +145,6 @@ test('6. Direction integrity validation: bank debit vs bank credit cannot be inv
         END IF;
       END;
     END $$;
-    SELECT true as passed;
   `);
 
   assert.equal(invalidLineRows.length, 1);
@@ -187,18 +174,30 @@ test('7. Journal balance integrity: every director journal must balance debit = 
 });
 
 test('8. Duplicate bank allocation prevention', () => {
-  // Test that a line already fully allocated cannot be re-allocated
-  const errorCheck = runSql(`
+  // Test on isolated local QA that a line already fully allocated cannot be re-allocated
+  const errorCheck = runLocalGuard(`
     DO $$
     DECLARE
       v_admin_id uuid;
+      v_bank_id uuid;
+      v_upload_id uuid;
+      v_line_id uuid;
     BEGIN
       SELECT id INTO v_admin_id FROM user_profiles WHERE role IN ('admin', 'accounts') LIMIT 1;
+      SELECT id INTO v_bank_id FROM bank_accounts WHERE is_active = true LIMIT 1;
+      SELECT id INTO v_upload_id FROM bank_statement_uploads LIMIT 1;
       PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin_id::text, 'role', 'authenticated')::text, true);
+
+      INSERT INTO bank_statement_lines (upload_id, bank_account_id, transaction_date, description, debit_amount, credit_amount, currency, reconciliation_status)
+      VALUES (v_upload_id, v_bank_id, '2026-12-15', 'QA Already Matched Director Line', 0, 10000000, 'IDR', 'matched')
+      RETURNING id INTO v_line_id;
+
+      INSERT INTO bank_statement_allocations (bank_statement_line_id, document_type, document_id, allocation_amount, payment_kind)
+      VALUES (v_line_id, 'journal', gen_random_uuid(), 10000000, 'supplier');
 
       BEGIN
         PERFORM record_director_related_party_bank_transaction(
-          '6f9781c2-ea23-443e-b77f-48ce38cdfe35',
+          v_line_id,
           'Vijay Lunkad'
         );
         RAISE EXCEPTION 'Should have failed on already reconciled bank line';
@@ -208,7 +207,6 @@ test('8. Duplicate bank allocation prevention', () => {
         END IF;
       END;
     END $$;
-    SELECT true as passed;
   `);
 
   assert.equal(errorCheck.length, 1);

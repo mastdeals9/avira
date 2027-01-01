@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 const migrationPath = new URL('../supabase/migrations_archive/20260828100000_repair_cogs_inventory_salary_advance_history.sql', import.meta.url);
 const inventoryPath = new URL('../src/pages/Inventory.tsx', import.meta.url);
 const batchesPath = new URL('../src/pages/Batches.tsx', import.meta.url);
+const stockMovementsPath = new URL('../src/components/StockMovementsModal.tsx', import.meta.url);
 
 test('historical repair is evidence-gated and never writes physical stock', async () => {
   const sql = await readFile(migrationPath, 'utf8');
@@ -25,13 +26,14 @@ test('salary advances use account 1160 and preserve canonical vouchers', async (
 });
 
 test('inventory UI reads the certified effective ledger without hiding evidence', async () => {
-  const [inventory, batches] = await Promise.all([
+  const [inventory, batches, stockMovements] = await Promise.all([
     readFile(inventoryPath, 'utf8'),
     readFile(batchesPath, 'utf8'),
+    readFile(stockMovementsPath, 'utf8'),
   ]);
   assert.match(inventory, /from\('inventory_v1_effective_ledger'\)/);
   assert.match(inventory, /Historical Qty/);
   assert.match(inventory, /Evidence only/);
-  assert.match(batches, /from\('inventory_v1_effective_ledger'\)/);
-  assert.match(batches, /Historical evidence · 0 effective qty/);
+  assert.match(batches, /from\('inventory_v1_stock_summary'\)/);
+  assert.match(stockMovements, /from\('inventory_v1_effective_ledger'\)/);
 });

@@ -13,7 +13,7 @@ const pettyCashSource = readFileSync(
 );
 
 const migrationSource = readFileSync(
-  new URL('../supabase/migrations/20260909121500_fix_fund_transfer_petty_cash_withdrawal.sql', import.meta.url),
+  new URL('../supabase/migrations_archive/local_only_legacy/20261118220000_correct_sandi_pv028_petty_cash_funding.sql', import.meta.url),
   'utf8',
 );
 

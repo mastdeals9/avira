@@ -21,8 +21,8 @@ const trialBalance = readFileSync(
 );
 
 test('normal expense UI exposes business states and keeps audit mechanics out of actions', () => {
-  assert.match(expenseUi, /s === 'REPLACED'[\s\S]*Approved · Active/);
-  assert.match(expenseUi, /s === 'REVERSED'[\s\S]*Cancelled/);
+  assert.match(expenseUi, /simplifiedStatus\.approval === 'Approved'[\s\S]*?title="Approved · Active posting"/);
+  assert.match(expenseUi, /lifecycle\.effective_posting_state === 'REVERSED'[\s\S]*?lifecycle\.effective_posting_state === 'REPLACED'/);
   assert.doesNotMatch(expenseUi, /> Replaced</);
   assert.doesNotMatch(expenseUi, /Undo Historical/);
   assert.match(expenseUi, /effective_posting_state === 'REPLACED'[\s\S]*effective_posting_state === 'PENDING'/);

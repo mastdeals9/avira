@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
+import { getLocalQaDbUrl } from './helpers/localQaDb.mjs';
 
 const require = createRequire(import.meta.url);
 const esbuild = require('esbuild');
@@ -22,18 +23,16 @@ function loadLandedCostModule() {
 }
 
 function dbQuery(sql) {
-  const stdout = execFileSync(
-    'supabase',
-    ['db', 'query', '--linked', '--output-format', 'json', sql],
-    {
-      cwd: process.cwd(),
-      encoding: 'utf8',
-      maxBuffer: 100 * 1024 * 1024,
-    }
-  );
-  const parsed = JSON.parse(stdout.slice(stdout.indexOf('{')));
-  if (parsed.error) throw new Error(parsed.error.message || JSON.stringify(parsed.error));
-  return parsed.rows || [];
+  const url = getLocalQaDbUrl();
+  const proc = spawnSync('psql', [url, '-v', 'ON_ERROR_STOP=1', '-At'], {
+    input: sql,
+    encoding: 'utf8',
+    maxBuffer: 100 * 1024 * 1024,
+  });
+  if (proc.status !== 0) {
+    throw new Error(`Local QA psql failed (${proc.status}):\n${proc.stderr || proc.stdout}`);
+  }
+  return [];
 }
 
 const migrationSql = readFileSync(

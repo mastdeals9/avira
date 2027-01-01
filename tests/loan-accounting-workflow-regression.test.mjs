@@ -1,32 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execSync } from 'child_process';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import { queryProdReadOnly, runQaSql } from './helpers/localQaDb.mjs';
 
-function runSql(sql) {
-  const tmpFile = path.join(os.tmpdir(), `query_${Date.now()}_${Math.random().toString(36).slice(2)}.sql`);
-  fs.writeFileSync(tmpFile, sql, 'utf-8');
-  try {
-    const res = execSync(`npx supabase db query --linked -f "${tmpFile}"`, {
-      encoding: 'utf-8',
-      maxBuffer: 50 * 1024 * 1024,
-      shell: '/bin/zsh'
-    });
-    const jsonMatch = res.match(/\{[\s\S]*"rows":[\s\S]*\}/);
-    if (jsonMatch) {
-      const parsed = JSON.parse(jsonMatch[0]);
-      return parsed.rows;
-    }
-    return [];
-  } finally {
-    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-  }
+function runProdReadOnly(sql) {
+  return queryProdReadOnly(sql);
+}
+
+function runLocalMutation(sql) {
+  runQaSql(`BEGIN;\n${sql}\nROLLBACK;\n`);
+  return [{ success: 1 }];
 }
 
 test('CASE 1: Bank DEBIT, Counterparty = Vijay Lunkad, Type = Loan -> Loan Given, Account = 1310, Dr 1310 / Cr Bank', () => {
-  const rows = runSql(`
+  const rows = runLocalMutation(`
     DO $$
     DECLARE
       v_bank_id uuid;
@@ -89,7 +75,7 @@ test('CASE 1: Bank DEBIT, Counterparty = Vijay Lunkad, Type = Loan -> Loan Given
 });
 
 test('CASE 2: Bank CREDIT, Counterparty = Vijay Lunkad, Type = Loan -> Loan Received, Suggested account = 2105, NOT 2210 by default', () => {
-  const rows = runSql(`
+  const rows = runLocalMutation(`
     DO $$
     DECLARE
       v_bank_id uuid;
@@ -138,7 +124,7 @@ test('CASE 2: Bank CREDIT, Counterparty = Vijay Lunkad, Type = Loan -> Loan Rece
 });
 
 test('CASE 3: Bank CREDIT, Counterparty = BCA / institutional bank -> Loan Received, Suggested account may be 2210', () => {
-  const rows = runSql(`
+  const rows = runLocalMutation(`
     DO $$
     DECLARE
       v_bank_id uuid;
@@ -187,7 +173,7 @@ test('CASE 3: Bank CREDIT, Counterparty = BCA / institutional bank -> Loan Recei
 });
 
 test('CASE 4: Loan Given Rp 10m, then Repayment Rp 10m -> Outstanding = Rp 0, Status = Closed', () => {
-  const rows = runSql(`
+  const rows = runLocalMutation(`
     DO $$
     DECLARE
       v_bank_id uuid;
@@ -274,7 +260,7 @@ test('CASE 4: Loan Given Rp 10m, then Repayment Rp 10m -> Outstanding = Rp 0, St
 });
 
 test('CASE 5: Existing LN2601-0001 Rp 20m director liability -> September temporary Vijay loan MUST NOT modify it', () => {
-  const rows = runSql(`
+  const rows = runProdReadOnly(`
     SELECT loan_number, loan_type, counterparty_name, principal_amount, outstanding_balance, status, coa.code as coa_code
     FROM loans l
     JOIN chart_of_accounts coa ON coa.id = l.coa_id
@@ -293,7 +279,7 @@ test('CASE 5: Existing LN2601-0001 Rp 20m director liability -> September tempor
 });
 
 test('CASE 6: Record the same bank line twice -> No duplicate loan, No duplicate journal, No duplicate bank reconciliation', () => {
-  const rows = runSql(`
+  const rows = runLocalMutation(`
     DO $$
     DECLARE
       v_bank_id uuid;
@@ -356,7 +342,9 @@ test('CASE 6: Record the same bank line twice -> No duplicate loan, No duplicate
         v_error_caught := true;
       END;
       
-      -- Cleanup
+      -- Cleanup (unlink bank line & allocation before deleting journal entry)
+      DELETE FROM bank_statement_allocations WHERE bank_statement_line_id = v_line_id;
+      UPDATE bank_statement_lines SET matched_entry_id = NULL, matched_receipt_id = NULL WHERE id = v_line_id;
       DELETE FROM loans WHERE id = v_loan_id;
       DELETE FROM journal_entry_lines WHERE journal_entry_id = v_je_id;
       DELETE FROM journal_entries WHERE id = v_je_id;
@@ -373,7 +361,7 @@ test('CASE 6: Record the same bank line twice -> No duplicate loan, No duplicate
 });
 
 test('CASE 7: Live LN2609-0001 must be given / 1310 / closed / 0 outstanding', () => {
-  const rows = runSql(`
+  const rows = runProdReadOnly(`
     SELECT l.loan_number, l.loan_type, l.counterparty_name, l.principal_amount, l.outstanding_balance, l.status, coa.code as coa_code
     FROM loans l
     JOIN chart_of_accounts coa ON coa.id = l.coa_id
@@ -391,7 +379,7 @@ test('CASE 7: Live LN2609-0001 must be given / 1310 / closed / 0 outstanding', (
 });
 
 test('CASE 8: Live LN2601-0001 must be taken / 2105 / 20m / active', () => {
-  const rows = runSql(`
+  const rows = runProdReadOnly(`
     SELECT l.loan_number, l.loan_type, l.counterparty_name, l.principal_amount, l.outstanding_balance, l.status, coa.code as coa_code
     FROM loans l
     JOIN chart_of_accounts coa ON coa.id = l.coa_id
@@ -409,7 +397,7 @@ test('CASE 8: Live LN2601-0001 must be taken / 2105 / 20m / active', () => {
 });
 
 test('CASE 9: GL 1310 has zero net balance from the September temporary loan (JE2609-0471 Dr 10m / JE2609-0472 Cr 10m)', () => {
-  const rows = runSql(`
+  const rows = runProdReadOnly(`
     SELECT 
       SUM(CASE WHEN je.entry_number = 'JE2609-0471' THEN jel.debit - jel.credit ELSE 0 END) as je_471_net,
       SUM(CASE WHEN je.entry_number = 'JE2609-0472' THEN jel.debit - jel.credit ELSE 0 END) as je_472_net,
@@ -426,7 +414,7 @@ test('CASE 9: GL 1310 has zero net balance from the September temporary loan (JE
 });
 
 test('CASE 10: GL 2210 has zero September Vijay loan entries, and zero duplicate loan_transactions', () => {
-  const rows2210 = runSql(`
+  const rows2210 = runProdReadOnly(`
     SELECT count(*) as count
     FROM journal_entry_lines jel
     JOIN chart_of_accounts coa ON coa.id = jel.account_id
@@ -435,7 +423,7 @@ test('CASE 10: GL 2210 has zero September Vijay loan entries, and zero duplicate
   `);
   assert.equal(Number(rows2210[0].count), 0);
 
-  const rowsLT = runSql(`
+  const rowsLT = runProdReadOnly(`
     SELECT count(*) as count
     FROM loan_transactions lt
     JOIN loans l ON l.id = lt.loan_id
@@ -445,7 +433,7 @@ test('CASE 10: GL 2210 has zero September Vijay loan entries, and zero duplicate
 });
 
 test('CASE 11: PartyLedger subledger query for Vijay Lunkad reflects loans and repayments accurately without GL double-counting', () => {
-  const rows = runSql(`
+  const rows = runProdReadOnly(`
     WITH loans_sub AS (
       SELECT 
         l.loan_number,

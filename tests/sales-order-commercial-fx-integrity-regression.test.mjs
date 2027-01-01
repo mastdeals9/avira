@@ -1,32 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execSync } from 'child_process';
 import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import { queryProdReadOnly, runQaSql, queryQaRows } from './helpers/localQaDb.mjs';
 
-function runSql(sql) {
-  const tmpFile = path.join(os.tmpdir(), `query_${Date.now()}_${Math.random().toString(36).slice(2)}.sql`);
-  fs.writeFileSync(tmpFile, sql, 'utf-8');
-  try {
-    const res = execSync(`npx supabase db query --linked -f "${tmpFile}"`, {
-      encoding: 'utf-8',
-      maxBuffer: 50 * 1024 * 1024,
-      shell: '/bin/zsh'
-    });
-    const jsonMatch = res.match(/\{[\s\S]*"rows":[\s\S]*\}/);
-    if (jsonMatch) {
-      const parsed = JSON.parse(jsonMatch[0]);
-      return parsed.rows;
-    }
-    return [];
-  } finally {
-    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-  }
+function runProdReadOnly(sql) {
+  return queryProdReadOnly(sql);
+}
+
+function runLocalSql(sql) {
+  return runQaSql(`BEGIN;\n${sql}\nROLLBACK;\n`);
 }
 
 test('1. Historical Data Audit: Only SO-2026-0066 has IDR + quoted USD + missing FX rate', () => {
-  const auditRows = runSql(`
+  const auditRows = runProdReadOnly(`
     SELECT
       so.id,
       so.so_number,
@@ -50,7 +36,7 @@ test('1. Historical Data Audit: Only SO-2026-0066 has IDR + quoted USD + missing
 });
 
 test('2. SO-2026-0066 data integrity: USD quoted prices and IDR amounts unchanged', () => {
-  const rows = runSql(`
+  const rows = runProdReadOnly(`
     SELECT
       so.id,
       so.so_number,
@@ -172,7 +158,7 @@ test('3. DB Guard: IDR SO with quoted USD and no rate blocks approval, succeeds 
     $$;
   `;
 
-  runSql(testScript);
+  runLocalSql(testScript);
   assert.ok(true, 'DB guard blocked approval without rate and allowed after rate update');
 });
 
@@ -215,7 +201,7 @@ test('4. Rate update is metadata only: no journal entries created or accounting 
     $$;
   `;
 
-  runSql(testScript);
+  runLocalSql(testScript);
   assert.ok(true, 'Commercial FX rate is purely metadata with zero journal impact');
 });
 

@@ -1,20 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execSync } from 'child_process';
+import { queryProdReadOnly } from './helpers/localQaDb.mjs';
 
 function runSql(sql) {
-  const sanitizedSql = sql.replace(/"/g, '\\"');
-  const res = execSync(`npx supabase db query --linked "${sanitizedSql}"`, {
-    encoding: 'utf-8',
-    maxBuffer: 50 * 1024 * 1024,
-    shell: '/bin/zsh'
-  });
-  const jsonMatch = res.match(/\{[\s\S]*"rows":[\s\S]*\}/);
-  if (jsonMatch) {
-    const parsed = JSON.parse(jsonMatch[0]);
-    return parsed.rows;
-  }
-  return [];
+  return queryProdReadOnly(sql);
 }
 
 test('1. P&L RPC equals Canonical GL with zero unexplained difference', async () => {

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
 import fs from 'node:fs';
+import { getLocalQaDbUrl } from './helpers/localQaDb.mjs';
+import { spawnSync } from 'node:child_process';
 
 const migration = fs.readFileSync(
   'supabase/migrations/20260921130000_dynamic_landed_cost_and_cogs_engine.sql',
@@ -324,18 +325,12 @@ $test$;
 ROLLBACK;
   `;
 
-  let output = '';
-  try {
-    output = execSync('npx supabase db query --linked', {
-      input: testSql,
-      encoding: 'utf8',
-    });
-  } catch (err) {
-    output = (err.stdout || '') + (err.stderr || '') + (err.message || '');
-    if (!output.includes('ROLLBACK_SUCCESS')) {
-      throw err;
-    }
-  }
-
-  assert.match(output, /ROLLBACK_SUCCESS/);
+  const url = getLocalQaDbUrl();
+  const proc = spawnSync('psql', [url, '-v', 'ON_ERROR_STOP=1'], {
+    input: testSql,
+    encoding: 'utf8',
+    maxBuffer: 25 * 1024 * 1024,
+  });
+  const output = `${proc.stdout || ''}\n${proc.stderr || ''}`;
+  assert.match(output, /ROLLBACK_SUCCESS/, `Expected ROLLBACK_SUCCESS from local QA, got:\n${output}`);
 });

@@ -70,7 +70,7 @@ FROM public.journal_entries
 WHERE is_posted = true
   AND NOT COALESCE(is_reversed, false)
   AND NOT COALESCE(is_cancelled, false)
-  AND source_module IN ('loan', 'director_loan', 'related_party');
+  AND source_module IN ('loan', 'loans', 'loan_transactions', 'director_loan', 'related_party');
 
 -- [6] receipt-voucher-cancellation-and-reallocation-regression
 -- PASS: unposted receipt vouchers have zero active allocations

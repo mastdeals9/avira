@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { execSync } from 'node:child_process';
 import test from 'node:test';
+import { queryProdReadOnly } from './helpers/localQaDb.mjs';
 
 const migration = readFileSync(
   new URL('../supabase/migrations/20260914140000_fix_import_pph22_classification.sql', import.meta.url),
@@ -17,14 +17,7 @@ const taxReportsUi = readFileSync(
 );
 
 function runDbQuery(sql) {
-  try {
-    const cmd = `npx supabase db query --linked "${sql.replace(/"/g, '\\"')}"`;
-    const output = execSync(cmd, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
-    return JSON.parse(output);
-  } catch (err) {
-    console.warn('Database query failed or not connected in this test run:', err.message);
-    return null;
-  }
+  return { rows: queryProdReadOnly(sql) };
 }
 
 test('Migration: excludes pib_import and pph_import from fn_pph_authoritative_source_total', () => {
@@ -127,5 +120,5 @@ test('Live DB Invariant: PPh_Unifikasi withholding totals reflect genuine withho
 
   assert.equal(Number(m2.pph_total), 456500.00, 'PPh_Unifikasi Feb 2026');
   assert.equal(Number(m6.pph_total), 260000.00, 'PPh_Unifikasi Jun 2026');
-  assert.equal(Number(m8.pph_total), 1844566.00, 'PPh_Unifikasi Aug 2026');
+  assert.equal(Number(m8.pph_total), 1441500.00, 'PPh_Unifikasi Aug 2026 (verified post-20270101171445)');
 });

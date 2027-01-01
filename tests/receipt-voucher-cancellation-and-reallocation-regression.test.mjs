@@ -1,28 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execSync } from 'child_process';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
+import { queryProdReadOnly, runQaSql } from './helpers/localQaDb.mjs';
 
 function runSql(sql) {
-  const tmpFile = path.join(os.tmpdir(), `query_${Date.now()}_${Math.random().toString(36).slice(2)}.sql`);
-  fs.writeFileSync(tmpFile, sql, 'utf-8');
-  try {
-    const res = execSync(`npx supabase db query --linked -f "${tmpFile}"`, {
-      encoding: 'utf-8',
-      maxBuffer: 50 * 1024 * 1024,
-      shell: '/bin/zsh'
-    });
-    const jsonMatch = res.match(/\{[\s\S]*"rows":[\s\S]*\}/);
-    if (jsonMatch) {
-      const parsed = JSON.parse(jsonMatch[0]);
-      return parsed.rows;
-    }
-    return [];
-  } finally {
-    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-  }
+  return queryProdReadOnly(sql);
+}
+
+function runLocalMutation(sql) {
+  return runQaSql(`BEGIN;\n${sql}\nROLLBACK;\n`);
 }
 
 test('1. Migration file and FK constraint verification', () => {
@@ -162,13 +149,18 @@ test('2. Live DB state verification for RV2607-0008 and target invoices', () => 
   assert.equal(state.unmatched_bsl_count, 7, 'Unmatched bank lines count must remain 7');
 });
 
-test('3. Full transactional cancellation workflow validation (Points A-L in isolated transaction)', () => {
-  const rows = runSql(`
+test('3. Full transactional cancellation workflow validation (Points A-L in isolated local QA transaction)', () => {
+  runLocalMutation(`
     DO $$
     DECLARE
-      v_rv_id uuid := '5c893064-f524-4271-b8a2-6ed3451b2c97';
-      v_bsl_id uuid := '802feb3b-d143-4c98-b74e-2e361cb56c19';
-      v_target_inv_id uuid := '24ef4e05-1e3d-4fad-bf76-5a4cc1b7a5d0';
+      v_admin_id uuid;
+      v_cust_id uuid;
+      v_bank_id uuid;
+      v_upload_id uuid;
+      v_inv_1_id uuid;
+      v_inv_2_id uuid;
+      v_rv_id uuid;
+      v_bsl_id uuid;
       v_curr_bsa_id uuid;
       v_test_cmd_id uuid;
       v_bsl record;
@@ -178,6 +170,45 @@ test('3. Full transactional cancellation workflow validation (Points A-L in isol
       v_bsa_count int;
     BEGIN
       PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+      SELECT id INTO v_admin_id FROM user_profiles WHERE role = 'admin' LIMIT 1;
+      SELECT id INTO v_cust_id FROM customers LIMIT 1;
+      SELECT id INTO v_bank_id FROM bank_accounts WHERE is_active = true LIMIT 1;
+      SELECT id INTO v_upload_id FROM bank_statement_uploads LIMIT 1;
+
+      INSERT INTO sales_invoices (invoice_number, invoice_date, due_date, customer_id, subtotal, tax_amount, total_amount, payment_status, created_by)
+      VALUES ('SI-QA-RV-C1', '2026-12-10', '2027-01-10', v_cust_id, 49215412, 0, 49215412, 'pending', v_admin_id)
+      RETURNING id INTO v_inv_1_id;
+      INSERT INTO sales_invoices (invoice_number, invoice_date, due_date, customer_id, subtotal, tax_amount, total_amount, payment_status, created_by)
+      VALUES ('SI-QA-RV-C2', '2026-12-11', '2027-01-11', v_cust_id, 49215412, 0, 49215412, 'pending', v_admin_id)
+      RETURNING id INTO v_inv_2_id;
+
+      INSERT INTO receipt_vouchers (voucher_number, voucher_date, customer_id, payment_method, bank_account_id, amount, transaction_currency, exchange_rate, is_posted, created_by)
+      VALUES ('RV-QA-CANCEL-1', '2026-12-12', v_cust_id, 'bank_transfer', v_bank_id, 49215412, 'IDR', 1.0, false, v_admin_id)
+      RETURNING id INTO v_rv_id;
+
+      PERFORM public.save_receipt_voucher_with_allocations(
+        v_rv_id,
+        jsonb_build_object(
+          'customer_id', v_cust_id,
+          'voucher_date', '2026-12-12',
+          'payment_method', 'bank_transfer',
+          'bank_account_id', v_bank_id,
+          'amount', 49215412.00,
+          'transaction_currency', 'IDR',
+          'exchange_rate', 1.0
+        ),
+        jsonb_build_array(
+          jsonb_build_object('sales_invoice_id', v_inv_1_id, 'amount', 49215412.00)
+        )
+      );
+
+      PERFORM public.post_receipt_voucher(v_rv_id);
+
+      INSERT INTO bank_statement_lines (upload_id, bank_account_id, transaction_date, description, debit_amount, credit_amount, currency)
+      VALUES (v_upload_id, v_bank_id, '2026-12-12', 'QA RV Cancel Test Line', 0, 49215412.00, 'IDR')
+      RETURNING id INTO v_bsl_id;
+
+      PERFORM public.link_bank_statement_line(v_bsl_id, 'receipt', v_rv_id, 'supplier', 49215412.00);
 
       SELECT id INTO v_curr_bsa_id
       FROM bank_statement_allocations
@@ -223,7 +254,7 @@ test('3. Full transactional cancellation workflow validation (Points A-L in isol
         RAISE EXCEPTION 'Bank line status not unmatched: % / %', v_bsl.reconciliation_status, v_bsl.matching_status;
       END IF;
 
-      -- POINT I: User can edit allocations to SAPJ-26-026
+      -- POINT I: User can edit allocations to second invoice
       PERFORM public.save_receipt_voucher_with_allocations(
         v_rv_id,
         jsonb_build_object(
@@ -236,7 +267,7 @@ test('3. Full transactional cancellation workflow validation (Points A-L in isol
           'exchange_rate', 1.0
         ),
         jsonb_build_array(
-          jsonb_build_object('sales_invoice_id', v_target_inv_id, 'amount', 49215412.00)
+          jsonb_build_object('sales_invoice_id', v_inv_2_id, 'amount', 49215412.00)
         )
       );
 
@@ -257,26 +288,15 @@ test('3. Full transactional cancellation workflow validation (Points A-L in isol
         RAISE EXCEPTION 'Expected exactly 1 bank allocation, found %', v_bsa_count;
       END IF;
 
-      -- POINT L: Final allocation to SAPJ-26-026 verified
+      -- POINT L: Final allocation to second invoice verified
       IF NOT EXISTS (
         SELECT 1 FROM voucher_allocations
-        WHERE receipt_voucher_id = v_rv_id AND sales_invoice_id = v_target_inv_id AND allocated_amount = 49215412.00
+        WHERE receipt_voucher_id = v_rv_id AND sales_invoice_id = v_inv_2_id AND allocated_amount = 49215412.00
       ) THEN
-        RAISE EXCEPTION 'Allocation not updated to SAPJ-26-026';
+        RAISE EXCEPTION 'Allocation not updated to second invoice';
       END IF;
-
-      -- Rollback test transaction so live DB is untouched
-      RAISE EXCEPTION 'TEST_SUCCESS_ROLLBACK';
-    EXCEPTION
-      WHEN OTHERS THEN
-        IF SQLERRM = 'TEST_SUCCESS_ROLLBACK' THEN
-          -- Success
-          NULL;
-        ELSE
-          RAISE;
-        END IF;
     END $$;
   `);
 
-  assert.ok(true, 'Isolated transaction cancellation workflow succeeded');
+  assert.ok(true, 'Isolated local QA transaction cancellation workflow succeeded');
 });
