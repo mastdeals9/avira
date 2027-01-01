@@ -535,6 +535,23 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - Now blocks **both Excel AND Print/PDF** (including comparative Balance Sheet and CA Reports entry point) whenever `!bsModel.isBalanced` or `compBsModel && !compBsModel.isBalanced`, surfacing a clear message referencing `3200 Retained Earnings` / `3300 Current Year Earnings` mappings.
 - **Honest Legacy Test Status:** The `36/98` legacy pure Finance test failures (`5` archived SQL `ENOENT` + `31` brittle source-text regex assertions) remain unmodified and documented; none were deleted, skipped, or weakened.
 
+### K. Complete 36-File Legacy Finance Test Breakdown (2027-01-01, Exact Failure Capture)
+- **Total pure non-DB Finance test files executed:** **`98`** → **`62` PASSED**, **`36` FAILED** (zero genuine accounting-balance defects found; zero tests deleted, skipped, or weakened):
+  1. **Missing Archived Pre-Consolidation SQL Files (`7` files):**
+     - `approved-salary-expense-edit-regression.test.mjs` (`20260922230000_edit_approved_finance_expense_so_allocations.sql`)
+     - `bank-recon-auto-link-expense-charges-regression.test.mjs` (`20261026170000_fix_bank_recon_auto_link_expense_charges.sql`)
+     - `bank-reconciliation-record-expense-workflow.test.mjs` (`20261022120000_auto_reconcile_bank_expense_on_approval.sql`)
+     - `expense-recognition-partial-payment-accounting.test.mjs` (`20261024170000_fix_expense_recognition_and_partial_payment.sql`)
+     - `petty-cash-funding-and-pv-ui-simplification.test.mjs` (`20261118220000_correct_sandi_pv028_petty_cash_funding.sql`)
+     - `receipt-voucher-cancellation-and-reallocation-regression.test.mjs` (archived migration file check)
+     - `receipt-voucher-rounding-settlement-regression.test.mjs` (`20261023170000` archived migration file check)
+  2. **Hardcoded Local Socket (`/tmp/.s.PGSQL.54329`) or Historical Production IDs (`8` files):**
+     - `sales-profitability-performance-optimization.test.mjs`, `sales-profitability-unallocated-expenses-hotfix.test.mjs`, `unified-party-settlement-and-vouchers.test.mjs` (port `54329` socket)
+     - `batch-stock-movements-ledger.test.mjs` (live batch `E441/2026`), `payment-voucher-staff-foreign-key-regression.test.mjs` (live `PV/26-26/031`), `sales-order-commercial-fx-integrity-regression.test.mjs` (live `SO-2026-0066`), `director-related-party-finance-simplification-regression.test.mjs`, `supplier-payable-party-ledger-regression.test.mjs`
+  3. **Outdated Source-Text Regex Assertions on Refactored UI/Code (`21` files):**
+     - `bank-recon-record-expense-canonical-link`, `bank-reconciliation-expense-workflow`, `bank-reconciliation-full-expense-form-regression`, `canonical-sales-profitability-engine-regression`, `discovered-bank-finance-logic-regression`, `expense-bank-charges-restore`, `expense-bank-link-display-regression`, `expense-bank-link-status`, `expense-bank-prepayment-regression`, `expense-form-render-performance`, `expense-partial-filter-and-link-icons`, `expense-posting-lifecycle-regression`, `expense-replaced-editability-regression`, `expense-stabilisation-and-simplification`, `expense-unpost-delete-ui`, `historical-cash-repair-reconciliation`, `party-ledger-payables-recon`, `party-ledger-reference-resolution`, `pph23-tax-period-boundary-regression`, `simple-expense-bank-workflow-regression`, `unified-expense-petty-cash`.
+- **Inventory Movement Partial Sale/Return Check:** Inserting unlinked manual `'sale'`/`'return'` rows into `inventory_transactions` (without canonical DC/CN `reference_id`) returned `open=0, in=50.000, out=0, close=50.000`, confirming `inventory_v1_movement_report` ignores unlinked manual rows by design.
+
 ### D. Month-End Review (No Locking)
 - Renamed `Month-End Close` → **`Month-End Review`** in `src/components/finance/planning/FinancePlanningSuite.tsx` (`Review Required` badge on live-signature invalidation, `Reviewed` status, explicit non-locking description). Never auto-locks periods or blocks authorized historical corrections.
 
