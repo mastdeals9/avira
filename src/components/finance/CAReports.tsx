@@ -435,29 +435,98 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
   };
 
   const loadStockReport = async () => {
-    const [{ data, error }, costingRes] = await Promise.all([
+    const [{ data, error }, costingRes, layersRes] = await Promise.all([
       supabase
         .from('batches')
-        .select('id, product_id, current_stock, products(product_code, product_name, category, unit)')
+        .select('id, batch_number, product_id, current_stock, products(product_code, product_name, category, unit)')
         .eq('is_active', true)
         .gt('current_stock', 0),
       supabase.rpc('get_batches_costing_list'),
+      supabase
+        .from('purchase_batch_cost_layers')
+        .select('batch_id, quantity, final_functional_unit_cost, functional_unit_cost, created_at')
+        .order('created_at', { ascending: true }),
     ]);
     if (error) throw error;
-    const costingMap = new Map<string, any>();
-    if (!costingRes.error && Array.isArray(costingRes.data)) {
-      for (const c of costingRes.data as any[]) costingMap.set(c.id, c);
+    if (costingRes.error || !Array.isArray(costingRes.data)) {
+      throw new Error(
+        `Unable to load batch costing data: ${costingRes.error?.message || 'Unexpected empty costing response'}. Stock report blocked to prevent misleading zero-cost valuation.`
+      );
     }
+    const costingMap = new Map<string, any>();
+    for (const c of costingRes.data as any[]) costingMap.set(c.id, c);
+
+    // Group FIFO purchase layers per batch (remaining stock draws from newest remaining layers)
+    const layersByBatch = new Map<string, Array<{ qty: number; unitCost: number }>>();
+    if (!layersRes.error && Array.isArray(layersRes.data)) {
+      for (const l of layersRes.data as any[]) {
+        const list = layersByBatch.get(l.batch_id) || [];
+        list.push({
+          qty: Number(l.quantity || 0),
+          unitCost: Number(l.final_functional_unit_cost ?? l.functional_unit_cost ?? 0),
+        });
+        layersByBatch.set(l.batch_id, list);
+      }
+    }
+
     const grouped = new Map<string, any>();
+    const missingCostBatches: string[] = [];
     (data || []).forEach((batch: any) => {
       const p = Array.isArray(batch.products) ? batch.products[0] : batch.products;
-      const c = costingMap.get(batch.id) || {};
       const qty = Number(batch.current_stock || 0);
-      const cost = Number(c.landed_cost_per_unit ?? c.cost_per_unit ?? c.import_price ?? 0);
-      const row = grouped.get(batch.product_id) || { product_id: batch.product_id, product_code: p?.product_code || '', product_name: p?.product_name || '', category: p?.category || '', unit: p?.unit || '', quantity_on_hand: 0, stock_value: 0 };
-      row.quantity_on_hand += qty; row.stock_value += qty * cost; grouped.set(batch.product_id, row);
+      const c = costingMap.get(batch.id);
+      const layers = layersByBatch.get(batch.id) || [];
+
+      let batchValue: number;
+      if (layers.length > 0) {
+        // Value remaining on-hand quantity from newest unconsumed FIFO layers (LIFO tail = remaining FIFO stock)
+        let rem = qty;
+        batchValue = 0;
+        for (let i = layers.length - 1; i >= 0 && rem > 0; i--) {
+          const take = Math.min(rem, layers[i].qty);
+          batchValue += take * layers[i].unitCost;
+          rem -= take;
+        }
+        if (rem > 0.0001) {
+          const fallbackCost = c ? Number(c.landed_cost_per_unit ?? c.cost_per_unit ?? c.import_price ?? 0) : 0;
+          if (!c || fallbackCost <= 0) {
+            missingCostBatches.push(batch.batch_number || batch.id);
+          }
+          batchValue += rem * fallbackCost;
+        }
+      } else {
+        const cost = c ? Number(c.landed_cost_per_unit ?? c.cost_per_unit ?? c.import_price ?? NaN) : NaN;
+        if (!c || !Number.isFinite(cost) || cost <= 0) {
+          missingCostBatches.push(batch.batch_number || batch.id);
+        }
+        batchValue = qty * (Number.isFinite(cost) ? cost : 0);
+      }
+
+      const row = grouped.get(batch.product_id) || {
+        product_id: batch.product_id,
+        product_code: p?.product_code || '',
+        product_name: p?.product_name || '',
+        category: p?.category || '',
+        unit: p?.unit || '',
+        quantity_on_hand: 0,
+        stock_value: 0,
+      };
+      row.quantity_on_hand += qty;
+      row.stock_value += batchValue;
+      grouped.set(batch.product_id, row);
     });
-    return [...grouped.values()].map(r => ({ ...r, average_landed_cost: r.quantity_on_hand ? r.stock_value / r.quantity_on_hand : 0 }));
+
+    if (missingCostBatches.length > 0) {
+      throw new Error(
+        `Stock costing unavailable for active batch(es): ${missingCostBatches.slice(0, 5).join(', ')}${missingCostBatches.length > 5 ? ` (+${missingCostBatches.length - 5} more)` : ''}. Stock valuation report blocked to prevent misleading zero-cost totals.`
+      );
+    }
+
+    return [...grouped.values()].map((r) => ({
+      ...r,
+      stock_value: Math.round(r.stock_value * 100) / 100,
+      average_landed_cost: r.quantity_on_hand ? r.stock_value / r.quantity_on_hand : 0,
+    }));
   };
 
   const loadJournalRegister = async () => {

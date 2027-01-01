@@ -195,9 +195,11 @@ export function CashFlowStatement({ onDrillDown }: CashFlowStatementProps) {
   const handleExportExcel = async () => {
     if (loading || loadError || !model.isReconciled) return;
     const ExcelJS = (await import('exceljs')).default;
+    const { data: settingsRow } = await supabase.from('app_settings').select('company_name').limit(1).maybeSingle();
+    const companyName = String((settingsRow as { company_name?: string | null } | null)?.company_name || '').trim() || 'Company Profile';
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Cash Flow (PSAK 207)');
-    ws.addRow(['PT. Shubham Anzen Pharma Jaya']);
+    ws.addRow([companyName]);
     ws.addRow(['Statement of Cash Flows (PSAK 207 / IAS 7 — Direct Method)']);
     ws.addRow([`Period: ${dateRange.startDate} to ${dateRange.endDate}`]);
     ws.addRow([]);

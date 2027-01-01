@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { supabase } from '../lib/supabase';
 import { computeCostPerKg, normalizeQtyToKg } from './expenseAllocation';
 import {
   computeGl5100CutoffBridge,
@@ -107,8 +108,15 @@ function downloadWorkbookBuffer(buffer: ArrayBuffer | Uint8Array, filename: stri
   window.URL.revokeObjectURL(url);
 }
 
-function addBanner(ws: ExcelJS.Worksheet, title: string, periodLabel: string, startDate: string, endDate: string) {
-  const r1 = ws.addRow(['PT. SHUBHAM ARTHA MULIA / ANZEN ERP']);
+function addBanner(
+  ws: ExcelJS.Worksheet,
+  title: string,
+  periodLabel: string,
+  startDate: string,
+  endDate: string,
+  companyName: string
+) {
+  const r1 = ws.addRow([`${companyName} / AVIRA ERP`]);
   r1.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FF0F2942' } };
 
   const r2 = ws.addRow([title]);
@@ -134,9 +142,10 @@ function addBanner(ws: ExcelJS.Worksheet, title: string, periodLabel: string, st
  */
 export function buildSalesProfitabilityWorkbook(
   dataset: ReconciledSalesProfitabilityDataset,
-  options: Pick<ExportDateRangeOptions, 'startDate' | 'endDate' | 'label' | 'exportFormat'>
+  options: Pick<ExportDateRangeOptions, 'startDate' | 'endDate' | 'label' | 'exportFormat'> & { companyName?: string }
 ): ExcelJS.Workbook {
   const { startDate, endDate, label, exportFormat = 'detailed' } = options;
+  const resolvedCompanyName = (options.companyName || '').trim() || 'Company Profile';
   const { company, products, monthly, unitTotals, productsWithBatches, batchOrdersMap } = dataset;
 
   // Validate detail availability — never export zero-filled placeholder rows
@@ -202,8 +211,8 @@ export function buildSalesProfitabilityWorkbook(
   }
 
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'ANZEN ERP / PT. Shubham Artha Mulia';
-  wb.lastModifiedBy = 'ANZEN ERP';
+  wb.creator = `AVIRA ERP / ${resolvedCompanyName}`;
+  wb.lastModifiedBy = 'AVIRA ERP';
   wb.created = new Date();
   wb.modified = new Date();
 
@@ -213,7 +222,7 @@ export function buildSalesProfitabilityWorkbook(
   const wsSummary = wb.addWorksheet('SUMMARY', {
     views: [{ state: 'frozen', ySplit: 4, showGridLines: true }],
   });
-  addBanner(wsSummary, 'SALES PROFITABILITY — EXECUTIVE SUMMARY (PRODUCT MARGIN, SEPARATE FROM FULL-COMPANY GL P&L)', label, startDate, endDate);
+  addBanner(wsSummary, 'SALES PROFITABILITY — EXECUTIVE SUMMARY (PRODUCT MARGIN, SEPARATE FROM FULL-COMPANY GL P&L)', label, startDate, endDate, resolvedCompanyName);
 
   const summaryHeader = wsSummary.addRow(['Metric', 'Value', 'Notes']);
   summaryHeader.height = 22;
@@ -254,11 +263,11 @@ export function buildSalesProfitabilityWorkbook(
     ['Gross Sales (IDR)', grossSales, 'Active posted sales invoices (ex-PPN)', IDR_NUM_FMT],
     ['Sales Returns (IDR)', -salesReturns, 'Approved credit notes deducted', IDR_NUM_FMT],
     ['Net Sales (IDR)', netSales, 'Gross Sales minus Returns', IDR_NUM_FMT],
-    ['Original Sales-Line FIFO COGS (IDR)', detailRows.length > 0 ? detailLineCogsTotal : productCogs, 'Canonical invoice-line FIFO cost (matches SALES DETAIL lines; includes JE2611-0509 -Rp 6,721,476.50)', IDR_NUM_FMT],
+    ['Original Sales-Line FIFO COGS (IDR)', detailRows.length > 0 ? detailLineCogsTotal : productCogs, 'Canonical invoice-line FIFO cost (matches SALES DETAIL lines)', IDR_NUM_FMT],
     ...(detailRows.length > 0 && Math.abs(je0509Trueup) > 0.005
-      ? [['JE2611-0509 Unallocated True-Up Delta (IDR)', je0509Trueup, 'Residual historical container true-up not in line detail', IDR_NUM_FMT] as [string, number, string, string]]
+      ? [['Unallocated Historical True-Up Delta (IDR)', je0509Trueup, 'Residual historical container/cost true-up not in line detail', IDR_NUM_FMT] as [string, number, string, string]]
       : []),
-    ['Product COGS (IDR)', productCogs, 'Canonical sales-line FIFO COGS (includes allocated JE2611-0509 adjustment)', IDR_NUM_FMT],
+    ['Product COGS (IDR)', productCogs, 'Canonical sales-line FIFO COGS for selected period', IDR_NUM_FMT],
     ['Return COGS Reversal (IDR)', -returnCogs, 'Restocked COGS from approved credit notes', IDR_NUM_FMT],
     ['Net Product Cost (IDR)', netProductCost, 'Product COGS minus Return COGS', IDR_NUM_FMT],
     ['Product Gross Profit (IDR)', productGrossProfit, 'Net Sales minus Net Product Cost (FIFO Product Basis)', IDR_NUM_FMT],
@@ -301,11 +310,18 @@ export function buildSalesProfitabilityWorkbook(
             glBridge.isMaterialVariance ? 'GL 5100 Cutoff / Timing Variance (IDR)' : 'GL 5100 Rounding Residual (IDR)',
             glCogsVariance,
             glBridge.isMaterialVariance
-              ? 'Cross-period COGS journal timing difference between sales-period FIFO cost and GL 5100 posting dates'
-              : 'JE2611-0509 sub-rupiah layer rounding residual',
+              ? 'Cross-period COGS journal timing / unexplained difference between sales-period FIFO cost and GL 5100 posting dates'
+              : 'Sub-rupiah layer rounding residual',
             IDR_NUM_FMT,
           ] as [string, number, string, string],
         ]),
+    [
+      'GL 5100 Reconciliation Status',
+      glBridge.isMaterialVariance ? 'UNRECONCILED' : 'RECONCILED',
+      glBridge.isMaterialVariance
+        ? `Unexplained/timing variance of IDR ${glCogsVariance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — Product Profitability is separate from statutory GL P&L`
+        : 'Within Rp 5.00 rounding tolerance after dynamic cutoff & reclass bridge',
+    ],
     ['Inventory 1130 Rounding Residual (IDR)', glBridge.inventory1130RoundingResidual, 'Separate inventory GL 1130 vs supported valuation rounding residual', IDR_NUM_FMT],
     ['Adjusted Gross Profit (IDR)', adjustedGrossProfit, 'Net Sales minus GL-Reconciled COGS (GL-Adjusted Company Basis)', IDR_NUM_FMT],
     ['Adjusted Profit After Sales Expenses (IDR)', adjustedNetProfit, 'Adjusted Gross Profit minus Sales Expenses', IDR_NUM_FMT],
@@ -457,7 +473,7 @@ export function buildSalesProfitabilityWorkbook(
 
     if (Math.abs(currentPeriodReclass) > 0.005) {
       const mAdjRow = wsSummary.addRow([
-        'Current-Period GL 5100 Adjustments (Nov 2026)',
+        `Current-Period GL 5100 Adjustments (${label})`,
         0,
         0,
         0,
@@ -521,7 +537,7 @@ export function buildSalesProfitabilityWorkbook(
   const wsProd = wb.addWorksheet('PRODUCT PROFITABILITY', {
     views: [{ state: 'frozen', ySplit: 5, showGridLines: true }],
   });
-  addBanner(wsProd, 'PRODUCT PROFITABILITY', label, startDate, endDate);
+  addBanner(wsProd, 'PRODUCT PROFITABILITY', label, startDate, endDate, resolvedCompanyName);
 
   const prodHeaders = [
     'Product',
@@ -686,7 +702,7 @@ export function buildSalesProfitabilityWorkbook(
 
     if (Math.abs(currentPeriodReclass) > 0.005) {
       const prodAdjRow = wsProd.addRow([
-        'Current-Period GL 5100 Adjustments (JE2611-0522, 0524, 0534)',
+        `Current-Period GL 5100 Adjustments (${label})`,
         '',
         '',
         '',
@@ -749,7 +765,7 @@ export function buildSalesProfitabilityWorkbook(
     const wsDetail = wb.addWorksheet('SALES DETAIL', {
       views: [{ state: 'frozen', ySplit: 5, showGridLines: true }],
     });
-    addBanner(wsDetail, 'SALES DETAIL — INVOICE LINE PROFITABILITY', label, startDate, endDate);
+    addBanner(wsDetail, 'SALES DETAIL — INVOICE LINE PROFITABILITY', label, startDate, endDate, resolvedCompanyName);
 
     const detailHeaders = [
       'Invoice number',
@@ -900,9 +916,9 @@ export function buildSalesProfitabilityWorkbook(
       }
       if (Math.abs(je0509Trueup) > 0.005) {
         const trueupRow = wsDetail.addRow([
-          'JE2611-0509',
+          'TRUE-UP',
           `${startDate}..${endDate}`,
-          'Historical Landed-Cost True-Up (73 FIFO layers)',
+          'Historical Landed-Cost True-Up Delta',
           '—',
           '—',
           'Non-invoice-line container cost true-up',
@@ -992,8 +1008,8 @@ export function buildSalesProfitabilityWorkbook(
       if (Math.abs(currentPeriodReclass) > 0.005) {
         const detAdjRow = wsDetail.addRow([
           'GL 5100 ADJ',
-          'Nov 2026',
-          'Current-Period Landed-Cost & FX Reclass (JE2611-0522, 0524, 0534)',
+          label,
+          `Current-Period Landed-Cost & FX Reclass (${startDate}..${endDate})`,
           '—',
           '—',
           'Company-level GL 5100 Adjustment',
@@ -1069,14 +1085,28 @@ export async function generateSalesProfitabilityExcel(
 ): Promise<void> {
   const { startDate, endDate, label, exportFormat = 'detailed' } = options;
 
-  const dataset = await fetchCanonicalSalesProfitability({
-    startDate,
-    endDate,
-    onProgress,
-  });
+  const [dataset, settingsRes] = await Promise.all([
+    fetchCanonicalSalesProfitability({
+      startDate,
+      endDate,
+      onProgress,
+    }),
+    supabase.from('app_settings').select('company_name').limit(1).maybeSingle(),
+  ]);
+
+  const companyName = String((settingsRes.data as { company_name?: string | null } | null)?.company_name || '').trim();
+  if (!companyName) {
+    throw new Error('Export stopped: company_name is not configured in app_settings.');
+  }
 
   onProgress?.('Assembling Excel workbook...', 88);
-  const wb = buildSalesProfitabilityWorkbook(dataset, { startDate, endDate, label, exportFormat });
+  const wb = buildSalesProfitabilityWorkbook(dataset, {
+    startDate,
+    endDate,
+    label,
+    exportFormat,
+    companyName,
+  });
 
   onProgress?.('Finalizing workbook and downloading...', 96);
   const buffer = await wb.xlsx.writeBuffer();

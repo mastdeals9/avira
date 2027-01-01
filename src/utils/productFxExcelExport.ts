@@ -52,6 +52,7 @@ export function buildProductFxWorkbook(params: {
   excludedCancelledCount: number;
   filteredRows: ProductFxDetailRow[];
   filteredPendingItems: PendingFxItem[];
+  companyName?: string;
   unmatchedPiExposures: UnmatchedPiExposure[];
 }): ExcelJS.Workbook {
   const {
@@ -66,7 +67,7 @@ export function buildProductFxWorkbook(params: {
   } = params;
 
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'ANZEN ERP / PT. Shubham Artha Mulia';
+  wb.creator = params.companyName ? `AVIRA ERP / ${params.companyName}` : 'AVIRA ERP';
   wb.created = new Date();
 
   const wsSummary = wb.addWorksheet('FX Summary');
