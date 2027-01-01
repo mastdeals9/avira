@@ -23,7 +23,11 @@ test('1. Frontend Contract: All ledger, tax, and bank-recon queries exclude canc
 
   for (const file of files) {
     const src = readSrc(file);
-    assert.match(src, /is_cancelled/, `${file} must filter or check is_cancelled`);
+    assert.match(
+      src,
+      /is_cancelled|isEffectiveExpensePosting/,
+      `${file} must filter or check is_cancelled (or authoritative isEffectiveExpensePosting)`
+    );
   }
 });
 

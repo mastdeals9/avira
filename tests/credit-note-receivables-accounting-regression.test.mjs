@@ -294,7 +294,7 @@ test('5. CreditNotes frontend contract verification (Edit, Delete, Realtime, Com
   // Must label commercial credit notes without material return
   assert.match(
     code,
-    /Commercial Credit Note: Price adjustment \/ damaged packaging concession without physical goods return/,
+    /Commercial Price Adjustment[\s\S]*zero inventory & COGS movement/,
     'CreditNotes.tsx must distinguish commercial credit notes'
   );
 
