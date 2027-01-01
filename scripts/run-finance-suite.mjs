@@ -42,7 +42,7 @@ spawnSync('psql', [dbUrl, '-v', 'ON_ERROR_STOP=1', '-f', 'scripts/seed-local-qa-
 
 const allFiles = fs.readdirSync('tests')
   .filter((f) => f.endsWith('.test.mjs'))
-  .filter((f) => /finance|accounting|journal|ledger|trial|balance|pnl|profit|cash|expense|petty|bank|tax|ppn|pph|payable|receivable|ageing|fx|reconcil|landed|cost|voucher|salary|bpjs|fixed-asset/i.test(f))
+  .filter((f) => /finance|accounting|journal|ledger|trial|balance|pnl|profit|cash|expense|petty|bank|tax|ppn|pph|payable|receivable|ageing|fx|reconcil|landed|cost|cogs|credit-note|voucher|salary|bpjs|fixed-asset/i.test(f))
   .sort()
   .map((f) => `tests/${f}`);
 

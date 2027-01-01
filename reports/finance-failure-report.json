@@ -1,19 +1,15 @@
 {
-  "generatedAt": "2027-01-01T18:06:46.123Z",
-  "total": 200,
-  "staticCount": 108,
+  "generatedAt": "2027-01-01T18:46:09.059Z",
+  "total": 201,
+  "staticCount": 109,
   "dbCount": 86,
   "ephemeralPgCount": 6,
-  "directPass": 151,
+  "directPass": 154,
   "ephemeralPgPass": 6,
-  "effectivePass": 157,
-  "skippedFileCount": 20,
-  "skippedTestCount": 44,
+  "effectivePass": 160,
+  "skippedFileCount": 13,
+  "skippedTestCount": 15,
   "skippedFiles": [
-    {
-      "file": "tests/accounting-integrity-and-recurrence-prevention.test.mjs",
-      "skippedTests": 1
-    },
     {
       "file": "tests/bank-reconciliation-import.test.mjs",
       "skippedTests": 1
@@ -23,19 +19,7 @@
       "skippedTests": 1
     },
     {
-      "file": "tests/canonical-integrity-reconciliation.test.mjs",
-      "skippedTests": 1
-    },
-    {
-      "file": "tests/costing_and_profitability_audit.test.mjs",
-      "skippedTests": 20
-    },
-    {
       "file": "tests/db-auto-propagation-and-petty-cash.test.mjs",
-      "skippedTests": 1
-    },
-    {
-      "file": "tests/dynamic-bank-recon-fx-reporting-regression.test.mjs",
       "skippedTests": 1
     },
     {
@@ -49,14 +33,6 @@
     {
       "file": "tests/final-cogs-closure-reconciliation.test.mjs",
       "skippedTests": 1
-    },
-    {
-      "file": "tests/fx-final-reporting-reconciliation.test.mjs",
-      "skippedTests": 1
-    },
-    {
-      "file": "tests/fx-report-real-data-closure.test.mjs",
-      "skippedTests": 2
     },
     {
       "file": "tests/input-ppn-utility-supplier.test.mjs",
@@ -83,21 +59,12 @@
       "skippedTests": 1
     },
     {
-      "file": "tests/sales-profitability-canonical-precedence.test.mjs",
-      "skippedTests": 3
-    },
-    {
       "file": "tests/sales-profitability-dynamic-closure.test.mjs",
       "skippedTests": 1
     }
   ],
-  "unresolvedCount": 43,
+  "unresolvedCount": 41,
   "failed": [
-    {
-      "file": "tests/accounting-integrity-and-recurrence-prevention.test.mjs",
-      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
-      "category": "skipped"
-    },
     {
       "file": "tests/bank-reconciliation-import.test.mjs",
       "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
@@ -130,8 +97,8 @@
     },
     {
       "file": "tests/costing_and_profitability_audit.test.mjs",
-      "reason": "20 skipped test(s) — skipped tests are NOT counted as passes",
-      "category": "skipped"
+      "reason": "error: '2nd FCL batch sum (17534807.96) must equal layer sum (43359807.96)'",
+      "category": "unresolved"
     },
     {
       "file": "tests/cross-module-document-bank.test.mjs",
@@ -145,8 +112,8 @@
     },
     {
       "file": "tests/dynamic-bank-recon-fx-reporting-regression.test.mjs",
-      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
-      "category": "skipped"
+      "reason": "error: '4 subtests failed'",
+      "category": "unresolved"
     },
     {
       "file": "tests/dynamic-costing-fx-profitability-e2e.test.mjs",
@@ -170,7 +137,7 @@
     },
     {
       "file": "tests/expense-lifecycle-e2e-regression.test.mjs",
-      "reason": "error: 'Expense category \"office_supplies\" does not exist in Expense Category Master.'",
+      "reason": "error: \"Cannot read properties of undefined (reading 'id')\"",
       "category": "unresolved"
     },
     {
@@ -200,18 +167,13 @@
     },
     {
       "file": "tests/fx-final-reporting-reconciliation.test.mjs",
-      "reason": "1 skipped test(s) — skipped tests are NOT counted as passes",
-      "category": "skipped"
-    },
-    {
-      "file": "tests/fx-posting-and-duty-reconciliation.test.mjs",
-      "reason": "error: 'No open accounting period for landed-cost GL reconciliation of EXP/26/902'",
+      "reason": "error: '2 subtests failed'",
       "category": "unresolved"
     },
     {
       "file": "tests/fx-report-real-data-closure.test.mjs",
-      "reason": "2 skipped test(s) — skipped tests are NOT counted as passes",
-      "category": "skipped"
+      "reason": "name: 'AssertionError'",
+      "category": "unresolved"
     },
     {
       "file": "tests/import-container-pi-selector-and-broker-accounting.test.mjs",
@@ -290,8 +252,8 @@
     },
     {
       "file": "tests/sales-profitability-canonical-precedence.test.mjs",
-      "reason": "3 skipped test(s) — skipped tests are NOT counted as passes",
-      "category": "skipped"
+      "reason": "terminated (SIGKILL)",
+      "category": "unresolved"
     },
     {
       "file": "tests/sales-profitability-dynamic-closure.test.mjs",

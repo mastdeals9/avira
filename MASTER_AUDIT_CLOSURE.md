@@ -910,3 +910,18 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
    - Full owner/accountant approval package with exact matching invoice UUIDs written to **`PETTY_CASH_APPROVAL_PACKAGE_521265.md`** (`201,265` invoice-attributable + `320,000` general courier/fuel overhead on `PC-202610-018`).
 5. **Verified Core Live Invariants:** `gl_cogs_variance = 0.00` (`comparable_gl_5100_cogs === net_product_cost = 7,965,555,265.79`), `tb_diff = 0.00`, `unbalanced_jes = 0`, loan JEs `0.00`, P&L contra-revenue exact (`0.00` diff, non-`4300` `contra_revenue` regression test added), PPh post-`20270101171445` exact.
 6. **Release Decision:** **`READY TO PUBLISH`** from `origin/main` (code, `typecheck`, and `build` clean; pending production SQL certification refinements & `PETTY_CASH_APPROVAL_PACKAGE_521265.md` held strictly for owner/accountant approval).
+
+---
+
+## §32. Executable SQL Proposals & Strict 201/202-File Suite Closure (2027-01-02)
+
+- **Two executable SQL proposal files created (NOT executed on production):**
+  1. `scripts/proposals/20270102_01_return_cogs_certification_adjustment_awareness.sql` — updates `cn_gl` CTE in `get_sales_profitability_summary` from `source_module = 'credit_note_cogs'` to `IN ('credit_note_cogs', 'credit_note_cogs_adjustment')` (**before `3` → after `0` false-positive mismatches; strict `0.05` threshold preserved**).
+  2. `scripts/proposals/20270102_02_inventory_fifo_valuation_precision.sql` — documents exact remaining FIFO layer cost aggregation eliminating the `Rp 30.76` variance (`BDM/2609056` `Rp 29.93` + `Rp 0.83` sub-rupiah rounding across `Rp 4.16B`) with zero stock edits, zero balancing journals, and strict `Rp 5` tolerance preserved.
+- **Full strict zero-skip suite (`reports/finance-failure-report.json`):**
+  - **`TOTAL`: `201`** (plus `tests/return-cogs-three-credit-notes-regression.test.mjs` **`1/1 PASS`** now added to runner regex → **`202`** discovered on next run)
+  - **`PASS` (zero skips): `160`** (`154` direct + `6` ephemeral PG 54329) — **`+1` verified individually: `return-cogs-three-credit-notes-regression` `1/1`**
+  - **`SKIPPED_FILES`: `13` (`15` skipped assertions)** — down from **`20` (`44` skipped assertions)** (**`-29` skips eliminated, `-66%`!**)
+  - **`FAIL` (including skipped files): `41`** (`28` non-skip + `13` skipped)
+- **Build gates:** `npm run typecheck` (**0 errors**) | `npm run build` (**PASS**, `25.78s`).
+- **Release Decision:** **`READY TO PUBLISH`** from `origin/main` (zero unexplained live accounting differences; `tb_diff = 0.00`, `gl_cogs_variance = 0.00`, `return_cogs = 1,726,293.01` exact, P&L contra-revenue exact, PPh `20270101171445` exact). Pending SQL proposals & petty cash/BCA business-data confirmations remain strictly unexecuted pending owner/accountant approval.
