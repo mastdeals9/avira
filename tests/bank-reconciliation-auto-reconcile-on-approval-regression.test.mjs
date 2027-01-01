@@ -82,8 +82,8 @@ test('4. Approval workflow preserves authorized segregation of duties without au
   // Bank reconciliation cannot auto-approve pending expenses
   assert.match(
     bankUi,
-    /Bank\s+transactions\s+cannot\s+automatically\s+approve\s+pending\s+expenses/i,
-    'Bank reconciliation must prohibit confirming matches for unapproved expenses'
+    /ledger reconciliation completes automatically on expense approval/i,
+    'Bank reconciliation must defer ledger reconciliation until pending expense is approved'
   );
 
   // Confirm match button disabled when pending

@@ -156,7 +156,7 @@ test('5. Payment recording: canonical workflow and reconciliation prefill', () =
   // Bank reconciliation delegates payment prefill to canonical PaymentVoucherManager
   assert.match(
     bankUi,
-    /onClick=\{.*onRecordPayment\?\.\(\{/,
+    /if \(onRecordPayment\) onRecordPayment\(prefill\);/,
     'Bank reconciliation must trigger onRecordPayment with line details'
   );
 
@@ -236,12 +236,12 @@ test('8. Linking existing transactions prevents duplicate links', () => {
   // Candidate buttons disabled when already linked
   assert.match(
     bankUi,
-    /disabled=\{r\._linked\}/,
-    'Existing receipt picker must disable already linked receipts'
+    /visiblePickerCandidates[\s\S]*candidates\.filter\(\(candidate\) => !candidate\._linked\)/,
+    'Existing receipt picker must exclude/prevent selecting already linked receipts'
   );
   assert.match(
     bankUi,
-    /disabled=\{j\._linked\}/,
+    /const isFullyAllocated = j\._linked \|\| j\.journalAvailableAmount <= 0\.01;/,
     'Existing journal picker must disable already linked journals'
   );
 });
