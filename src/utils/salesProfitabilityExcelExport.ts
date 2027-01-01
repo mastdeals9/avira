@@ -252,6 +252,18 @@ export function buildSalesProfitabilityWorkbook(
   const gl5100Cogs = glBridge.postedGl5100AtCutoff;
   const comparableGl5100Cogs = glBridge.comparableGl5100Cogs;
   const unexplainedResidual = glBridge.unexplainedResidual;
+  const hasGlMemoAdjustments =
+    Math.abs(glBridge.currentPeriodReclass) > 0.005 ||
+    Math.abs(glBridge.postCutoffTrueupCogs) > 0.005 ||
+    Math.abs(glBridge.priorPeriodTrueupInGl) > 0.005;
+  const glBridgeTimingNet =
+    Math.round(
+      (glBridge.currentPeriodReclass - glBridge.postCutoffTrueupCogs + glBridge.priorPeriodTrueupInGl) * 100
+    ) / 100;
+  const glReconciledCogsMemo = Math.round((reconciledProductCogs + glBridgeTimingNet) * 100) / 100;
+  const glMemoGrossProfit = Math.round((netSales - glReconciledCogsMemo) * 100) / 100;
+  const glMemoNetProfit = Math.round((glMemoGrossProfit - salesExpenses) * 100) / 100;
+  const glMemoMargin = netSales > 0 ? glMemoNetProfit / netSales : 0;
   const adjustedGrossProfit = Number(company.gross_profit || 0);
   const adjustedNetProfit = Number(company.profit_after_sales_expenses || 0);
   const marginRatio = netSales > 0 ? adjustedNetProfit / netSales : 0;
@@ -448,17 +460,17 @@ export function buildSalesProfitabilityWorkbook(
       }
     });
 
-    if (Math.abs(currentPeriodReclass) > 0.005) {
+    if (hasGlMemoAdjustments) {
       const mAdjRow = wsSummary.addRow([
-        `Current-Period GL 5100 Adjustments (${label})`,
+        `Memo: GL 5100 Timing / Reclass Adjustments (${label})`,
         0,
         0,
         0,
         0,
-        currentPeriodReclass,
+        glBridgeTimingNet,
         0,
-        -currentPeriodReclass,
-        -currentPeriodReclass,
+        -glBridgeTimingNet,
+        -glBridgeTimingNet,
         0,
       ]);
       mAdjRow.height = 20;
@@ -476,16 +488,16 @@ export function buildSalesProfitabilityWorkbook(
       });
 
       const mRecRow = wsSummary.addRow([
-        'RECONCILED COMPANY TOTAL (Matches Executive Summary)',
+        `MEMO: GL 5100 BRIDGE TOTAL (${reconStatusLabel})`,
         sumMOrders,
         Math.round(sumMGrossBeforeReturns * 100) / 100,
         Math.round(-sumMReturns * 100) / 100,
         netSales,
-        reconciledProductCogs,
+        glReconciledCogsMemo,
         salesExpenses,
-        adjustedGrossProfit,
-        adjustedNetProfit,
-        marginRatio,
+        glMemoGrossProfit,
+        glMemoNetProfit,
+        glMemoMargin,
       ]);
       mRecRow.height = 22;
       mRecRow.eachCell((cell, colNum) => {
@@ -625,29 +637,31 @@ export function buildSalesProfitabilityWorkbook(
     }
   });
 
-  if (unallocatedExp > 0) {
-    const unallocRow = wsProd.addRow([
-      'Unallocated Sales Expenses (Company-level)',
-      '',
-      '',
-      '',
-      '',
-      0,
-      0,
-      unallocatedExp,
-      0,
-      -unallocatedExp,
-      '',
-    ]);
-    unallocRow.height = 20;
-    unallocRow.eachCell((cell, colNum) => {
-      cell.border = BORDER_THIN;
-      cell.font = FONT_DATA;
-      if (colNum >= 6 && typeof cell.value === 'number') {
-        cell.alignment = { vertical: 'middle', horizontal: 'right' };
-        cell.numFmt = IDR_NUM_FMT;
-      }
-    });
+  if (unallocatedExp > 0 || hasGlMemoAdjustments) {
+    if (unallocatedExp > 0) {
+      const unallocRow = wsProd.addRow([
+        'Unallocated Sales Expenses (Company-level)',
+        '',
+        '',
+        '',
+        '',
+        0,
+        0,
+        unallocatedExp,
+        0,
+        -unallocatedExp,
+        '',
+      ]);
+      unallocRow.height = 20;
+      unallocRow.eachCell((cell, colNum) => {
+        cell.border = BORDER_THIN;
+        cell.font = FONT_DATA;
+        if (colNum >= 6 && typeof cell.value === 'number') {
+          cell.alignment = { vertical: 'middle', horizontal: 'right' };
+          cell.numFmt = IDR_NUM_FMT;
+        }
+      });
+    }
 
     const netCoRow = wsProd.addRow([
       'NET COMPANY TOTAL (FIFO Product Basis)',
@@ -677,18 +691,18 @@ export function buildSalesProfitabilityWorkbook(
       }
     });
 
-    if (Math.abs(currentPeriodReclass) > 0.005) {
+    if (hasGlMemoAdjustments) {
       const prodAdjRow = wsProd.addRow([
-        `Current-Period GL 5100 Adjustments (${label})`,
+        `Memo: GL 5100 Timing / Reclass Adjustments (${label})`,
         '',
         '',
         '',
         '',
         0,
-        currentPeriodReclass,
+        glBridgeTimingNet,
         0,
-        -currentPeriodReclass,
-        -currentPeriodReclass,
+        -glBridgeTimingNet,
+        -glBridgeTimingNet,
         '',
       ]);
       prodAdjRow.height = 20;
@@ -702,17 +716,17 @@ export function buildSalesProfitabilityWorkbook(
       });
 
       const prodGlRow = wsProd.addRow([
-        `PRODUCT PROFITABILITY TOTAL (Separate from Statutory GL P&L — ${reconStatusLabel})`,
+        `MEMO: GL 5100 BRIDGE TOTAL (${reconStatusLabel})`,
         prodUnitSummary,
         '',
         '',
         '',
         netSales,
-        reconciledProductCogs,
+        glReconciledCogsMemo,
         salesExpenses,
-        adjustedGrossProfit,
-        adjustedNetProfit,
-        marginRatio,
+        glMemoGrossProfit,
+        glMemoNetProfit,
+        glMemoMargin,
       ]);
       prodGlRow.height = 24;
       prodGlRow.eachCell((cell, colNum) => {
@@ -861,7 +875,7 @@ export function buildSalesProfitabilityWorkbook(
       }
     });
 
-    if (salesReturns > 0 || unallocatedExp > 0) {
+    if (salesReturns > 0 || unallocatedExp > 0 || Math.abs(je0509Trueup) > 0.005 || hasGlMemoAdjustments) {
       if (salesReturns > 0) {
         const cnRow = wsDetail.addRow([
           'CREDIT NOTES',
@@ -982,23 +996,23 @@ export function buildSalesProfitabilityWorkbook(
         }
       });
 
-      if (Math.abs(currentPeriodReclass) > 0.005) {
+      if (hasGlMemoAdjustments) {
         const detAdjRow = wsDetail.addRow([
-          'GL 5100 ADJ',
+          'GL 5100 MEMO',
           label,
-          `Current-Period Landed-Cost & FX Reclass (${startDate}..${endDate})`,
+          `GL 5100 Timing / Reclass Adjustments (${startDate}..${endDate})`,
           '—',
           '—',
-          'Company-level GL 5100 Adjustment',
+          'Reclass − Post-Cutoff + Prior-Period',
           '—',
           '',
           '',
           '',
           0,
-          currentPeriodReclass,
+          glBridgeTimingNet,
           0,
-          -currentPeriodReclass,
-          -currentPeriodReclass,
+          -glBridgeTimingNet,
+          -glBridgeTimingNet,
           '',
         ]);
         detAdjRow.height = 20;
@@ -1012,8 +1026,8 @@ export function buildSalesProfitabilityWorkbook(
         });
 
         const detGlRow = wsDetail.addRow([
-          'PRODUCT PROFITABILITY TOTAL',
-          `${reconStatusLabel} (Separate from Statutory GL P&L)`,
+          'MEMO: GL 5100 BRIDGE TOTAL',
+          reconStatusLabel,
           '',
           '',
           '',
@@ -1023,11 +1037,11 @@ export function buildSalesProfitabilityWorkbook(
           '',
           '',
           netSales,
-          reconciledProductCogs,
+          glReconciledCogsMemo,
           salesExpenses,
-          adjustedGrossProfit,
-          adjustedNetProfit,
-          marginRatio,
+          glMemoGrossProfit,
+          glMemoNetProfit,
+          glMemoMargin,
         ]);
         detGlRow.height = 24;
         detGlRow.eachCell((cell, colNum) => {
