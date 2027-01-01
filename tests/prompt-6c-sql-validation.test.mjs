@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const sqlPath = path.resolve('/Users/Kunal/Documents/anzen-main/docs/audits/SAPJ_PROMPT_6C_PHONE_DEMOTION_EXECUTION.sql');
+const sqlPath = path.resolve('docs/audits/SAPJ_PROMPT_6C_PHONE_DEMOTION_EXECUTION.sql');
 const sqlContent = fs.readFileSync(sqlPath, 'utf8');
 
 const approvedDemotions = [

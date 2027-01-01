@@ -1,6 +1,6 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import pg from '/Users/Kunal/Documents/anzen-main/node_modules/pg/lib/index.js';
+import pg from 'pg';
 const { Client } = pg;
 
 describe('SAPJ ERP — Costing, Landed Cost, COGS & Sales Profitability Comprehensive Audit', () => {

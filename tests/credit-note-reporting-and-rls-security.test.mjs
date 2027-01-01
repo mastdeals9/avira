@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import pg from '/Users/Kunal/Documents/anzen-main/node_modules/pg/lib/index.js';
+import pg from 'pg';
 
 test('1. Migration Integrity: 20261102030000 ensures RLS and Credit Note parity', () => {
   const migrationPath = 'supabase/migrations/20261102030000_credit_note_reporting_consistency_and_rls_security.sql';

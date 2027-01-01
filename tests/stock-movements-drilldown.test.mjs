@@ -40,9 +40,9 @@ console.log('===================================================================
 
 // 1. Verify component sharing and architecture in codebase
 console.log('1. Checking shared component usage in Stock.tsx and Batches.tsx...');
-const stockSrc = fs.readFileSync('/Users/Kunal/Documents/anzen-main/src/pages/Stock.tsx', 'utf8');
-const batchesSrc = fs.readFileSync('/Users/Kunal/Documents/anzen-main/src/pages/Batches.tsx', 'utf8');
-const modalSrc = fs.readFileSync('/Users/Kunal/Documents/anzen-main/src/components/StockMovementsModal.tsx', 'utf8');
+const stockSrc = fs.readFileSync('src/pages/Stock.tsx', 'utf8');
+const batchesSrc = fs.readFileSync('src/pages/Batches.tsx', 'utf8');
+const modalSrc = fs.readFileSync('src/components/StockMovementsModal.tsx', 'utf8');
 
 assert(stockSrc.includes("import { StockMovementsModal } from '../components/StockMovementsModal';"), 'Stock.tsx must import StockMovementsModal');
 assert(batchesSrc.includes("import { StockMovementsModal } from '../components/StockMovementsModal';"), 'Batches.tsx must import StockMovementsModal');

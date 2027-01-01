@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import pg from '/Users/Kunal/Documents/anzen-main/node_modules/pg/lib/index.js';
+import pg from 'pg';
 
 test('P&L Summary Contra Revenue Harmonization Test', async () => {
   const { Client } = pg;

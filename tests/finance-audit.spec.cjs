@@ -152,7 +152,7 @@ async function dbFetch(path) {
   const browser = await chromium.launch({ headless: false, slowMo: 60 });
   const ctx = await browser.newContext({
     viewport: { width: 1440, height: 900 },
-    recordVideo: { dir: '/Users/Kunal/Documents/anzen-main/tests/videos/' },
+    recordVideo: { dir: './tests/videos/' },
   });
   const page = await ctx.newPage();
 

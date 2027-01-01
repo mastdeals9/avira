@@ -7,12 +7,12 @@ export const DEFAULT_LOCAL_QA_DB_URL = 'postgresql://postgres:postgres@127.0.0.1
 
 /**
  * Create a validated pg.Client strictly bound to isolated local QA PostgreSQL.
- * Disables SSL on localhost and rejects any remote/production host.
+ * Overrides cannot bypass localhost validation or inject a remote connectionString.
  */
 export function createLocalPgClient(overrides = {}) {
-  const connectionString = getLocalQaDbUrl();
-  const parsed = new URL(connectionString);
-  return new pg.Client({
+  const baseUrl = getLocalQaDbUrl();
+  const parsed = new URL(baseUrl);
+  const finalConfig = {
     host: parsed.hostname || DEFAULT_LOCAL_QA_HOST,
     port: Number(parsed.port || DEFAULT_LOCAL_QA_PORT),
     user: decodeURIComponent(parsed.username || 'postgres'),
@@ -21,7 +21,36 @@ export function createLocalPgClient(overrides = {}) {
     ssl: false,
     connectionTimeoutMillis: 10000,
     ...overrides,
-  });
+  };
+
+  if (finalConfig.connectionString) {
+    const overrideStr = String(finalConfig.connectionString).toLowerCase();
+    for (const token of FORBIDDEN_HOST_TOKENS) {
+      if (overrideStr.includes(token)) {
+        throw new Error(`QA SAFETY GUARD: Refusing connectionString override pointing to non-local host (${token}).`);
+      }
+    }
+    const overrideParsed = new URL(finalConfig.connectionString);
+    if (!['127.0.0.1', 'localhost', '::1'].includes(overrideParsed.hostname)) {
+      throw new Error(`QA SAFETY GUARD: Override connectionString host must be localhost/127.0.0.1, got "${overrideParsed.hostname}".`);
+    }
+    finalConfig.host = overrideParsed.hostname;
+    finalConfig.port = Number(overrideParsed.port || DEFAULT_LOCAL_QA_PORT);
+    finalConfig.ssl = false;
+  } else {
+    const hostStr = String(finalConfig.host || '').toLowerCase();
+    for (const token of FORBIDDEN_HOST_TOKENS) {
+      if (hostStr.includes(token)) {
+        throw new Error(`QA SAFETY GUARD: Refusing host override pointing to non-local host (${token}).`);
+      }
+    }
+    if (!['127.0.0.1', 'localhost', '::1'].includes(hostStr)) {
+      throw new Error(`QA SAFETY GUARD: Expected localhost/127.0.0.1 host override, got "${finalConfig.host}".`);
+    }
+    finalConfig.ssl = false;
+  }
+
+  return new pg.Client(finalConfig);
 }
 
 const FORBIDDEN_HOST_TOKENS = ['dkrtsqienlhpouohmfki', 'supabase.co', 'supabase.com', 'pooler.supabase'];

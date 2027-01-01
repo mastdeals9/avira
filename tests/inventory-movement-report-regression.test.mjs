@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 
 function runSql(sql) {
   const stdout = execFileSync('supabase', ['db', 'query', '--linked', '--output-format', 'json', sql], {
-    cwd: '/Users/Kunal/Documents/anzen-main',
+    cwd: process.cwd(),
     encoding: 'utf8',
     maxBuffer: 50 * 1024 * 1024,
   });

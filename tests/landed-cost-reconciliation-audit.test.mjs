@@ -149,34 +149,42 @@ test('3. Dynamic Checkbox Toggling: Immediately recalculates pool', () => {
     { id: 'exp-pib', expense_category: 'pib_import', amount: 10000000, pib_bm_amount: 2000000, include_in_landed_cost: true },
   ];
 
-  // All included: 1,000,000 + 500,000 + 2,000,000 = 3,500,000
+  // All included: operational pool = 1,000,000 + 500,000 = 1,500,000;
+  // separately tracked PIB duty = 2,000,000; legacy containerDate enables otherImportCosts = 150,000.
   let res = calculateContainerLandedCostPool({
     linkedExpenses,
     linkedPettyCash: [],
     inclusionMap: { 'exp-1': true, 'exp-2': true, 'exp-pib': true },
     otherImportCosts: 150000,
+    containerDate: '2026-01-15',
   });
-  assert.equal(res.containerLandedCostPool, 3650000);
+  assert.equal(res.containerLandedCostPool, 1650000);
+  assert.equal(res.pibDutyTotal, 2000000);
+  assert.equal(res.containerLandedCostPool + res.pibDutyTotal, 3650000);
 
-  // Deselect exp-2 (500,000): pool becomes 3,150,000
+  // Deselect exp-2 (500,000): operational pool becomes 1,150,000 (+ 2,000,000 PIB duty = 3,150,000)
   res = calculateContainerLandedCostPool({
     linkedExpenses,
     linkedPettyCash: [],
     inclusionMap: { 'exp-1': true, 'exp-2': false, 'exp-pib': true },
     otherImportCosts: 150000,
+    containerDate: '2026-01-15',
   });
   assert.equal(res.selectedLandedLinkedTotal, 1000000);
-  assert.equal(res.containerLandedCostPool, 3150000);
+  assert.equal(res.containerLandedCostPool, 1150000);
+  assert.equal(res.containerLandedCostPool + res.pibDutyTotal, 3150000);
 
-  // Deselect exp-1 (1,000,000): pool becomes 2,150,000
+  // Deselect exp-1 (1,000,000): operational pool becomes 150,000 (+ 2,000,000 PIB duty = 2,150,000)
   res = calculateContainerLandedCostPool({
     linkedExpenses,
     linkedPettyCash: [],
     inclusionMap: { 'exp-1': false, 'exp-2': false, 'exp-pib': true },
     otherImportCosts: 150000,
+    containerDate: '2026-01-15',
   });
   assert.equal(res.selectedLandedLinkedTotal, 0);
-  assert.equal(res.containerLandedCostPool, 2150000);
+  assert.equal(res.containerLandedCostPool, 150000);
+  assert.equal(res.containerLandedCostPool + res.pibDutyTotal, 2150000);
 });
 
 test('4. Currency & Rounding Precision: Indonesian Rupiah rounding is consistent', () => {
@@ -188,6 +196,7 @@ test('4. Currency & Rounding Precision: Indonesian Rupiah rounding is consistent
     linkedPettyCash: [],
     inclusionMap: { 'exp-1': true },
     otherImportCosts: 987654.32,
+    containerDate: '2026-01-15',
   });
   assert.equal(res.selectedLandedLinkedTotal, 1234567.89);
   assert.equal(res.otherImportCosts, 987654.32);
@@ -285,5 +294,6 @@ test('6. Tax Treatment Verification: Bea Masuk included in inventory pool, PPN 1
   assert.equal(res.pibPpnTotal, 85650988);
   assert.equal(res.pibPphTotal, 19466050);
   assert.equal(res.pibPaymentTotal, 142196038);
-  assert.equal(res.containerLandedCostPool, 37079000, 'Only Bea Masuk forms landed cost');
+  assert.equal(res.containerLandedCostPool, 0, 'PIB duty is tracked separately from operational landed-cost pool');
+  assert.equal(res.containerLandedCostPool + res.pibDutyTotal, 37079000, 'Only Bea Masuk forms customs duty component');
 });

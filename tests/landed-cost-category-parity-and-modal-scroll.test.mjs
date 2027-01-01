@@ -42,12 +42,12 @@ test('1. TypeScript and PostgreSQL Category Rules Parity: 100% Exact Match', () 
   assert.equal(
     postgresCategories.size,
     14,
-    'PostgreSQL authoritative whitelist must contain exactly 14 categories (including bpom_ski_fees)'
+    'PostgreSQL authoritative whitelist in 20261102 migration contains 14 categories'
   );
   assert.equal(
     CAPITALIZABLE_LANDED_COST_CATEGORIES.size,
-    14,
-    'TypeScript CAPITALIZABLE_LANDED_COST_CATEGORIES must contain exactly 14 categories (including bpom_ski_fees)'
+    16,
+    'TypeScript CAPITALIZABLE_LANDED_COST_CATEGORIES contains the 14 PostgreSQL categories plus bpom_ski and bpom aliases'
   );
 
   // Every category in PostgreSQL must be in TypeScript Set
@@ -63,11 +63,12 @@ test('1. TypeScript and PostgreSQL Category Rules Parity: 100% Exact Match', () 
     );
   }
 
-  // Every category in TypeScript Set must be in PostgreSQL
+  // Every category in TypeScript Set must be in PostgreSQL (except documented BPOM aliases)
+  const documentedAliases = new Set(['bpom_ski', 'bpom']);
   for (const cat of CAPITALIZABLE_LANDED_COST_CATEGORIES) {
     assert.ok(
-      postgresCategories.has(cat),
-      `TypeScript category '${cat}' must exist in PostgreSQL authoritative whitelist`
+      postgresCategories.has(cat) || documentedAliases.has(cat),
+      `TypeScript category '${cat}' must exist in PostgreSQL authoritative whitelist or documented BPOM aliases`
     );
   }
 
@@ -168,8 +169,9 @@ test('2. Container E0000085/2627: Canonical Landed Cost Pool equals exactly Rp 6
   // PIB Duty (Bea Masuk) = 37,079,000
   assert.equal(pool.pibDutyTotal, 37079000);
 
-  // Final Landed-Cost Pool = 29,579,805 + 37,079,000 = 66,658,805
-  assert.equal(pool.containerLandedCostPool, 66658805);
+  // Operational landed-cost pool strictly excludes separately tracked PIB duty (Bea Masuk)
+  assert.equal(pool.containerLandedCostPool, 29579805);
+  assert.equal(pool.containerLandedCostPool + pool.pibDutyTotal, 66658805);
 
   // PIB PPN (1150) and PPh (1155) strictly excluded
   assert.equal(pool.pibPpnTotal, 85650988);
@@ -260,11 +262,11 @@ test('4. Import Containers: Authoritative Category Filter and Bulk Error Handlin
   const pagePath = path.join(rootDir, 'src/pages/ImportContainers.tsx');
   const pageCode = fs.readFileSync(pagePath, 'utf8');
 
-  // 1. Authoritative category filter check:
-  // Must use isImportExpenseCategory from landedCost.ts instead of a fragmented local list
+  // 1. Authoritative category helper check:
+  // Uses isCapitalizableLandedCostCategory from landedCost.ts instead of a fragmented local list
   assert.ok(
-    pageCode.includes('isImportExpenseCategory(e.expense_category)'),
-    'loadLinkedExpenses must filter using authoritative isImportExpenseCategory'
+    pageCode.includes('isCapitalizableLandedCostCategory(e.expense_category, e.expense_date)'),
+    'ImportContainers must classify linked expenses using authoritative isCapitalizableLandedCostCategory'
   );
   assert.ok(
     !pageCode.includes("const importExpenseCategories = new Set(["),

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import pg from '/Users/Kunal/Documents/anzen-main/node_modules/pg/lib/index.js';
+import pg from 'pg';
 
 const MIGRATION_PATH = 'supabase/migrations/20261103000000_pib_subledger_reclassification_and_customs_payment_clearing.sql';
 const DB_URL = process.env.READONLY_AUDIT_DB_URL || (process.env.READONLY_AUDIT_DB_URL || '');
