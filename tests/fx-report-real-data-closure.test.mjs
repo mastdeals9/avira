@@ -30,14 +30,9 @@ test('1. FXReport.tsx structural guards: no hardcoded 17800, rate metadata, stal
   assert.match(src, /fetchAllPages/);
 });
 
-test('2. Live read-only FX closure audit: GL 7300/4930, REV-2610-0001, rate completeness, and late October PIs', async (t) => {
-  const dbUrl = process.env.SUPABASE_DB_URL;
-  if (!dbUrl) {
-    t.skip('SUPABASE_DB_URL not set');
-    return;
-  }
-
-  const client = new pg.Client({ connectionString: dbUrl });
+import { createProdReadOnlyClient } from './helpers/localQaDb.mjs';
+test('2. Live read-only FX closure audit: GL 7300/4930, REV-2610-0001, rate completeness, and late October PIs', async () => {
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
   await client.connect();
   try {
     // A. Posted GL 7300 & 4930 in 2025-01-29..2026-11-29
@@ -280,13 +275,8 @@ test('3. selectApprovedBcaSellRate strictly filters approved BCA_SELL <= cutoffD
   assert.equal(selectApprovedBcaSellRate(onlyUnapproved, '2026-11-30'), null);
 });
 
-test('4. Live DB: 9 open USD PIs total 339,355.88, HM000004/2627 delta is -11,475,000, and 0 USD customer receipt FX in period', async (t) => {
-  const dbUrl = process.env.SUPABASE_DB_URL;
-  if (!dbUrl) {
-    t.skip('SUPABASE_DB_URL not set');
-    return;
-  }
-  const client = new pg.Client({ connectionString: dbUrl });
+test('4. Live DB: 9 open USD PIs total 339,355.88, HM000004/2627 delta is -11,475,000, and 0 USD customer receipt FX in period', async () => {
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
   await client.connect();
   try {
     // Open USD PIs (unpaid balance > 0.01)

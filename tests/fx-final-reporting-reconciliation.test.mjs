@@ -167,15 +167,10 @@ test('1d. USD Bank Settlement Evidence & Missing/Reversed Journal Fail-Closed + 
   assert.equal(glSummary.totalNetAccountingFx, 510000);
 });
 
-test('2. Live Read-Only DB Reconciliation (runs only when READONLY_AUDIT_DB_URL is provided)', async (t) => {
-  if (!READONLY_DB_URL) {
-    t.skip('Skipping live DB audit: READONLY_AUDIT_DB_URL not set');
-    return;
-  }
-
-  const client = new Client({ connectionString: READONLY_DB_URL });
+import { createProdReadOnlyClient } from './helpers/localQaDb.mjs';
+test('2. Live Read-Only DB Reconciliation (DB-enforced read-only transaction)', async (t) => {
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
   await client.connect();
-  await client.query('SET default_transaction_read_only = on');
 
   try {
     await t.test('A. Posted GL Accounts 7300 & 4930 reconcile to exact A..G figures', async () => {

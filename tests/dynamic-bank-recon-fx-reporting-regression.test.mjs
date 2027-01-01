@@ -14,14 +14,10 @@ function sha256(input) {
   return crypto.createHash('sha256').update(input).digest('hex');
 }
 
+import { createProdReadOnlyClient } from './helpers/localQaDb.mjs';
 test('SAPJ Dynamic Bank Recon & FX Accounting Regression Suite', async (t) => {
-  if (!CONNECTION_STRING) {
-    t.skip('Skipping live DB suite: READONLY_AUDIT_DB_URL not set');
-    return;
-  }
-  const client = new Client({ connectionString: CONNECTION_STRING });
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
   await client.connect();
-  await client.query('SET default_transaction_read_only = on');
 
   try {
     // ── 1. IDR Bank Statement Import ─────────────────────────────────────────

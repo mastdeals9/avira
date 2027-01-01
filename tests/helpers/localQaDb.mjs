@@ -144,6 +144,53 @@ export function queryProdReadOnly(sql, { withFinanceReadClaim = false } = {}) {
   return parsed.rows || [];
 }
 
+function sqlLiteral(val) {
+  if (val === null || val === undefined) return 'NULL';
+  if (typeof val === 'boolean') return val ? 'true' : 'false';
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) throw new Error(`Invalid numeric SQL parameter: ${val}`);
+    return String(val);
+  }
+  if (Array.isArray(val)) {
+    return `ARRAY[${val.map(sqlLiteral).join(', ')}]`;
+  }
+  if (val instanceof Date) {
+    return `'${val.toISOString().replace(/'/g, "''")}'`;
+  }
+  if (typeof val === 'object') {
+    return `'${JSON.stringify(val).replace(/'/g, "''")}'::jsonb`;
+  }
+  return `'${String(val).replace(/'/g, "''")}'`;
+}
+
+/**
+ * Lightweight pg.Client-compatible wrapper strictly bound to DB-enforced read-only
+ * production queries (`BEGIN TRANSACTION READ ONLY; SET LOCAL transaction_read_only = on;`).
+ * Never allows writes, DDL, or mutating functions.
+ */
+export function createProdReadOnlyClient({ withFinanceReadClaim = true } = {}) {
+  return {
+    async connect() {},
+    async end() {},
+    async query(sql, params = []) {
+      const trimmed = String(sql).trim();
+      // Ignore transaction boilerplate when callers wrap read-only SELECTs in BEGIN/ROLLBACK
+      if (/^(BEGIN|COMMIT|ROLLBACK)(\s+TRANSACTION\s+READ\s+ONLY)?\s*;?$/i.test(trimmed)) {
+        return { rows: [], rowCount: 0 };
+      }
+      const interpolated = params.length
+        ? trimmed.replace(/\$(\d+)\b/g, (_, idx) => {
+            const i = Number(idx) - 1;
+            if (i < 0 || i >= params.length) throw new Error(`Missing SQL parameter $${idx}`);
+            return sqlLiteral(params[i]);
+          })
+        : trimmed;
+      const rows = queryProdReadOnly(interpolated, { withFinanceReadClaim });
+      return { rows, rowCount: rows.length };
+    },
+  };
+}
+
 /**
  * Execute a SQL block inside BEGIN ... ROLLBACK so local QA fixtures are never mutated.
  */

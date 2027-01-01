@@ -125,15 +125,11 @@ test('2. Automatic Reconciliation Checks: detect exact document, amount, and var
   assert.equal(fxEx[0].variance, 20000);
 });
 
-test('3. Live Read-Only Data Integrity Audit (runs only when READONLY_AUDIT_DB_URL is provided)', async (t) => {
-  if (!READONLY_DB_URL) {
-    t.skip('Skipping live integrity audit: READONLY_AUDIT_DB_URL not set');
-    return;
-  }
+import { createProdReadOnlyClient } from './helpers/localQaDb.mjs';
+test('3. Live Read-Only Data Integrity Audit (DB-enforced read-only transaction)', async () => {
   const ci = await loadCanonicalIntegrity();
-  const client = new Client({ connectionString: READONLY_DB_URL });
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
   await client.connect();
-  await client.query('SET default_transaction_read_only = on');
   try {
     const jeRes = await client.query(`
       SELECT jel.journal_entry_id, je.entry_number, jel.debit::numeric, jel.credit::numeric

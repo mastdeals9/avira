@@ -141,8 +141,9 @@ test('C & G. Date-range stability & redundant snapshot fetch removal in Canonica
 
 const dbUrl = process.env.SUPABASE_DB_URL;
 
-test('D, E, F & H. Live read-only audit: all 26 products, all 115 lines, returns, and 3-sheet Excel parity (2025-01-29..2026-11-29)', { skip: !dbUrl }, async () => {
-  const client = new pg.Client({ connectionString: dbUrl });
+import { createProdReadOnlyClient, createLocalPgClient } from './helpers/localQaDb.mjs';
+test('D, E, F & H. Live read-only audit: all 26 products, all 115 lines, returns, and 3-sheet Excel parity (2025-01-29..2026-11-29)', async () => {
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
   await client.connect();
   try {
     const { rows: [sRow] } = await client.query(
@@ -442,13 +443,8 @@ test('L. Async guard (deferred promises): failed batch request is caught cleanly
   assert.equal(isLoading, false);
 });
 
-test('M. Dynamic date-range & 20 Nov 2026 cutoff bridge: 1-20 Nov, Full Nov, 1 Jan-20 Nov, and 2025-01-29..2026-11-20', async (t) => {
-  const dbUrl = process.env.SUPABASE_DB_URL;
-  if (!dbUrl) {
-    t.skip('SUPABASE_DB_URL not set');
-    return;
-  }
-  const client = new pg.Client({ connectionString: dbUrl });
+test('M. Dynamic date-range & 20 Nov 2026 cutoff bridge: 1-20 Nov, Full Nov, 1 Jan-20 Nov, and 2025-01-29..2026-11-20', async () => {
+  const client = createProdReadOnlyClient({ withFinanceReadClaim: true });
   await client.connect();
   try {
     // 1. Cutoff 2025-01-29..2026-11-20: verify dynamic bridge & sales_expenses

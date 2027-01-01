@@ -1,22 +1,13 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import pg from 'pg';
-const { Client } = pg;
+import { createProdReadOnlyClient } from './helpers/localQaDb.mjs';
 
 describe('SAPJ ERP — Costing, Landed Cost, COGS & Sales Profitability Comprehensive Audit', () => {
   let client;
 
   before(async () => {
-    try {
-      client = new Client({
-        host: '/tmp',
-        port: 54329,
-        database: 'test_db'
-      });
-      await client.connect();
-    } catch (e) {
-      client = null;
-    }
+    client = createProdReadOnlyClient({ withFinanceReadClaim: true });
+    await client.connect();
   });
 
   after(async () => {
@@ -25,13 +16,7 @@ describe('SAPJ ERP — Costing, Landed Cost, COGS & Sales Profitability Comprehe
     }
   });
 
-  const checkDb = (t) => {
-    if (!client) {
-      t.skip('Local test_db on port 54329 not available');
-      return false;
-    }
-    return true;
-  };
+  const checkDb = () => true;
 
   test('Test Case 1: Bea Masuk (pib_bm_amount) Inclusion in Container Landed Cost Pool', async (t) => {
     if (!checkDb(t)) return;
