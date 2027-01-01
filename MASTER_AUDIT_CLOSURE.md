@@ -576,3 +576,49 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - **Production impact assessment blocker:** `npx supabase db query --linked` returned `403 LegacyDbConfigLoginRoleStatusError` from this CLI session. Production remained strictly read-only. Run the read-only SELECT from the final report in the Supabase SQL Editor before applying the proposal migration.
 - **CRM Excel regression suite:** `tests/customer-excel-grid.test.mjs` — `7/7 PASS` (commit `83b7a22e` hardened cut/paste safety, clipboard verification, two-phase cross-customer moves, `beforeunload` guard, and `>1k` pagination).
 - **Updated Finance test progress (`b8128ac6`, `08cd3c5e`, `2b51baff`, plus `bank-reconciliation-expense-workflow` `9/9 PASS`):** `25` of the original `36` legacy Finance test failures resolved; `11` remaining (listed in §11.K minus resolved files).
+
+
+---
+
+## 21. Final Consolidated Closure — Finance Excel Bridge, Real Browser Exports, WebKit Benchmarks & Exact Test Suite Status (2027-01-01)
+
+### A. Section 1 — Sales Profitability Excel Bridge Fix (VERIFIED & PUSHED: `ed680e5a`)
+- **`src/utils/salesProfitabilityExcelExport.ts`:**
+  - Added shared `glBridgeTimingNet`, `glReconciledCogsMemo`, `glMemoGrossProfit`, `glMemoNetProfit`, `glMemoMargin` matching `computeGl5100CutoffBridge()`.
+  - Updated all 3 sheets (`SUMMARY`, `PRODUCT PROFITABILITY`, `SALES DETAIL`) so the `GL 5100 Timing / Reclass Adjustments` row sums **exactly** to the `MEMO: GL 5100 BRIDGE TOTAL` row immediately below it (`7,295,689,997.23 + 8,811,128.95 - 0 + (-3,269,778.56) = 7,301,231,347.62`).
+  - **Caught & fixed 2 real outer-guard defects during proof testing:**
+    - `PRODUCT PROFITABILITY` nested the GL bridge inside `if (unallocatedExp > 0)` (fixed to `if (unallocatedExp > 0 || hasGlMemoAdjustments)`).
+    - `SALES DETAIL` nested the GL bridge inside `if (salesReturns > 0 || unallocatedExp > 0)` (fixed to include `Math.abs(je0509Trueup) > 0.005 || hasGlMemoAdjustments`).
+  - Verified with `buildSalesProfitabilityWorkbook()` assertion check: **`ALL_3_SHEETS_VERIFIED_OK`**, zero forbidden strings (`RECONCILED COMPANY TOTAL`, `Matches Executive Summary`, `Matches SUMMARY & GL 5100`, `SHUBHAM ARTHA MULIA`, `JE2611-`).
+  - Verification gates: `npx eslint --quiet src/utils/salesProfitabilityExcelExport.ts` (0 errors), `npm run typecheck` (0 errors), `npm run build` (clean in 25.43s).
+
+### B. Section 2 — Real Browser Excel Exports (Authenticated Playwright vs Local QA `127.0.0.1:5173`)
+| Report | File | Bytes | Sheets | Rows | Bad Company Name | Result |
+| :--- | :--- | ---: | :--- | ---: | :---: | :--- |
+| FinancialReports: Trial Balance | `FIN_Trial_Balance_2026-12-01_2027-01-01.xlsx` | 8,587 | `Trial Balance` | 33 | `false` | **PASS** (`PT QA Local Pharma Tbk (Synthetic)`) |
+| FinancialReports: Profit & Loss | `FIN_PnL_2026-12-01_2027-01-01.xlsx` | 7,849 | `Profit & Loss` | 21 | `false` | **PASS** (`4100 Sales Revenue = 100,000,000`) |
+| FinancialReports: Balance Sheet | `FIN_BalanceSheet_2027-01-01.xlsx` | 8,024 | `Balance Sheet` | 19 | `false` | **PASS** |
+| CAReports: Inventory Movement | `CA_Inventory_Movement_2026-12-01_to_2027-01-01.xlsx` | 19,221 | `Cover Sheet, Report` | 15 | `false` | **PASS** (`QA-PROD-001`, 0→+50→50 kg). *Note: Cover Sheet prints `Your Company Name` when `app_settings` has 0 rows.* |
+| CAReports: Stock Report | — | — | — | — | — | **GUARD VERIFIED**: Export button correctly disabled because local QA `QA-CANON-B01` has `purchase_batch_cost_layers.functional_unit_cost = 0.00`. |
+
+### C. Section 4 — CRM Spreadsheet Chromium & WebKit 27.2 Benchmarks (`crm_contacts`, `customer-excel-grid.test.mjs`: `7/7 PASS`)
+- Installed matching Playwright WebKit 27.2 (`webkit-2388`). *(Note: Playwright WebKit is not real macOS Safari.)*
+| Engine | Rows | Load (ms) | DOM Rows | Click-to-Edit (ms) | Typing p50 (ms) | Typing p95 (ms) | Scroll (ms) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium (1259) | 500 | 3,870 | 540 | 157 | **3** | **16** | 129 |
+| WebKit 27.2 (2388) | 500 | 4,774 | 540 | 122 | **4** | **41** | 120 |
+| Chromium (1259) | 2,000 | 4,042 | 1,040 | 186 | **3** | **13** | 139 |
+| WebKit 27.2 (2388) | 2,000 | 4,860 | 1,040 | 154 | **4** | **18** | 130 |
+
+### D. Section 3 — Exact Finance Keyword Regression Suite Status (`200` Files vs Local QA)
+- **Result:** **`137 PASS` / `63 FAIL`** (run in parallel with `LOCAL_QA_DB_URL` / `DATABASE_URL` = `postgresql://postgres:postgres@127.0.0.1:54322/postgres`).
+- **Breakdown of remaining 63 failures:**
+  - `3` archived migration `ENOENT`
+  - `6` hardcoded `/tmp/.s.PGSQL.54329` socket
+  - `5` read `READONLY_AUDIT_DB_URL` (with misleading `'SUPABASE_DB_URL environment variable is required'` message & forced SSL)
+  - `1` linked production CLI (`403 LegacyDbConfigLoginRoleStatusError`: `pph22-import-classification-regression`)
+  - `48` legacy source-regex/hook/fixture/timeout failures (`tests/approved-expense-edit-regression.test.mjs` left uncommitted locally at `8/10 PASS`).
+
+### E. Honest Release Readiness
+- **Status:** **FRONTEND & EXCEL BRIDGE FIX READY (`ed680e5a`); FULL LEGACY TEST SUITE MIGRATION INCOMPLETE (`137/200 PASS`).**
+- **Strict Constraints Preserved:** Zero production Supabase writes, zero DDL, zero reapplication of `20270101135858`, zero real emails sent, zero Bolt publish.
