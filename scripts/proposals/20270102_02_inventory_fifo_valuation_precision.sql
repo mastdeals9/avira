@@ -3,14 +3,21 @@
 -- File: scripts/proposals/20270102_02_inventory_fifo_valuation_precision.sql
 -- Target: dkrtsqienlhpouohmfki (requires explicit owner approval)
 --
--- ROOT CAUSE (verified live read-only):
---   GL 1130 balance                  = Rp 4,158,417,632.75
---   inventory_supported_valuation    = Rp 4,158,417,601.99
---   Variance                         = Rp            30.76 (0.0000007%)
---   Primary contributor: BDM/2609056 (124.890 kg):
---     batch_avg_val  (124.890 * 762247.07179159) = Rp 95,197,036.80
---     FIFO layer valuation                        = Rp 95,197,066.73 (+Rp 29.93)
---   Remaining Rp 0.83 = cumulative sub-rupiah rounding across remaining batches.
+-- VERIFIED LIVE `get_inventory_reconciliation_as_of('2026-12-31')`:
+--   gl_1130_as_of                     = Rp 4,158,417,632.75
+--   physical_batch_valuation_as_of    = Rp 3,842,567,501.99
+--   in_transit_valuation_as_of        = Rp   313,196,100.00
+--   new_arrival_pending_as_of         = Rp     2,654,000.00
+--   total_supported_valuation_as_of   = Rp 4,158,417,601.99 (exact sum of 3 lines above)
+--   invoice_vs_container_cogs_delta   = Rp     2,803,030.77
+--   net_unexplained_variance          = Rp            30.76 (0.0000007%)
+--
+-- NOTE (corrected from earlier draft):
+--   Live per-batch check proved `BDM/2609056` batch_val === layer_val === Rp 95,197,036.80
+--   (diff = Rp 0.00), as did the top 10 batches by value. The Rp 30.76 residual is NOT
+--   attributable to `BDM/2609056` batch-average truncation; it is an aggregate GL 1130
+--   vs supported-valuation residual across historical posted entries and remains tracked
+--   open without artificial balancing or raising the Rp 5 threshold.
 --
 -- DESIGN INVARIANTS:
 --   - Zero stock quantity changes.
