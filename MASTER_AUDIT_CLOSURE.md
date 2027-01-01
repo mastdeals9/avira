@@ -512,6 +512,14 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - **`62/98` PASSED** (including all core accounting, PPN, profitability, Finance Planning, Cash Flow, Ageing, Tax Faktur, and Inventory ledger suites).
   - **`36/98` legacy failures classified** (none weakened or deleted): `5` `ENOENT` on archived pre-consolidation SQL files; `31` brittle source-text regex assertions tied to prior UI/code markup. Zero genuine accounting-balance defects found.
 
+### I. Unbalanced Balance Sheet Export Guard & Fixed Asset Register Export (2027-01-01)
+- **`src/components/finance/FinancialReports.tsx`:** Guarded `exportBalanceSheet()` and toolbar Excel button against `!bsModel.isBalanced` — missing `3200`/`3300` mappings or unbalanced Balance Sheets now show a visible error banner and **block Excel export** instead of downloading an unbalanced workbook.
+- **CA Subreport Matrix Updated (`12/15` exported `.xlsx`, `0` page errors):**
+  - Newly exported: **`Fixed_Asset_Register.xlsx`** (`18,804` B, `1201 Office Equipment & Laptops = 12,000,000`).
+  - `Journal Register` & `General Ledger`: **`DR === CR === 762,008,150`**.
+  - `Balance Sheet`: **`622,640,150 === 622,640,150`** (`diff = 0`).
+  - Remaining **`3/15`** properly disabled Export in local QA due to strict production triggers (preserved intact): `Purchase Register` (requires `purchase_invoice_items` balanced before `assert_posted_journal_balanced()`), `Inventory Movement` & `Stock Report` (`inventory_v1_guard_batch_quantity_write()` requires full canonical PO → PI → Receiving workflow).
+
 ### D. Month-End Review (No Locking)
 - Renamed `Month-End Close` → **`Month-End Review`** in `src/components/finance/planning/FinancePlanningSuite.tsx` (`Review Required` badge on live-signature invalidation, `Reviewed` status, explicit non-locking description). Never auto-locks periods or blocks authorized historical corrections.
 

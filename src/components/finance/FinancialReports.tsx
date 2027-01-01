@@ -259,6 +259,12 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
   };
 
   const exportBalanceSheet = async () => {
+    if (!bsModel.isBalanced) {
+      setLoadError(
+        `Balance Sheet is out of balance by ${fmtAccounting(bsModel.balanceDifference, { currency: true, decimals: 2 })}. Check mandatory account mappings (e.g. 3200 Retained Earnings / 3300 Current Year Earnings) before exporting.`
+      );
+      return;
+    }
     const { buildBalanceSheetWorkbook, downloadWorkbook } = await import('../../utils/financialReportExcel');
     const wb = buildBalanceSheetWorkbook(bsModel, {
       companyName,
@@ -313,8 +319,13 @@ export function FinancialReports({ initialReport = 'trial_balance', onDrillDown 
         </button>
         <button
           onClick={reportType === 'trial_balance' ? exportTrialBalance : reportType === 'pnl' ? exportPnL : exportBalanceSheet}
-          disabled={loading || !!loadError}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 rounded text-white"
+          disabled={loading || !!loadError || (reportType === 'balance_sheet' && !bsModel.isBalanced)}
+          title={
+            reportType === 'balance_sheet' && !bsModel.isBalanced
+              ? 'Export blocked: Balance Sheet is out of balance (check 3200/3300 mappings)'
+              : undefined
+          }
+          className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed rounded text-white"
         >
           <Download className="w-3.5 h-3.5" /> Excel
         </button>
