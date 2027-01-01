@@ -925,3 +925,15 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - **`FAIL` (including skipped files): `41`** (`28` non-skip + `13` skipped)
 - **Build gates:** `npm run typecheck` (**0 errors**) | `npm run build` (**PASS**, `25.78s`).
 - **Release Decision:** **`READY TO PUBLISH`** from `origin/main` (zero unexplained live accounting differences; `tb_diff = 0.00`, `gl_cogs_variance = 0.00`, `return_cogs = 1,726,293.01` exact, P&L contra-revenue exact, PPh `20270101171445` exact). Pending SQL proposals & petty cash/BCA business-data confirmations remain strictly unexecuted pending owner/accountant approval.
+
+---
+
+## §33. Live Prod RPC Byte-for-Byte Verification & Complete 19-Module GL 1130 Tie-Out (2027-01-02)
+
+- **Live vs Local `private.get_sales_profitability_summary_impl_205419(date, date)`:**
+  - Verified byte-for-byte identical (`40,950` bytes, `prosecdef=true`, `search_path=public, pg_temp`).
+  - Line 106 on **production ALREADY contains** `AND je.source_module IN ('credit_note_cogs', 'credit_note_cogs_adjustment')` — **`20270102_01_return_cogs_certification_adjustment_awareness.sql` is NOT needed in production.**
+  - Therefore `return_cogs_allocation_mismatch_count = 3` in production is genuinely driven by the 3 sub-rupiah rounding residuals between `get_credit_note_item_fifo_cogs(cni.id)` and posted net GL `5100` (`CN-26-0001`: `+0.39`, `CN-26-0023`: `-0.09`, `CN-26-0024`: `-0.06`, net `+0.24`), all strictly above the unchanged `0.05` threshold.
+- **Complete GL `1130` Tie-Out Across All 19 `source_module` Values (`DIFF = 0.00`):**
+  - `purchase_invoice` (`+11,244,776,341.15`), `sales_invoice_cogs` (`-7,724,479,500.78`), `historical_inventory_bridge_neutralization` (`-4,059,330,637.70`), `historical_inventory_valuation` (`+4,059,330,637.70`), `finance_adjustment` (`+483,200,754.00`), `expenses` (`+324,616,462.00`), `historical_cogs_correction` (`-171,551,283.33`), `historical_cogs_final_correction` (`-169,763,905.65`), `historical_cogs_correction_reversal` (`+66,509,316.00`), `landed_cost_inventory_reclass` (`+65,145,684.62`), `historical_cogs_final_correction_fix` (`+55,523,893.00`), `sales_invoice_cogs_adjustment` (`-27,570,453.77`), `landed_cost_gl_reconciliation` (`-18,602,322.00`), `purchase_invoice_fx_correction` (`+11,475,000.00`), `import_cost_accrual` (`+10,589,878.00`), `cogs_landed_cost_trueup` (`+6,721,476.50`), `credit_note_cogs` (`+1,727,493.25`), `petty_cash_landed_cost_reclass` (`+100,000.00`), `credit_note_cogs_adjustment` (`-1,200.24`).
+  - **Exact Sum:** **`4,158,417,632.75`** === GL `1130` balance **`4,158,417,632.75`** (**`DIFF = 0.00`**).
