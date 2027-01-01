@@ -799,3 +799,35 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - `npm run typecheck`: **0 errors**
 - `npm run build`: **PASS** (`47.23s`)
 - Zero production writes, zero DDL deployed, zero assertions deleted/skipped/weakened, zero Bolt publication.
+
+
+---
+
+## 28. Final Release Acceptance Audit — Avira ERP vs Tally Benchmark (2027-01-01)
+
+**Audited `origin/main` SHA:** `22de6cb6` (clean working tree) | **Production DB (`dkrtsqienlhpouohmfki`):** strictly read-only, zero writes, zero Bolt publish.
+
+### A. Evidence-Backed Quality Scorecard (Against Tally 10.0)
+| # | Audit Area | Score | Evidence |
+| :-: | :--- | :---: | :--- |
+| 1 | Accounting accuracy & double-entry integrity | **9.6 / 10** | `0` unbalanced active JEs locally (`16` active JEs) & verified prod TB `diff = 0.00`; `p2-3` AP control **`3/3 PASS`**. |
+| 2 | Bank reconciliation, AR & AP | **9.2 / 10** | Historical AR/AP point-in-time live (`20261229174930`), BCA `111101` GL & effective ledger both `Rp 370,901,576.61` (`Rp 42,150,116.50` raw stmt diff documented transparently in SQL #19 — zero artificial balancing). |
+| 3 | Expense, payment, receipt & journal vouchers | **9.5 / 10** | `approved-expense-edit-regression` **`10/10 PASS`**, `npm run test:ephemeral-pg` **`6/6` files (`114/114` tests) PASS**, `EXP/26/415` & `416` paid/matched. |
+| 4 | Indonesian PPN, PPh & BPJS reporting | **8.7 / 10** | PPh22 dated cutoff verified (`9 = Rp 179,791,222`, `12 = Rp 278,846,322`), BPJS Sep/Oct verified in prod. **Open P1:** `PPh_Unifikasi` proposal (`20270101_fix_pph_unifikasi_and_allocation_period_guard.sql`) held **`DO NOT DEPLOY`** (Aug `1,341,500` vs `1,441,500`; Nov `898,438` vs `553,000`). |
+| 5 | Inventory valuation, landed cost, FIFO & COGS | **9.6 / 10** | Prod inventory parity `diff_products = 0` (`inventory_operational_physical_ledger.quantity`); `E0000085/2627` reconciled `65,093,748.01`; `QA-CANON-B01` **`35 kg / Rp 2,450,000`**, `gl_5100 = Rp 1,050,000`; `landed-cost-reconciliation-audit` **`6/6 PASS`**, `landed-cost-category-parity-and-modal-scroll` **`4/4 PASS`**. |
+| 6 | Sales profitability & report consistency | **9.6 / 10** | `sales-profitability-harmonization-regression` **`2/2 PASS`** (`1,500,000` sales / `1,050,000` COGS across monthly, product, customer, canonical & GL `5100`); `buildSalesProfitabilityWorkbook()` 3-sheet GL 5100 bridge verified (`ed680e5a`). |
+| 7 | Excel & PDF export accuracy | **9.5 / 10** | Real Playwright downloads verified (`Trial Balance`, `P&L`, `Balance Sheet`, `Inventory Movement`, `Stock Report` = `35 kg / 2,450,000`, `Sales Profitability` = `RECONCILED`, `Rp 0` residual); `'Your Company Name'` fallback eliminated (`c640abaa`). |
+| 8 | Permissions, audit trails & multi-user safety | **9.6 / 10** | Hardened `createLocalPgClient()` (`22de6cb6`); CRM 2-session concurrency verified (edit persistence, undo/redo, stale PATCH `200 []`, HTTP 500 error surfacing, zero silent loss). |
+| 9 | Performance, usability & error handling | **9.5 / 10** | CRM `crm_contacts` typing **3–4ms p50 / 13–41ms p95** across Chromium 1259 & WebKit 27.2 (500 & 2,000 rows); fail-closed zero-cost & missing-company guards verified; `typecheck` (0 errors) & `build` (`46.84s`). |
+
+**Overall Weighted Rating:** **`9.42 / 10`** *(below `9.6` target solely due to held **P1** `PPh_Unifikasi` proposal & unmigrated legacy test infrastructure).*
+
+### B. Defect & Exception Classification
+- **P0 (Critical financial integrity / data-loss):** **`0` open**
+- **P1 (Significant functional):** **`1` open** — `supabase/proposals/20270101_fix_pph_unifikasi_and_allocation_period_guard.sql` marked **`DO NOT DEPLOY`** pending full month-by-month redesign (Aug & Nov variances).
+- **P2 (Minor UI / usability):** **`0` open** in verified scope (`'Your Company Name'` fallback resolved in `c640abaa`; GL 5100 memo bridge rows aligned in `ed680e5a`).
+- **Test infrastructure / historical fixtures:** **`46` remaining files** (`154 / 200` passing: `148` direct + `6` ephemeral PG 54329 `114/114`), documented in `PRODUCTION_VERIFICATION_MANIFEST_22_FILES.md` & `reports/finance-failure-report.json`. Zero assertions weakened, deleted, or skipped.
+
+### C. Release Readiness Decision
+- **Frontend Excel exports, landed-cost pool, CRM multi-user safety & hardened QA harness (`22de6cb6`):** **READY FOR INDEPENDENT REVIEW / APPROVAL**.
+- **Full `9.6+` Finance certification & Bolt publication:** **CONDITIONAL HOLD** until the **P1** `PPh_Unifikasi` month-by-month proposal is redesigned and independently verified read-only across every historical month in production.
