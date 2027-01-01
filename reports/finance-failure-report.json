@@ -1,12 +1,13 @@
 {
-  "generatedAt": "2027-01-01T17:19:22.632Z",
-  "commit": "76defc8e",
+  "generatedAt": "2027-01-01T17:25:42.766Z",
   "total": 200,
-  "directPass": 149,
+  "staticCount": 118,
+  "dbCount": 76,
+  "ephemeralPgCount": 6,
+  "directPass": 151,
   "ephemeralPgPass": 6,
-  "effectivePass": 155,
-  "directFail": 51,
-  "unresolvedCount": 45,
+  "effectivePass": 157,
+  "unresolvedCount": 43,
   "failed": [
     {
       "file": "tests/accounting-integrity-and-recurrence-prevention.test.mjs",
@@ -35,23 +36,18 @@
     },
     {
       "file": "tests/bpjs-final-reconciliation.test.mjs",
-      "reason": "error: 'The server does not support SSL connections'",
+      "reason": "error: \"Cannot read properties of undefined (reading 'id')\"",
       "category": "unresolved"
     },
     {
       "file": "tests/bpjs-salary-expense-integration.test.mjs",
-      "reason": "error: 'The server does not support SSL connections'",
+      "reason": "error: '3 subtests failed'",
       "category": "unresolved"
     },
     {
       "file": "tests/canonical-integrity-reconciliation.test.mjs",
       "reason": "name: 'AssertionError'",
       "category": "unresolved"
-    },
-    {
-      "file": "tests/credit-note-complete-accounting-integration.test.mjs",
-      "reason": "error: 'test did not finish before its parent and was cancelled'",
-      "category": "ephemeral_pg_54329_passing_via_script"
     },
     {
       "file": "tests/credit-note-receivables-accounting-regression.test.mjs",
@@ -135,7 +131,7 @@
     },
     {
       "file": "tests/landed-cost-excel-reconciliation.test.mjs",
-      "reason": "terminated (SIGKILL)",
+      "reason": "name: 'AssertionError'",
       "category": "unresolved"
     },
     {
@@ -159,23 +155,13 @@
       "category": "unresolved"
     },
     {
-      "file": "tests/p2-1-bank-allocation-classification.test.mjs",
-      "reason": "error: 'deadlock detected'",
-      "category": "unresolved"
-    },
-    {
       "file": "tests/p2-2-inventory-reconciliation-and-receiving.test.mjs",
-      "reason": "terminated (SIGKILL)",
-      "category": "unresolved"
-    },
-    {
-      "file": "tests/p2-3-ap-control-reconciliation.test.mjs",
-      "reason": "terminated (SIGKILL)",
+      "reason": "error: 'must be owner of view inventory_gl_valuation_reconciliation'",
       "category": "unresolved"
     },
     {
       "file": "tests/payment-voucher-staff-foreign-key-regression.test.mjs",
-      "reason": "error: 'The server does not support SSL connections'",
+      "reason": "error: 'insert or update on table \"payment_vouchers\" violates foreign key constraint \"payment_vouchers_bank_account_id_fkey\"'",
       "category": "unresolved"
     },
     {
@@ -185,7 +171,7 @@
     },
     {
       "file": "tests/pib-subledger-reclassification-and-customs-payment.test.mjs",
-      "reason": "error: 'Fatal: Missing required COA account (2110, 111101, or 5200)'",
+      "reason": "error: 'insert or update on table \"journal_entry_lines\" violates foreign key constraint \"journal_entry_lines_supplier_id_fkey\"'",
       "category": "unresolved"
     },
     {
@@ -200,13 +186,8 @@
     },
     {
       "file": "tests/receipt-voucher-cancellation-and-reallocation-regression.test.mjs",
-      "reason": "terminated (SIGKILL)",
+      "reason": "error: 'Migration must set ON DELETE SET NULL on created_allocation_id'",
       "category": "unresolved"
-    },
-    {
-      "file": "tests/receipt-voucher-posting-and-gl-integration.test.mjs",
-      "reason": "error: 'test did not finish before its parent and was cancelled'",
-      "category": "ephemeral_pg_54329_passing_via_script"
     },
     {
       "file": "tests/sales-order-commercial-fx-integrity-regression.test.mjs",
@@ -219,24 +200,9 @@
       "category": "unresolved"
     },
     {
-      "file": "tests/sales-profitability-performance-optimization.test.mjs",
-      "reason": "error: 'test did not finish before its parent and was cancelled'",
-      "category": "ephemeral_pg_54329_passing_via_script"
-    },
-    {
-      "file": "tests/sales-profitability-unallocated-expenses-hotfix.test.mjs",
-      "reason": "error: 'test did not finish before its parent and was cancelled'",
-      "category": "ephemeral_pg_54329_passing_via_script"
-    },
-    {
       "file": "tests/sandi-salary-advance-petty-cash.test.mjs",
       "reason": "error: \"Cannot read properties of undefined (reading 'journal_entry_id')\"",
       "category": "unresolved"
-    },
-    {
-      "file": "tests/supplier-advance-and-multi-document-bank-reconciliation.test.mjs",
-      "reason": "error: 'test did not finish before its parent and was cancelled'",
-      "category": "ephemeral_pg_54329_passing_via_script"
     },
     {
       "file": "tests/supplier-payable-party-ledger-regression.test.mjs",
@@ -247,11 +213,6 @@
       "file": "tests/system-accounting-normalization-regression.test.mjs",
       "reason": "name: 'AssertionError'",
       "category": "unresolved"
-    },
-    {
-      "file": "tests/unified-party-settlement-and-vouchers.test.mjs",
-      "reason": "error: 'test did not finish before its parent and was cancelled'",
-      "category": "ephemeral_pg_54329_passing_via_script"
     },
     {
       "file": "tests/universal-document-bank.test.mjs",
