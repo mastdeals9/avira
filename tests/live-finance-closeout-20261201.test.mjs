@@ -5,7 +5,8 @@ import pg from 'pg';
 const dbUrl = process.env.DATABASE_URL || process.env.SUPABASE_DB_URL;
 
 test('Live Finance Closeout 2026-12-01: bank currency separation, marketing operating expense, and AP 2110 category breakdown', { skip: !dbUrl && 'DATABASE_URL/SUPABASE_DB_URL not set' }, async () => {
-  const client = new pg.Client({ connectionString: dbUrl, ssl: { rejectUnauthorized: false } });
+  const isLocal = /127\.0\.0\.1|localhost/.test(dbUrl || '');
+  const client = new pg.Client({ connectionString: dbUrl, ...(isLocal ? {} : { ssl: { rejectUnauthorized: false } }) });
   await client.connect();
   try {
     // 1. Bank subledger currency separation & AP 2110 category breakdown

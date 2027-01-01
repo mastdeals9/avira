@@ -20,8 +20,9 @@ test('1. ExpenseManager Payment section resolves Bank Transfer and Settled state
     expenseManagerSrc.includes("A/P Outstanding"),
     'Must have A/P Outstanding as conditional fallback when balance > 0'
   );
-  assert.ok(
-    expenseManagerSrc.includes("const bankAcc = viewingExpense.bank_accounts ?? bslLines[0]?.bank_accounts"),
+  assert.match(
+    expenseManagerSrc,
+    /viewingExpense\.bank_accounts\s*\?\?\s*bslLines\[0\]\?\.bank_accounts/,
     'Must resolve bank accounts from linked bank statement lines if viewingExpense.bank_accounts is null'
   );
   assert.ok(

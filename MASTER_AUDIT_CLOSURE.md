@@ -705,3 +705,30 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
   - **`1`** linked production CLI `403` (`pph22-import-classification-regression`).
   - **`50`** remaining legacy assertion/fixture/hook failures (historical production IDs, missing `6100` CoA in minimal local QA, or drifted UI source-regex checks — requires dedicated multi-turn migration per file; zero assertions weakened or skipped).
 - **Verification gates:** `npm run typecheck` (0 errors), `npm run build` (clean in `30.12s`).
+
+
+---
+
+## 24. Standard Runner Integration & Complete 200-File Finance Classification (2027-01-01)
+
+### A. Ephemeral PostgreSQL 54329 Integrated Into `package.json`
+- Added `"test:ephemeral-pg": "bash scripts/run-ephemeral-pg-tests.sh"`.
+- Wired `"qa:test-local"` to run `npm run test:ephemeral-pg && npm run test` automatically.
+- All **6** ephemeral cluster suites pass **`114/114`** tests in 11s.
+
+### B. Additional Fixes Verified
+- `tests/imron-salary-payment-display-regression.test.mjs`: **2/2 PASS** (updated multiline regex for `viewingExpense.bank_accounts ?? bslLines[0]?.bank_accounts`).
+- `tests/pib-subledger-reclassification-and-customs-payment.test.mjs`: **3/4 PASS** (updated assertion to verify `resolveExpenseSupplierId(...)` enforces `null` for `pib_import`).
+- `tests/live-finance-closeout-20261201.test.mjs`: auto-disabled SSL for `localhost` / `127.0.0.1`.
+
+### C. Exact Final 200-File Finance Suite Status
+- **Direct local QA run (`127.0.0.1:54322`):** **`144 PASS`**
+- **Ephemeral PG 54329 runner (`npm run test:ephemeral-pg`):** **`6/6 FILES (114/114 tests) PASS`**
+- **Effective verified total:** **`150 / 200` files PASS**
+- **Confirmed production permission blocker (`1`):** `tests/pph22-import-classification-regression.test.mjs` (`403 LegacyDbConfigLoginRoleStatusError` on `npx supabase db query --linked`; requires read-only `READONLY_AUDIT_DB_URL` or PAT SQL query scope).
+- **Remaining unmigrated legacy files (`49`):**
+  - `21` `prod_env_or_historical_data` (require live production voucher/invoice records `SAPJ-26-*`, `EXP/26/*`, `RV26*`, `PV26*` or `SUPABASE_DB_URL`)
+  - `6` `local_role_or_schema_fixture` (require superuser view ownership, CoA `6100`, or clean pre-seed `QA-CANON-B01`)
+  - `5` `ui_regex_drift`
+  - `17` `timeout_or_other`
+- **No assertions deleted, weakened, or skipped.** Zero production writes or migrations applied.

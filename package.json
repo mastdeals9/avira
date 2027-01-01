@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
     "test:targeted": "node scripts/targeted-test.mjs",
+    "test:ephemeral-pg": "bash scripts/run-ephemeral-pg-tests.sh",
     "test": "node --test tests/*.test.mjs",
     "verify": "npm run lint && npm run typecheck && npm run test:targeted && npm run build",
     "verify:ui": "playwright test",
@@ -28,7 +29,7 @@
     "reconcile:inventory": "node scripts/inventory-stock-reconciliation.mjs",
     "qa:assert-local": "node scripts/assert-local-qa-db.mjs",
     "qa:seed-local": "node scripts/assert-local-qa-db.mjs && psql \"$LOCAL_QA_DB_URL\" -v ON_ERROR_STOP=1 -f supabase/seed.local-qa.sql",
-    "qa:test-local": "node scripts/assert-local-qa-db.mjs && npm run test",
+    "qa:test-local": "node scripts/assert-local-qa-db.mjs && npm run test:ephemeral-pg && npm run test",
     "qa:e2e-local": "node scripts/assert-local-qa-db.mjs && npx playwright test"
   },
   "dependencies": {

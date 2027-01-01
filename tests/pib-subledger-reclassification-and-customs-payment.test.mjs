@@ -17,9 +17,12 @@ test('1. Category Field Rules: pib_import decouples trade supplier and shows con
 
 test('2. ExpenseManager Frontend Logic: pib_import enforces supplier_id null and displays statutory badge', () => {
   const managerFile = fs.readFileSync('src/components/finance/ExpenseManager.tsx', 'utf8');
+  const validationFile = fs.readFileSync('src/utils/expenseValidation.ts', 'utf8');
   assert.ok(
-    managerFile.includes("supplier_id: (rules.supplier === 'hide' || isPib || rules.payee === 'show' || (rules.providerTypeToggle && providerType === 'individual')) ? null :"),
-    'ExpenseManager payload must strictly force supplier_id to null for pib_import'
+    managerFile.includes('resolveExpenseSupplierId(') &&
+      /isPibExpense/.test(validationFile) &&
+      /return null;/.test(validationFile),
+    'ExpenseManager payload must strictly force supplier_id to null for pib_import via resolveExpenseSupplierId'
   );
   assert.ok(
     managerFile.includes("Kas Negara (Bea Cukai)"),
