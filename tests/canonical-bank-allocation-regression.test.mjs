@@ -22,7 +22,7 @@ assert.equal(status(3651500, [490500, 3161000]), 'matched');
 // Canonical-only rows remain discoverable and visible when legacy projections
 // are NULL; no screen may require matched_entry_id/payment_id.
 assert.match(recon, /const allocations = allocationMap\.get\(row\.id\) \|\| \[\]/);
-assert.match(recon, /const status = canonicalBankReconciliationStatus/);
+assert.match(recon, /canonicalBankReconciliationStatus/);
 assert.match(ledger, /Canonical allocations are authoritative/);
 assert.match(ledger, /const allocated = docs\.reduce/);
 

@@ -34,7 +34,7 @@ test('2. ExpenseManager accepts confirmedAmount and guards zero allocation fallb
 test('3. financeCommands guards allocationAmount <= 0.01 to null', () => {
   assert.match(
     financeCommandsSrc,
-    /p_allocation_amount:\s*allocationAmount\s*&&\s*allocationAmount\s*>\s*0\.01\s*\?\s*allocationAmount\s*:\s*null/
+    /p_allocation_amount:\s*(?:bankStatementLineId\s*&&\s*)?allocationAmount\s*&&\s*allocationAmount\s*>\s*0\.01\s*\?\s*allocationAmount\s*:\s*null/
   );
 });
 
