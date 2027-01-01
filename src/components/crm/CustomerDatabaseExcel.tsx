@@ -1,7 +1,27 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../contexts/AuthContext';
-import { Download, Upload, Trash2, Send, UserCheck, ChevronUp, ChevronDown, ChevronRight, ChevronsUpDown, Filter, X, Users, Mail, Phone, Archive, RotateCcw, ShieldAlert, CheckCircle2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Archive,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ChevronsUpDown,
+  Download,
+  Filter,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Save,
+  Send,
+  ShieldAlert,
+  Trash2,
+  Undo2,
+  Redo2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { Modal } from '../Modal';
 import { BulkEmailComposer } from './BulkEmailComposer';
 import { showToast } from '../ToastNotification';
@@ -14,41 +34,25 @@ import {
   deleteCustomerPermanent,
   CustomerDependencyReport,
 } from '../../services/crm/customerDeletionService';
+import {
+  CellCoord,
+  CellPatch,
+  CellRange,
+  UndoRedoStack,
+  computeBulkPastePatches,
+  computeVirtualWindow,
+  formatTsvClipboard,
+  groupPatchesByRowId,
+  isFieldEditable,
+  normalizeCellRange,
+  orderRowsByStableIds,
+  parseTsvClipboard,
+} from '../../utils/customerExcelGrid';
+import { ColumnDef, CustomerExcelRecord, CustomerExcelRow } from './CustomerExcelCell';
 
 interface SalesMember {
   id: string;
   name: string;
-}
-
-interface Customer {
-  id: string;
-  company_name: string;
-  contact_person: string | null;
-  designation: string | null;
-  email: string | null;
-  mobile: string | null;
-  landline: string | null;
-  phone: string | null;
-  country: string | null;
-  city: string | null;
-  address: string | null;
-  website: string | null;
-  customer_type: string | null;
-  notes: string | null;
-  is_active: boolean;
-  created_at: string;
-  created_by?: string | null;
-  created_by_name?: string | null;
-  updated_at?: string | null;
-  updated_by?: string | null;
-  updated_by_name?: string | null;
-  assigned_sales?: string | null;
-  assigned_sales_ids?: string[];
-}
-
-interface EditingCell {
-  rowId: string;
-  field: string;
 }
 
 type SortDir = 'asc' | 'desc' | null;
@@ -70,6 +74,60 @@ function normalizeForSearch(text: string): string {
   return s;
 }
 
+const COLUMNS: ColumnDef[] = [
+  { key: 'company_name', label: 'Company Name' },
+  { key: 'status', label: 'Status' },
+  { key: 'customer_type', label: 'Type' },
+  { key: 'city', label: 'City' },
+  { key: 'contact_person', label: 'Contact Person' },
+  { key: 'designation', label: 'Designation' },
+  { key: 'email', label: 'Email' },
+  { key: 'mobile', label: 'Mobile / WhatsApp' },
+  { key: 'landline', label: 'Landline' },
+  { key: 'phone', label: 'Phone' },
+  { key: 'assigned_sales', label: 'Sales Person' },
+  { key: 'updated_at', label: 'Last Updated' },
+  { key: 'updated_by_name', label: 'Updated By' },
+  { key: 'created_at', label: 'Created Date' },
+  { key: 'created_by_name', label: 'Created By' },
+  { key: 'notes', label: 'Notes' },
+  { key: 'country', label: 'Country' },
+  { key: 'address', label: 'Address' },
+  { key: 'website', label: 'Website' },
+  { key: 'actions', label: 'Actions' },
+];
+
+const COL_KEYS = COLUMNS.map((c) => c.key);
+
+const ROW_HEIGHT = 32;
+const EXPANDED_ROW_EXTRA = 112;
+const VIRTUAL_OVERSCAN = 12;
+
+const formatDate = (dateString?: string | null) => {
+  if (!dateString) return '—';
+  const date = new Date(dateString);
+  if (isNaN(date.getTime())) return '—';
+  return `${String(date.getDate()).padStart(2, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${date.getFullYear()}`;
+};
+
+const formatDateTime = (dateString?: string | null) => {
+  if (!dateString) return '—';
+  const date = new Date(dateString);
+  if (isNaN(date.getTime())) return '—';
+  return `${String(date.getDate()).padStart(2, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${date.getFullYear()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+};
+
+const getColValue = (c: CustomerExcelRecord, key: string): string => {
+  if (key === 'status') return c.is_active !== false ? 'Active' : 'Archived';
+  if (key === 'created_at') return formatDate(c.created_at);
+  if (key === 'created_by_name') return c.created_by_name || '';
+  if (key === 'updated_at') return c.updated_at ? formatDateTime(c.updated_at) : '';
+  if (key === 'updated_by_name') return c.updated_by_name || '';
+  if (key === 'assigned_sales') return c.assigned_sales || '';
+  if (key === 'actions') return '';
+  return (c[key as keyof CustomerExcelRecord] as string) || '';
+};
+
 export interface CustomerDatabaseExcelProps {
   externalSearch?: string;
   hideToolbarSearchAndAdd?: boolean;
@@ -81,10 +139,16 @@ export function CustomerDatabaseExcel({
   refreshTrigger,
 }: CustomerDatabaseExcelProps = {}) {
   const { profile } = useAuth();
-  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customers, setCustomers] = useState<CustomerExcelRecord[]>([]);
+  const customersRef = useRef<CustomerExcelRecord[]>([]);
+  customersRef.current = customers;
+
+  // Stable displayed ID order: NEVER changes on ordinary cell edits.
+  const [stableOrderIds, setStableOrderIds] = useState<string[]>([]);
+  // Keep rows visible while user is editing them even if filter no longer matches.
+  const [pinnedRowIds, setPinnedRowIds] = useState<Set<string>>(new Set());
+
   const [loading, setLoading] = useState(true);
-  const [editingCell, setEditingCell] = useState<EditingCell | null>(null);
-  const [editValue, setEditValue] = useState('');
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [statusFilter, setStatusFilter] = useState<'active' | 'archived' | 'all'>('active');
   const [deleting, setDeleting] = useState(false);
@@ -93,8 +157,11 @@ export function CustomerDatabaseExcel({
     safeToDelete: Array<{ id: string; company_name: string }>;
   } | null>(null);
   const [bulkEmailModalOpen, setBulkEmailModalOpen] = useState(false);
-  const [sortCol, setSortCol] = useState<string | null>('updated_at');
-  const [sortDir, setSortDir] = useState<SortDir>('desc');
+
+  // Default to company_name ASC (never auto-resort by updated_at during edits!)
+  const [sortCol, setSortCol] = useState<string | null>('company_name');
+  const [sortDir, setSortDir] = useState<SortDir>('asc');
+
   const [columnFilters, setColumnFilters] = useState<Record<string, ColumnFilter>>({});
   const [openFilterCol, setOpenFilterCol] = useState<string | null>(null);
   const [tempFilterSearch, setTempFilterSearch] = useState('');
@@ -126,217 +193,924 @@ export function CustomerDatabaseExcel({
   const [salesMembers, setSalesMembers] = useState<SalesMember[]>([]);
   const [assignModal, setAssignModal] = useState<{ contactId: string; contactName: string } | null>(null);
   const [selectedSalesMember, setSelectedSalesMember] = useState('');
-  const tableRef = useRef<HTMLDivElement>(null);
+
+  // Excel selection & isolated editor state
+  const [activeCell, setActiveCell] = useState<CellCoord | null>(null);
+  const [selectionRange, setSelectionRange] = useState<CellRange | null>(null);
+  const [editingCell, setEditingCell] = useState<CellCoord | null>(null);
+  const [editorSeedValue, setEditorSeedValue] = useState('');
+  const draggingRef = useRef(false);
+
+  // Internal clipboard marker so Cmd/Ctrl+X -> Cmd/Ctrl+V executes atomically
+  const internalCutRef = useRef<CellPatch[] | null>(null);
+
+  // Undo/Redo stack
+  const undoStackRef = useRef(new UndoRedoStack(100));
+  const [undoMeta, setUndoMeta] = useState({ canUndo: false, canRedo: false });
+
+  // Optimistic background save queue (serialized per customer ID)
+  const pendingPatchesRef = useRef<Map<string, Record<string, string | null>>>(new Map());
+  const inFlightRowsRef = useRef<Set<string>>(new Set());
+  const expectedUpdatedAtRef = useRef<Map<string, string | null>>(new Map());
+  const failedPatchesRef = useRef<Map<string, Record<string, string | null>>>(new Map());
+  const flushTimerRef = useRef<number | null>(null);
+  const [dirtyCellsVersion, setDirtyCellsVersion] = useState(0);
+  const [saveState, setSaveState] = useState<{
+    savingCount: number;
+    unsavedCount: number;
+    failedCount: number;
+    conflictCount: number;
+  }>({ savingCount: 0, unsavedCount: 0, failedCount: 0, conflictCount: 0 });
+
+  // Virtualizer scroll tracking
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
   const filterRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const rootRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    loadCustomers();
-    loadSalesMembers();
-  }, [refreshTrigger]);
+  const syncSaveState = useCallback(() => {
+    setSaveState({
+      savingCount: inFlightRowsRef.current.size,
+      unsavedCount: pendingPatchesRef.current.size,
+      failedCount: failedPatchesRef.current.size,
+      conflictCount: saveState.conflictCount,
+    });
+    setDirtyCellsVersion((v) => v + 1);
+  }, [saveState.conflictCount]);
 
-  useEffect(() => {
-    if (resizing) {
-      const handleMouseMove = (e: MouseEvent) => {
-        const diff = e.clientX - resizing.startX;
-        const newWidth = Math.max(80, resizing.startWidth + diff);
-        setColumnWidths(prev => ({ ...prev, [resizing.column]: newWidth }));
-      };
-      const handleMouseUp = () => setResizing(null);
-      document.addEventListener('mousemove', handleMouseMove);
-      document.addEventListener('mouseup', handleMouseUp);
-      return () => {
-        document.removeEventListener('mousemove', handleMouseMove);
-        document.removeEventListener('mouseup', handleMouseUp);
-      };
-    }
-  }, [resizing]);
-
-  useEffect(() => {
-    if (!openFilterCol) return;
-    const handleClick = (e: MouseEvent) => {
-      const ref = filterRefs.current[openFilterCol];
-      if (ref && !ref.contains(e.target as Node)) {
-        setOpenFilterCol(null);
+  const sortCustomerList = useCallback((list: CustomerExcelRecord[], col: string | null, dir: SortDir) => {
+    const copy = [...list];
+    if (!col || !dir) return copy;
+    copy.sort((a, b) => {
+      if (col === 'updated_at' || col === 'created_at') {
+        const at = a[col] ? new Date(a[col] as string).getTime() : 0;
+        const bt = b[col] ? new Date(b[col] as string).getTime() : 0;
+        return dir === 'asc' ? at - bt : bt - at;
       }
-    };
-    document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
-  }, [openFilterCol]);
+      const av = getColValue(a, col).toLowerCase();
+      const bv = getColValue(b, col).toLowerCase();
+      const cmp = av.localeCompare(bv, undefined, { numeric: true });
+      return dir === 'asc' ? cmp : -cmp;
+    });
+    return copy;
+  }, []);
 
-  const loadCustomers = async () => {
+  const loadCustomers = useCallback(async () => {
     try {
       const [contactsRes, assignmentsRes, userMap] = await Promise.all([
         supabase.from('crm_contacts').select('*').order('company_name'),
-        supabase.from('customer_assignments')
+        supabase
+          .from('customer_assignments')
           .select('crm_contact_id, sales_member_id, sales_team_members(name)')
           .eq('is_active', true)
           .not('crm_contact_id', 'is', null),
         getUserDisplayMap(),
       ]);
-
       if (contactsRes.error) throw contactsRes.error;
 
       const assignmentMap: Record<string, { names: string[]; ids: string[] }> = {};
       (assignmentsRes.data || []).forEach((a: any) => {
         if (a.crm_contact_id && a.sales_team_members?.name) {
-          if (!assignmentMap[a.crm_contact_id]) {
-            assignmentMap[a.crm_contact_id] = { names: [], ids: [] };
-          }
+          if (!assignmentMap[a.crm_contact_id]) assignmentMap[a.crm_contact_id] = { names: [], ids: [] };
           assignmentMap[a.crm_contact_id].names.push(a.sales_team_members.name);
           assignmentMap[a.crm_contact_id].ids.push(a.sales_member_id);
         }
       });
 
-      const enriched = (contactsRes.data || []).map((c: any) => ({
-        ...c,
-        assigned_sales: assignmentMap[c.id]?.names.join(', ') || null,
-        assigned_sales_ids: assignmentMap[c.id]?.ids || [],
-        created_by_name: resolveUserDisplayName(c.created_by, userMap),
-        updated_by_name: resolveUserDisplayName(c.updated_by, userMap),
-      }));
+      const enriched: CustomerExcelRecord[] = (contactsRes.data || []).map((c: any) => {
+        expectedUpdatedAtRef.current.set(c.id, c.updated_at || null);
+        return {
+          ...c,
+          assigned_sales: assignmentMap[c.id]?.names.join(', ') || null,
+          assigned_sales_ids: assignmentMap[c.id]?.ids || [],
+          created_by_name: resolveUserDisplayName(c.created_by, userMap),
+          updated_by_name: resolveUserDisplayName(c.updated_by, userMap),
+        };
+      });
 
-      setCustomers(enriched);
+      const sorted = sortCustomerList(enriched, sortCol, sortDir);
+      setCustomers(sorted);
+      setStableOrderIds(sorted.map((c) => c.id));
+      setPinnedRowIds(new Set());
+      setSaveState((prev) => ({ ...prev, conflictCount: 0 }));
     } catch (error) {
       console.error('Error loading customers:', error);
+      showToast({ type: 'error', title: 'Load Error', message: 'Failed to load customers' });
     } finally {
       setLoading(false);
     }
-  };
+  }, [sortCol, sortDir, sortCustomerList]);
 
-  const loadSalesMembers = async () => {
+  const loadSalesMembers = useCallback(async () => {
     const { data } = await supabase
       .from('sales_team_members')
       .select('id, name')
       .eq('is_active', true)
       .order('name');
     setSalesMembers(data || []);
-  };
+  }, []);
+
+  useEffect(() => {
+    void loadCustomers();
+    void loadSalesMembers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshTrigger]);
+
+  // Measure scroll viewport height reliably
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const measure = () => setViewportHeight(el.clientHeight || 600);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [loading]);
+
+  // Stop drag selection on mouseup anywhere
+  useEffect(() => {
+    const onUp = () => {
+      draggingRef.current = false;
+    };
+    window.addEventListener('mouseup', onUp);
+    return () => window.removeEventListener('mouseup', onUp);
+  }, []);
+
+  // Column resize listener
+  useEffect(() => {
+    if (!resizing) return;
+    const onMove = (e: MouseEvent) => {
+      const diff = e.clientX - resizing.startX;
+      setColumnWidths((prev) => ({ ...prev, [resizing.column]: Math.max(80, resizing.startWidth + diff) }));
+    };
+    const onUp = () => setResizing(null);
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    return () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+  }, [resizing]);
+
+  // Close column filter dropdown on outside click
+  useEffect(() => {
+    if (!openFilterCol) return;
+    const handleClick = (e: MouseEvent) => {
+      const ref = filterRefs.current[openFilterCol];
+      if (ref && !ref.contains(e.target as Node)) setOpenFilterCol(null);
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, [openFilterCol]);
+
+  // Status counts (memoized)
+  const statusCounts = useMemo(() => {
+    let active = 0;
+    let archived = 0;
+    for (const c of customers) {
+      if (c.is_active !== false) active++;
+      else archived++;
+    }
+    return { active, archived, all: customers.length };
+  }, [customers]);
+
+  // Memoized column unique values (computed only for currently open filter dropdown!)
+  const openFilterUniqueValues = useMemo(() => {
+    if (!openFilterCol) return [];
+    const set = new Set<string>();
+    for (const c of customers) {
+      const v = getColValue(c, openFilterCol);
+      if (v) set.add(v);
+    }
+    return Array.from(set).sort();
+  }, [openFilterCol, customers]);
+
+  // Memoized stable-order filtered rows (NEVER jumps when a cell is edited!)
+  const filteredCustomers = useMemo(() => {
+    const ordered = orderRowsByStableIds(customers, stableOrderIds);
+    const activeSearch = (externalSearch || '').trim();
+    const norm = activeSearch ? normalizeForSearch(activeSearch) : '';
+    const activeColFilters = Object.entries(columnFilters).filter(([, f]) => f.values.size > 0);
+
+    return ordered.filter((c) => {
+      // Keep rows actively edited visible even if edited field no longer matches filter
+      if (pinnedRowIds.has(c.id)) return true;
+
+      if (statusFilter === 'active' && c.is_active === false) return false;
+      if (statusFilter === 'archived' && c.is_active !== false) return false;
+
+      if (norm) {
+        const matched =
+          normalizeForSearch(c.company_name || '').includes(norm) ||
+          Boolean(c.contact_person?.toLowerCase().includes(norm)) ||
+          Boolean(c.email?.toLowerCase().includes(norm)) ||
+          Boolean(c.phone?.includes(norm) || c.mobile?.includes(norm) || c.landline?.includes(norm)) ||
+          Boolean(c.city?.toLowerCase().includes(norm)) ||
+          Boolean(c.assigned_sales?.toLowerCase().includes(norm)) ||
+          Boolean(c.created_by_name?.toLowerCase().includes(norm)) ||
+          Boolean(c.updated_by_name?.toLowerCase().includes(norm));
+        if (!matched) return false;
+      }
+
+      for (const [key, filter] of activeColFilters) {
+        if (!filter.values.has(getColValue(c, key))) return false;
+      }
+      return true;
+    });
+  }, [customers, stableOrderIds, statusFilter, externalSearch, columnFilters, pinnedRowIds]);
+
+  const filteredRef = useRef<CustomerExcelRecord[]>([]);
+  filteredRef.current = filteredCustomers;
+
+  // Virtual window computation (supports expanded multi-contact sub-rows)
+  const virtualWindow = useMemo(
+    () =>
+      computeVirtualWindow({
+        rowCount: filteredCustomers.length,
+        scrollTop,
+        viewportHeight,
+        overscan: VIRTUAL_OVERSCAN,
+        getRowHeight: (i) =>
+          expandedContactRows.has(filteredCustomers[i]?.id)
+            ? ROW_HEIGHT + EXPANDED_ROW_EXTRA
+            : ROW_HEIGHT,
+      }),
+    [filteredCustomers, scrollTop, viewportHeight, expandedContactRows],
+  );
+
+  // Per-customer serialized background save flush
+  const flushSaveQueue = useCallback(async (onlyRetryFailed = false) => {
+    if (onlyRetryFailed) {
+      failedPatchesRef.current.forEach((patch, rowId) => {
+        const existing = pendingPatchesRef.current.get(rowId) || {};
+        pendingPatchesRef.current.set(rowId, { ...existing, ...patch });
+      });
+      failedPatchesRef.current.clear();
+    }
+
+    const rowIds = Array.from(pendingPatchesRef.current.keys());
+    if (rowIds.length === 0) {
+      syncSaveState();
+      return;
+    }
+
+    const actorId = profile?.id || null;
+    const actorName = profile ? formatUserDisplay(profile) : 'You';
+
+    await Promise.all(
+      rowIds.map(async (rowId) => {
+        if (inFlightRowsRef.current.has(rowId)) return;
+        const patchObj = pendingPatchesRef.current.get(rowId);
+        if (!patchObj || Object.keys(patchObj).length === 0) {
+          pendingPatchesRef.current.delete(rowId);
+          return;
+        }
+
+        // Pull patch out of pending queue atomically before network round-trip
+        pendingPatchesRef.current.delete(rowId);
+        inFlightRowsRef.current.add(rowId);
+        setSaveState({
+          savingCount: inFlightRowsRef.current.size,
+          unsavedCount: pendingPatchesRef.current.size,
+          failedCount: failedPatchesRef.current.size,
+          conflictCount: 0,
+        });
+        setDirtyCellsVersion((v) => v + 1);
+
+        try {
+          const row = customersRef.current.find((c) => c.id === rowId);
+          const now = new Date().toISOString();
+
+          if (row?._isNew) {
+            if (!patchObj.company_name && !row.company_name?.trim()) {
+              // Keep draft local until company name is entered
+              pendingPatchesRef.current.set(rowId, patchObj);
+              return;
+            }
+            const insertPayload = {
+              company_name: (patchObj.company_name ?? row.company_name).trim(),
+              contact_person: patchObj.contact_person ?? row.contact_person,
+              designation: patchObj.designation ?? row.designation,
+              email: patchObj.email ?? row.email,
+              mobile: patchObj.mobile ?? row.mobile,
+              landline: patchObj.landline ?? row.landline,
+              phone: patchObj.phone ?? row.phone,
+              country: patchObj.country ?? row.country,
+              city: patchObj.city ?? row.city,
+              address: patchObj.address ?? row.address,
+              website: patchObj.website ?? row.website,
+              customer_type: patchObj.customer_type ?? row.customer_type,
+              notes: patchObj.notes ?? row.notes,
+              is_active: true,
+              created_by: actorId,
+              updated_by: actorId,
+              updated_at: now,
+            };
+            const { data: inserted, error } = await supabase
+              .from('crm_contacts')
+              .insert(insertPayload)
+              .select('*')
+              .single();
+            if (error) throw error;
+            expectedUpdatedAtRef.current.set(inserted.id, inserted.updated_at || now);
+            setCustomers((prev) =>
+              prev.map((c) =>
+                c.id === rowId
+                  ? {
+                      ...c,
+                      ...inserted,
+                      _isNew: false,
+                      created_by_name: actorName,
+                      updated_by_name: actorName,
+                    }
+                  : c,
+              ),
+            );
+            setStableOrderIds((prev) => prev.map((id) => (id === rowId ? inserted.id : id)));
+            setPinnedRowIds((prev) => {
+              if (!prev.has(rowId)) return prev;
+              const next = new Set(prev);
+              next.delete(rowId);
+              next.add(inserted.id);
+              return next;
+            });
+          } else {
+            const expectedAt = expectedUpdatedAtRef.current.get(rowId);
+            let query = supabase
+              .from('crm_contacts')
+              .update({
+                ...patchObj,
+                updated_at: now,
+                updated_by: actorId,
+              })
+              .eq('id', rowId);
+            if (expectedAt) {
+              query = query.eq('updated_at', expectedAt);
+            }
+            const { data: updatedRows, error } = await query.select('id, updated_at');
+            if (error) throw error;
+
+            if (!updatedRows || updatedRows.length === 0) {
+              // Concurrent modification detected — do NOT silently overwrite!
+              failedPatchesRef.current.set(rowId, {
+                ...(failedPatchesRef.current.get(rowId) || {}),
+                ...patchObj,
+              });
+              setSaveState((prev) => ({ ...prev, conflictCount: prev.conflictCount + 1 }));
+              showToast({
+                type: 'warning',
+                title: 'Concurrent Edit Detected',
+                message: 'Another user updated this customer. Click Refresh before retrying to avoid overwriting their changes.',
+              });
+              return;
+            }
+
+            const serverUpdatedAt = updatedRows[0].updated_at || now;
+            expectedUpdatedAtRef.current.set(rowId, serverUpdatedAt);
+            failedPatchesRef.current.delete(rowId);
+            setCustomers((prev) =>
+              prev.map((c) =>
+                c.id === rowId
+                  ? { ...c, updated_at: serverUpdatedAt, updated_by: actorId, updated_by_name: actorName }
+                  : c,
+              ),
+            );
+          }
+        } catch (err: any) {
+          console.error('Background customer save failed:', err);
+          failedPatchesRef.current.set(rowId, {
+            ...(failedPatchesRef.current.get(rowId) || {}),
+            ...patchObj,
+          });
+          showToast({
+            type: 'error',
+            title: 'Save Failed',
+            message: err?.message || 'Unsaved changes preserved locally. Click Retry.',
+          });
+        } finally {
+          inFlightRowsRef.current.delete(rowId);
+          setSaveState((prev) => ({
+            ...prev,
+            savingCount: inFlightRowsRef.current.size,
+            unsavedCount: pendingPatchesRef.current.size,
+            failedCount: failedPatchesRef.current.size,
+          }));
+          setDirtyCellsVersion((v) => v + 1);
+          // If more edits arrived while this row was in-flight, flush next serialized batch
+          if (pendingPatchesRef.current.has(rowId)) {
+            window.setTimeout(() => void flushSaveQueue(false), 60);
+          }
+        }
+      }),
+    );
+  }, [profile, syncSaveState]);
+
+  const enqueuePatches = useCallback(
+    (patches: CellPatch[], recordUndo = true, undoLabel = 'Edit') => {
+      if (!patches.length) return;
+      const grouped = groupPatchesByRowId(patches);
+      if (grouped.size === 0) return;
+
+      if (recordUndo) {
+        undoStackRef.current.push({ label: undoLabel, patches });
+        setUndoMeta({
+          canUndo: undoStackRef.current.canUndo(),
+          canRedo: undoStackRef.current.canRedo(),
+        });
+      }
+
+      // Pin edited rows so active filter changes don't hide them mid-work
+      setPinnedRowIds((prev) => {
+        const next = new Set(prev);
+        grouped.forEach((_, id) => next.add(id));
+        return next;
+      });
+
+      // Optimistic local state update (row order UNTOUCHED!)
+      setCustomers((prev) =>
+        prev.map((c) => {
+          const obj = grouped.get(c.id);
+          return obj ? { ...c, ...obj } : c;
+        }),
+      );
+
+      // Coalesce into background save queue per customer
+      grouped.forEach((obj, rowId) => {
+        const existing = pendingPatchesRef.current.get(rowId) || {};
+        pendingPatchesRef.current.set(rowId, { ...existing, ...obj });
+      });
+
+      setSaveState((prev) => ({
+        ...prev,
+        unsavedCount: pendingPatchesRef.current.size,
+      }));
+      setDirtyCellsVersion((v) => v + 1);
+
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+      }
+      flushTimerRef.current = window.setTimeout(() => {
+        flushTimerRef.current = null;
+        void flushSaveQueue(false);
+      }, 80);
+    },
+    [flushSaveQueue],
+  );
+
+  // Move active cell and keep it scrolled into view without full rerenders
+  const moveActiveCell = useCallback((rowIdx: number, colIdx: number, extend = false) => {
+    const maxRow = filteredRef.current.length - 1;
+    const maxCol = COL_KEYS.length - 1;
+    if (maxRow < 0) return;
+    const clampedRow = Math.max(0, Math.min(maxRow, rowIdx));
+    const clampedCol = Math.max(0, Math.min(maxCol, colIdx));
+    const next = { rowIndex: clampedRow, colIndex: clampedCol };
+    setActiveCell(next);
+    setSelectionRange((prev) =>
+      extend && prev ? { start: prev.start, end: next } : { start: next, end: next },
+    );
+
+    const sc = scrollContainerRef.current;
+    if (sc) {
+      const approxTop = clampedRow * ROW_HEIGHT;
+      const approxBottom = approxTop + ROW_HEIGHT;
+      if (approxTop < sc.scrollTop) sc.scrollTop = approxTop;
+      else if (approxBottom > sc.scrollTop + sc.clientHeight - 36) {
+        sc.scrollTop = approxBottom - sc.clientHeight + 36;
+      }
+    }
+  }, []);
+
+  const handleCommitEdit = useCallback(
+    (
+      rowId: string,
+      field: string,
+      rawNext: string,
+      move?: 'down' | 'up' | 'right' | 'left',
+    ) => {
+      const row = customersRef.current.find((c) => c.id === rowId);
+      const prevValue = row ? ((row[field as keyof CustomerExcelRecord] as string) ?? null) : null;
+      const nextValue = rawNext === '' ? null : rawNext;
+
+      // Clear editing state synchronously BEFORE background save finishes
+      setEditingCell((cur) => {
+        if (!cur) return null;
+        const curRow = filteredRef.current[cur.rowIndex];
+        return curRow?.id === rowId && COL_KEYS[cur.colIndex] === field ? null : cur;
+      });
+      setEditorSeedValue('');
+
+      if ((prevValue ?? null) !== (nextValue ?? null)) {
+        enqueuePatches([{ rowId, field, prevValue, nextValue }], true, `Edit ${field}`);
+      }
+
+      if (move) {
+        const curRowIdx = filteredRef.current.findIndex((r) => r.id === rowId);
+        const curColIdx = COL_KEYS.indexOf(field);
+        if (curRowIdx >= 0 && curColIdx >= 0) {
+          if (move === 'down') moveActiveCell(curRowIdx + 1, curColIdx);
+          else if (move === 'up') moveActiveCell(curRowIdx - 1, curColIdx);
+          else if (move === 'right') moveActiveCell(curRowIdx, curColIdx + 1);
+          else if (move === 'left') moveActiveCell(curRowIdx, curColIdx - 1);
+        }
+      }
+      rootRef.current?.focus();
+    },
+    [enqueuePatches, moveActiveCell],
+  );
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingCell(null);
+    setEditorSeedValue('');
+    rootRef.current?.focus();
+  }, []);
+
+  const handleCellMouseDown = useCallback((rowIndex: number, colIndex: number, e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    if (e.shiftKey && activeCell) {
+      setSelectionRange({ start: activeCell, end: { rowIndex, colIndex } });
+    } else {
+      setActiveCell({ rowIndex, colIndex });
+      setSelectionRange({ start: { rowIndex, colIndex }, end: { rowIndex, colIndex } });
+      draggingRef.current = true;
+    }
+    setEditingCell(null);
+    rootRef.current?.focus();
+  }, [activeCell]);
+
+  const handleCellMouseEnter = useCallback((rowIndex: number, colIndex: number) => {
+    if (!draggingRef.current) return;
+    setSelectionRange((prev) => (prev ? { start: prev.start, end: { rowIndex, colIndex } } : null));
+  }, []);
+
+  const handleCellDoubleClick = useCallback((rowIndex: number, colIndex: number) => {
+    const field = COL_KEYS[colIndex];
+    if (!isFieldEditable(field)) return;
+    const row = filteredRef.current[rowIndex];
+    if (!row) return;
+    setActiveCell({ rowIndex, colIndex });
+    setEditingCell({ rowIndex, colIndex });
+    setEditorSeedValue((row[field as keyof CustomerExcelRecord] as string) || '');
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const entry = undoStackRef.current.undo();
+    if (!entry) return;
+    enqueuePatches(entry.patches, false);
+    setUndoMeta({
+      canUndo: undoStackRef.current.canUndo(),
+      canRedo: undoStackRef.current.canRedo(),
+    });
+    showToast({ type: 'info', title: 'Undone', message: `Reverted ${entry.label}` });
+  }, [enqueuePatches]);
+
+  const handleRedo = useCallback(() => {
+    const entry = undoStackRef.current.redo();
+    if (!entry) return;
+    enqueuePatches(entry.patches, false);
+    setUndoMeta({
+      canUndo: undoStackRef.current.canUndo(),
+      canRedo: undoStackRef.current.canRedo(),
+    });
+    showToast({ type: 'info', title: 'Redone', message: `Reapplied ${entry.label}` });
+  }, [enqueuePatches]);
+
+  const handleRapidAddRow = useCallback(() => {
+    const tempId = `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const now = new Date().toISOString();
+    const newRow: CustomerExcelRecord = {
+      id: tempId,
+      company_name: '',
+      contact_person: null,
+      designation: null,
+      email: null,
+      mobile: null,
+      landline: null,
+      phone: null,
+      country: 'Indonesia',
+      city: null,
+      address: null,
+      website: null,
+      customer_type: null,
+      notes: null,
+      is_active: true,
+      created_at: now,
+      updated_at: now,
+      created_by: profile?.id || null,
+      created_by_name: profile ? formatUserDisplay(profile) : 'You',
+      _isNew: true,
+    };
+    setCustomers((prev) => [newRow, ...prev]);
+    setStableOrderIds((prev) => [tempId, ...prev]);
+    setPinnedRowIds((prev) => new Set(prev).add(tempId));
+    setActiveCell({ rowIndex: 0, colIndex: 0 });
+    setEditingCell({ rowIndex: 0, colIndex: 0 });
+    setEditorSeedValue('');
+    if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+  }, [profile]);
+
+  const handleCopyOrCut = useCallback(
+    async (isCut: boolean) => {
+      if (!selectionRange) return;
+      const { minRow, maxRow, minCol, maxCol } = normalizeCellRange(selectionRange);
+      const matrix: string[][] = [];
+      const cutPatches: CellPatch[] = [];
+
+      for (let r = minRow; r <= maxRow; r++) {
+        const row = filteredRef.current[r];
+        if (!row) continue;
+        const line: string[] = [];
+        for (let c = minCol; c <= maxCol; c++) {
+          const field = COL_KEYS[c];
+          const val = (row[field as keyof CustomerExcelRecord] as string) ?? '';
+          line.push(val);
+          if (isCut && isFieldEditable(field) && val !== '') {
+            cutPatches.push({ rowId: row.id, field, prevValue: val, nextValue: null });
+          }
+        }
+        matrix.push(line);
+      }
+
+      const tsv = formatTsvClipboard(matrix);
+      try {
+        await navigator.clipboard.writeText(tsv);
+      } catch {
+        // Fallback when clipboard API unavailable in headless contexts
+      }
+
+      if (isCut) {
+        // Defer clear until internal paste so Cut+Paste commits atomically as 1 step!
+        internalCutRef.current = cutPatches;
+        showToast({ type: 'info', title: 'Cut Ready', message: `${cutPatches.length} cell(s) ready to move.` });
+      } else {
+        internalCutRef.current = null;
+      }
+    },
+    [selectionRange],
+  );
+
+  const handlePasteText = useCallback(
+    async (text: string) => {
+      if (!activeCell || !text) return;
+      const matrix = parseTsvClipboard(text);
+      if (!matrix.length) return;
+
+      const { patches, overwrittenCount } = computeBulkPastePatches({
+        rows: filteredRef.current,
+        colKeys: COL_KEYS,
+        anchor: activeCell,
+        matrix,
+        getValue: (r, f) => ((r[f as keyof CustomerExcelRecord] as string) ?? null),
+      });
+
+      const cutClear = internalCutRef.current || [];
+      internalCutRef.current = null;
+
+      // Merge internal cut clears + paste writes atomically (destination wins if same cell)
+      const mergedMap = new Map<string, CellPatch>();
+      for (const p of cutClear) mergedMap.set(`${p.rowId}::${p.field}`, p);
+      for (const p of patches) mergedMap.set(`${p.rowId}::${p.field}`, p);
+      const finalPatches = Array.from(mergedMap.values());
+      if (!finalPatches.length) return;
+
+      if (overwrittenCount >= 5) {
+        const confirmed = await showConfirm({
+          title: 'Confirm Bulk Overwrite',
+          message: `This paste will overwrite ${overwrittenCount} existing non-empty cell(s). Continue?`,
+          variant: 'danger',
+          confirmLabel: 'Overwrite',
+        });
+        if (!confirmed) return;
+      }
+
+      enqueuePatches(finalPatches, true, cutClear.length ? 'Cut & Paste' : 'Paste');
+    },
+    [activeCell, enqueuePatches],
+  );
+
+  const handleGridKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (editingCell) return;
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA') return;
+
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void flushSaveQueue(false);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        void handleCopyOrCut(false);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'x') {
+        e.preventDefault();
+        void handleCopyOrCut(true);
+        return;
+      }
+
+      if (!activeCell) return;
+      const { rowIndex, colIndex } = activeCell;
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        moveActiveCell(rowIndex + 1, colIndex, e.shiftKey);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        moveActiveCell(rowIndex - 1, colIndex, e.shiftKey);
+      } else if (e.key === 'ArrowRight' || e.key === 'Tab') {
+        e.preventDefault();
+        moveActiveCell(rowIndex, colIndex + 1, e.shiftKey && e.key !== 'Tab');
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        moveActiveCell(rowIndex, colIndex - 1, e.shiftKey);
+      } else if (e.key === 'Enter' || e.key === 'F2') {
+        e.preventDefault();
+        handleCellDoubleClick(rowIndex, colIndex);
+      } else if (e.key === 'Backspace' || e.key === 'Delete') {
+        const field = COL_KEYS[colIndex];
+        const row = filteredRef.current[rowIndex];
+        if (row && isFieldEditable(field)) {
+          e.preventDefault();
+          const prev = (row[field as keyof CustomerExcelRecord] as string) ?? null;
+          if (prev !== null) enqueuePatches([{ rowId: row.id, field, prevValue: prev, nextValue: null }], true, 'Clear cell');
+        }
+      } else if (!mod && !e.altKey && e.key.length === 1) {
+        // Direct typing starts editing immediately with that keystroke!
+        const field = COL_KEYS[colIndex];
+        if (isFieldEditable(field)) {
+          e.preventDefault();
+          setEditingCell({ rowIndex, colIndex });
+          setEditorSeedValue(e.key);
+        }
+      }
+    },
+    [
+      activeCell,
+      editingCell,
+      enqueuePatches,
+      flushSaveQueue,
+      handleCellDoubleClick,
+      handleCopyOrCut,
+      handleRedo,
+      handleUndo,
+      moveActiveCell,
+    ],
+  );
+
+  const handleSort = useCallback(
+    (key: string) => {
+      if (key === 'actions') return;
+      const nextDir: SortDir =
+        sortCol === key ? (sortDir === 'asc' ? 'desc' : sortDir === 'desc' ? null : 'asc') : 'asc';
+      const nextCol = nextDir ? key : null;
+      setSortCol(nextCol);
+      setSortDir(nextDir);
+      // Explicit sort intentionally re-snapshots displayed row order
+      const sorted = sortCustomerList(customersRef.current, nextCol, nextDir);
+      setStableOrderIds(sorted.map((c) => c.id));
+    },
+    [sortCol, sortDir, sortCustomerList],
+  );
+
+  const handleToggleCheck = useCallback((id: string) => {
+    setSelectedRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handleToggleExpand = useCallback((id: string) => {
+    setExpandedContactRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handleAssignModalOpen = useCallback((contactId: string, contactName: string) => {
+    setAssignModal({ contactId, contactName });
+    setSelectedSalesMember('');
+  }, []);
 
   const handleAssignSalesMember = async () => {
     if (!assignModal || !selectedSalesMember) return;
     try {
       const now = new Date().toISOString();
       const actorId = profile?.id || null;
-      const { error } = await supabase.from('customer_assignments').upsert({
-        crm_contact_id: assignModal.contactId,
-        sales_member_id: selectedSalesMember,
-        is_active: true,
-      }, { onConflict: 'crm_contact_id,sales_member_id' });
+      const { error } = await supabase.from('customer_assignments').upsert(
+        { crm_contact_id: assignModal.contactId, sales_member_id: selectedSalesMember, is_active: true },
+        { onConflict: 'crm_contact_id,sales_member_id' },
+      );
       if (error) throw error;
-
-      // Update audit timestamp on customer contact
-      await supabase.from('crm_contacts').update({
-        updated_at: now,
-        updated_by: actorId,
-      }).eq('id', assignModal.contactId);
-
+      await supabase.from('crm_contacts').update({ updated_at: now, updated_by: actorId }).eq('id', assignModal.contactId);
+      const member = salesMembers.find((m) => m.id === selectedSalesMember);
+      setCustomers((prev) =>
+        prev.map((c) =>
+          c.id === assignModal.contactId
+            ? {
+                ...c,
+                assigned_sales: c.assigned_sales
+                  ? c.assigned_sales.includes(member?.name || '')
+                    ? c.assigned_sales
+                    : `${c.assigned_sales}, ${member?.name || ''}`
+                  : member?.name || null,
+                updated_at: now,
+              }
+            : c,
+        ),
+      );
+      expectedUpdatedAtRef.current.set(assignModal.contactId, now);
       showToast({ type: 'success', title: 'Assigned', message: 'Salesperson assigned successfully' });
       setAssignModal(null);
       setSelectedSalesMember('');
-      loadCustomers();
     } catch (err: any) {
       showToast({ type: 'error', title: 'Error', message: err.message });
     }
   };
 
-  const handleCellDoubleClick = (customer: Customer, field: string) => {
-    if (
-      field === 'assigned_sales' ||
-      field === 'created_at' ||
-      field === 'created_by_name' ||
-      field === 'updated_at' ||
-      field === 'updated_by_name' ||
-      field === 'status' ||
-      field === 'actions'
-    ) return;
-    setEditingCell({ rowId: customer.id, field });
-    setEditValue((customer[field as keyof Customer] as string) || '');
-  };
-
-  const handleCellBlur = async () => {
-    if (!editingCell) return;
+  const handleDeleteRow = useCallback(async (customer: CustomerExcelRecord) => {
+    setSelectedRows(new Set([customer.id]));
+    setDeleting(true);
     try {
-      const now = new Date().toISOString();
-      const actorId = profile?.id || null;
-      const { error } = await supabase
-        .from('crm_contacts')
-        .update({
-          [editingCell.field]: editValue || null,
-          updated_at: now,
-          updated_by: actorId,
-        })
-        .eq('id', editingCell.rowId);
-      if (error) throw error;
-
-      const actorName = profile ? formatUserDisplay(profile) : 'You';
-      setCustomers(prev =>
-        prev.map(c =>
-          c.id === editingCell.rowId
-            ? {
-                ...c,
-                [editingCell.field]: editValue || null,
-                updated_at: now,
-                updated_by: actorId,
-                updated_by_name: actorName,
-              }
-            : c
-        )
-      );
-    } catch (error) {
-      console.error('Error updating customer:', error);
-      showToast({ type: 'error', title: 'Error', message: 'Failed to update customer' });
+      const evalRes = await batchEvaluateCustomersForDeletion([{ id: customer.id, company_name: customer.company_name }]);
+      if (evalRes.mustArchive.length > 0) {
+        setDeleteConflictModal(evalRes);
+      } else {
+        const confirmed = await showConfirm({
+          title: 'Permanent Deletion',
+          message: `Permanently delete "${customer.company_name}"? This record has NO historical activities or inquiries.`,
+          variant: 'danger',
+          confirmLabel: 'Delete Permanently',
+        });
+        if (confirmed) {
+          const res = await deleteCustomerPermanent(customer.id, customer.company_name);
+          if (!res.success) throw new Error(res.error);
+          setCustomers((prev) => prev.filter((c) => c.id !== customer.id));
+          showToast({ type: 'success', title: 'Deleted', message: `Deleted ${customer.company_name}` });
+        }
+      }
+    } catch (err: any) {
+      showToast({ type: 'error', title: 'Error', message: err.message });
     } finally {
-      setEditingCell(null);
-      setEditValue('');
+      setDeleting(false);
     }
-  };
+  }, []);
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') { e.preventDefault(); handleCellBlur(); }
-    else if (e.key === 'Escape') { setEditingCell(null); setEditValue(''); }
-  };
+  const handleRestoreCustomer = useCallback(async (customer: CustomerExcelRecord) => {
+    try {
+      const res = await restoreCustomer(customer.id, profile?.id);
+      if (!res.success) throw new Error(res.error);
+      setCustomers((prev) => prev.map((c) => (c.id === customer.id ? { ...c, is_active: true } : c)));
+      showToast({ type: 'success', title: 'Restored', message: `"${customer.company_name}" restored.` });
+    } catch (err: any) {
+      showToast({ type: 'error', title: 'Restore Error', message: err.message });
+    }
+  }, [profile?.id]);
 
   const handleDeleteSelected = async () => {
     if (selectedRows.size === 0 || deleting) return;
     setDeleting(true);
     try {
-      const targets = customers
-        .filter(c => selectedRows.has(c.id))
-        .map(c => ({ id: c.id, company_name: c.company_name }));
-
+      const targets = customers.filter((c) => selectedRows.has(c.id)).map((c) => ({ id: c.id, company_name: c.company_name }));
       const evaluation = await batchEvaluateCustomersForDeletion(targets);
-
       if (evaluation.mustArchive.length > 0) {
         setDeleteConflictModal(evaluation);
       } else {
         const confirmed = await showConfirm({
           title: 'Permanent Customer Deletion',
-          message: `Permanently delete ${evaluation.safeToDelete.length} customer(s)? These records have NO historical inquiries, emails, or transactions. This action cannot be undone.`,
+          message: `Permanently delete ${evaluation.safeToDelete.length} customer(s)?`,
           variant: 'danger',
           confirmLabel: 'Delete Permanently',
         });
         if (!confirmed) return;
-
         for (const item of evaluation.safeToDelete) {
           const res = await deleteCustomerPermanent(item.id, item.company_name);
           if (!res.success) throw new Error(res.error);
         }
-
-        setCustomers(prev => prev.filter(c => !selectedRows.has(c.id)));
+        setCustomers((prev) => prev.filter((c) => !selectedRows.has(c.id)));
         setSelectedRows(new Set());
-        showToast({
-          type: 'success',
-          title: 'Deleted',
-          message: `Successfully deleted ${evaluation.safeToDelete.length} customer(s).`,
-        });
+        showToast({ type: 'success', title: 'Deleted', message: `Deleted ${evaluation.safeToDelete.length} customer(s).` });
       }
     } catch (error: any) {
-      console.error('Error during customer deletion:', error);
-      showToast({
-        type: 'error',
-        title: 'Deletion Error',
-        message: error.message || 'Failed to delete selected customer(s).',
-      });
+      showToast({ type: 'error', title: 'Deletion Error', message: error.message });
     } finally {
       setDeleting(false);
     }
@@ -346,78 +1120,34 @@ export function CustomerDatabaseExcel({
     if (!deleteConflictModal || deleting) return;
     setDeleting(true);
     try {
-      const idsToArchive = deleteConflictModal.mustArchive.map(m => m.id);
+      const idsToArchive = deleteConflictModal.mustArchive.map((m) => m.id);
       const res = await batchArchiveCustomers(idsToArchive, profile?.id);
       if (!res.success) throw new Error(res.error);
-
-      if (deleteConflictModal.safeToDelete.length > 0) {
-        for (const item of deleteConflictModal.safeToDelete) {
-          await deleteCustomerPermanent(item.id, item.company_name);
-        }
+      for (const item of deleteConflictModal.safeToDelete) {
+        await deleteCustomerPermanent(item.id, item.company_name);
       }
-
-      showToast({
-        type: 'success',
-        title: 'Customer Records Preserved',
-        message: `Archived ${idsToArchive.length} customer(s) to protect historical CRM records.${deleteConflictModal.safeToDelete.length > 0 ? ` (${deleteConflictModal.safeToDelete.length} unused records deleted)` : ''}`,
-      });
-
+      const deletedSet = new Set(deleteConflictModal.safeToDelete.map((d) => d.id));
+      const archivedSet = new Set(idsToArchive);
+      setCustomers((prev) =>
+        prev
+          .filter((c) => !deletedSet.has(c.id))
+          .map((c) => (archivedSet.has(c.id) ? { ...c, is_active: false } : c)),
+      );
       setDeleteConflictModal(null);
       setSelectedRows(new Set());
-      loadCustomers();
+      showToast({ type: 'success', title: 'Archived', message: `Archived ${idsToArchive.length} customer(s).` });
     } catch (err: any) {
-      showToast({ type: 'error', title: 'Archive Error', message: err.message || 'Failed to archive customer(s).' });
+      showToast({ type: 'error', title: 'Archive Error', message: err.message });
     } finally {
       setDeleting(false);
     }
   };
 
-  const handleRestoreCustomer = async (customer: Customer, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    try {
-      const res = await restoreCustomer(customer.id, profile?.id);
-      if (!res.success) throw new Error(res.error);
-
-      showToast({
-        type: 'success',
-        title: 'Customer Restored',
-        message: `"${customer.company_name}" has been restored to active status.`,
-      });
-      loadCustomers();
-    } catch (err: any) {
-      showToast({ type: 'error', title: 'Restore Error', message: err.message || 'Failed to restore customer.' });
-    }
-  };
-
-  const toggleRowSelection = (id: string) => {
-    setSelectedRows(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(id)) newSet.delete(id); else newSet.add(id);
-      return newSet;
-    });
-  };
-
-  const toggleSelectAll = () => {
-    if (selectedRows.size === filteredCustomers.length) {
-      setSelectedRows(new Set());
-    } else {
-      setSelectedRows(new Set(filteredCustomers.map(c => c.id)));
-    }
-  };
-
-  const formatDateForExport = (dateString: string) => {
-    const date = new Date(dateString);
-    const day = date.getDate().toString().padStart(2, '0');
-    const month = (date.getMonth() + 1).toString().padStart(2, '0');
-    const year = date.getFullYear();
-    return `${day}-${month}-${year}`;
-  };
-
   const exportToExcel = () => {
     const headers = ['Sales Person', 'Date', 'Company Name', 'Contact Person', 'Designation', 'Email', 'Mobile', 'Landline', 'Phone', 'Country', 'City', 'Address', 'Website', 'Customer Type', 'Notes'];
-    const rows = customers.map(c => [
+    const rows = customers.map((c) => [
       c.assigned_sales || '',
-      formatDateForExport(c.created_at),
+      formatDate(c.created_at),
       c.company_name,
       c.contact_person || '',
       c.designation || '',
@@ -432,7 +1162,7 @@ export function CustomerDatabaseExcel({
       c.customer_type || '',
       c.notes || '',
     ]);
-    const csv = [headers, ...rows].map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const csv = [headers, ...rows].map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -442,786 +1172,301 @@ export function CustomerDatabaseExcel({
     URL.revokeObjectURL(url);
   };
 
-  const parseCSVLine = (line: string) => {
-    const values: string[] = [];
-    let current = '';
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const char = line[i];
-      if (char === '"') {
-        if (inQuotes && line[i + 1] === '"') { current += '"'; i++; }
-        else inQuotes = !inQuotes;
-      } else if (char === ',' && !inQuotes) {
-        values.push(current.trim());
-        current = '';
-      } else {
-        current += char;
-      }
-    }
-    values.push(current.trim());
-    return values;
-  };
-
-  const parseDate = (dateStr: string) => {
-    if (!dateStr) return new Date().toISOString();
-    const cleaned = dateStr.split(',')[0].trim();
-    const formats = [
-      /^(\d{1,2})-(\d{1,2})-(\d{4})$/,
-      /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/,
-    ];
-    for (const format of formats) {
-      const match = cleaned.match(format);
-      if (match) {
-        const [, day, month, year] = match;
-        return new Date(`${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`).toISOString();
-      }
-    }
-    const isoMatch = cleaned.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-    if (isoMatch) return new Date(cleaned).toISOString();
-    return new Date().toISOString();
-  };
-
   const handleImportCSV = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error('Not authenticated');
-
       const text = await file.text();
-      const lines = text.split('\n').filter(line => line.trim());
+      const lines = text.split('\n').filter((line) => line.trim());
       if (lines.length < 2) {
         showToast({ type: 'error', title: 'Error', message: 'CSV file is empty or invalid' });
         return;
       }
-
-      const headers = lines[0].split(',').map(h => h.replace(/"/g, '').trim().toLowerCase());
-      const idx = (name: string) => headers.findIndex(h => h === name);
-
-      const salesPersonIdx = idx('sales person');
-      const dateIdx = idx('date');
+      const parseCSVLine = (line: string) => {
+        const vals: string[] = [];
+        let cur = '';
+        let inQ = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (ch === '"') {
+            if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+            else inQ = !inQ;
+          } else if (ch === ',' && !inQ) {
+            vals.push(cur.trim());
+            cur = '';
+          } else cur += ch;
+        }
+        vals.push(cur.trim());
+        return vals;
+      };
+      const headers = lines[0].split(',').map((h) => h.replace(/"/g, '').trim().toLowerCase());
+      const idx = (name: string) => headers.findIndex((h) => h === name);
       const companyIdx = idx('company name');
-      const contactIdx = idx('contact person');
-      const designationIdx = idx('designation');
-      const emailIdx = idx('email');
-      const mobileIdx = idx('mobile');
-      const landlineIdx = idx('landline');
-      const phoneIdx = idx('phone');
-      const countryIdx = idx('country');
-      const cityIdx = idx('city');
-      const addressIdx = idx('address');
-      const websiteIdx = idx('website');
-      const typeIdx = idx('customer type');
-      const notesIdx = idx('notes');
-
       if (companyIdx === -1) {
         showToast({ type: 'error', title: 'Error', message: 'CSV must have a "Company Name" column' });
         return;
       }
-
-      const salesMembersData = salesMembers.length ? salesMembers : (await supabase.from('sales_team_members').select('id, name').eq('is_active', true)).data || [];
-
-      const toInsert = lines.slice(1).map(line => {
-        const v = parseCSVLine(line);
-        const companyName = v[companyIdx]?.replace(/"/g, '').trim();
-        if (!companyName) return null;
-        return {
-          company_name: companyName,
-          contact_person: contactIdx !== -1 ? v[contactIdx]?.replace(/"/g, '').trim() || null : null,
-          designation: designationIdx !== -1 ? v[designationIdx]?.replace(/"/g, '').trim() || null : null,
-          email: emailIdx !== -1 ? v[emailIdx]?.replace(/"/g, '').trim() || null : null,
-          mobile: mobileIdx !== -1 ? v[mobileIdx]?.replace(/"/g, '').trim() || null : null,
-          landline: landlineIdx !== -1 ? v[landlineIdx]?.replace(/"/g, '').trim() || null : null,
-          phone: phoneIdx !== -1 ? v[phoneIdx]?.replace(/"/g, '').trim() || null : null,
-          country: countryIdx !== -1 ? v[countryIdx]?.replace(/"/g, '').trim() || null : null,
-          city: cityIdx !== -1 ? v[cityIdx]?.replace(/"/g, '').trim() || null : null,
-          address: addressIdx !== -1 ? v[addressIdx]?.replace(/"/g, '').trim() || null : null,
-          website: websiteIdx !== -1 ? v[websiteIdx]?.replace(/"/g, '').trim() || null : null,
-          customer_type: typeIdx !== -1 ? v[typeIdx]?.replace(/"/g, '').trim() || null : null,
-          notes: notesIdx !== -1 ? v[notesIdx]?.replace(/"/g, '').trim() || null : null,
-          is_active: true,
-          created_by: user.id,
-          created_at: dateIdx !== -1 ? parseDate(v[dateIdx]?.replace(/"/g, '').trim()) : new Date().toISOString(),
-          _sales_person: salesPersonIdx !== -1 ? v[salesPersonIdx]?.replace(/"/g, '').trim() || null : null,
-        };
-      }).filter(Boolean) as any[];
-
-      if (toInsert.length === 0) {
-        showToast({ type: 'error', title: 'Error', message: 'No valid customer data found in CSV' });
-        return;
-      }
-
-      const salesPersonValues = toInsert.map(r => r._sales_person);
-      const insertData = toInsert.map(({ _sales_person: _sp, ...rest }) => rest);
-
+      const toInsert = lines
+        .slice(1)
+        .map((line) => {
+          const v = parseCSVLine(line);
+          const company_name = v[companyIdx]?.replace(/"/g, '').trim();
+          if (!company_name) return null;
+          const pick = (name: string) => {
+            const i = idx(name);
+            return i !== -1 ? v[i]?.replace(/"/g, '').trim() || null : null;
+          };
+          return {
+            company_name,
+            contact_person: pick('contact person'),
+            designation: pick('designation'),
+            email: pick('email'),
+            mobile: pick('mobile'),
+            landline: pick('landline'),
+            phone: pick('phone'),
+            country: pick('country'),
+            city: pick('city'),
+            address: pick('address'),
+            website: pick('website'),
+            customer_type: pick('customer type'),
+            notes: pick('notes'),
+            is_active: true,
+            created_by: user.id,
+          };
+        })
+        .filter(Boolean) as any[];
       const deduped = new Map<string, any>();
-      const dedupedSalesPersons: string[] = [];
-      insertData.forEach((row, i) => {
-        const key = (row.company_name || '').toLowerCase().trim();
-        if (!deduped.has(key)) {
-          deduped.set(key, row);
-          dedupedSalesPersons.push(salesPersonValues[i]);
-        }
+      toInsert.forEach((r) => {
+        const key = r.company_name.toLowerCase().trim();
+        if (!deduped.has(key)) deduped.set(key, r);
       });
       const uniqueData = Array.from(deduped.values());
-
-      const CHUNK = 200;
-      let allInserted: any[] = [];
-      for (let i = 0; i < uniqueData.length; i += CHUNK) {
-        const chunk = uniqueData.slice(i, i + CHUNK);
-        const { data: upserted, error } = await supabase
-          .from('crm_contacts')
-          .upsert(chunk, { onConflict: 'company_name', ignoreDuplicates: false })
-          .select();
+      for (let i = 0; i < uniqueData.length; i += 200) {
+        const { error } = await supabase.from('crm_contacts').upsert(uniqueData.slice(i, i + 200), { onConflict: 'company_name' });
         if (error) throw error;
-        allInserted = allInserted.concat(upserted || []);
       }
-
-      const assignmentsToCreate = allInserted.flatMap((contact: any, i: number) => {
-        const spName = dedupedSalesPersons[i];
-        if (!spName) return [];
-        const member = (salesMembersData as SalesMember[]).find(m => m.name.toLowerCase() === spName.toLowerCase());
-        if (!member) return [];
-        return [{ crm_contact_id: contact.id, sales_member_id: member.id, is_active: true }];
-      });
-
-      if (assignmentsToCreate.length > 0) {
-        await supabase.from('customer_assignments').upsert(assignmentsToCreate, { onConflict: 'crm_contact_id,sales_member_id' });
-      }
-
-      showToast({ type: 'success', title: 'Success', message: `Imported ${uniqueData.length} customer(s)${assignmentsToCreate.length ? `, assigned ${assignmentsToCreate.length} salesperson(s)` : ''}` });
-      loadCustomers();
-    } catch (error) {
-      console.error('Error importing CSV:', error);
-      showToast({ type: 'error', title: 'Error', message: 'Failed to import CSV. Please check the file format.' });
+      showToast({ type: 'success', title: 'Imported', message: `Imported ${uniqueData.length} customer(s)` });
+      void loadCustomers();
+    } catch {
+      showToast({ type: 'error', title: 'Error', message: 'Failed to import CSV' });
     }
     e.target.value = '';
   };
 
-  const formatDate = (dateString?: string | null) => {
-    if (!dateString) return '—';
-    const date = new Date(dateString);
-    if (isNaN(date.getTime())) return '—';
-    const day = date.getDate().toString().padStart(2, '0');
-    const month = (date.getMonth() + 1).toString().padStart(2, '0');
-    const year = date.getFullYear();
-    return `${day}-${month}-${year}`;
+  const getDirtyFieldsKey = (rowId: string) => {
+    void dirtyCellsVersion;
+    const obj = pendingPatchesRef.current.get(rowId);
+    return obj ? Object.keys(obj).join('|') : '';
   };
 
-  const formatDateTime = (dateString?: string | null) => {
-    if (!dateString) return '—';
-    const date = new Date(dateString);
-    if (isNaN(date.getTime())) return '—';
-    const day = date.getDate().toString().padStart(2, '0');
-    const month = (date.getMonth() + 1).toString().padStart(2, '0');
-    const year = date.getFullYear();
-    const hours = date.getHours().toString().padStart(2, '0');
-    const mins = date.getMinutes().toString().padStart(2, '0');
-    return `${day}-${month}-${year} ${hours}:${mins}`;
+  const getFailedFieldsKey = (rowId: string) => {
+    void dirtyCellsVersion;
+    const obj = failedPatchesRef.current.get(rowId);
+    return obj ? Object.keys(obj).join('|') : '';
   };
 
-  const COLUMNS = [
-    { key: 'company_name', label: 'Company Name' },
-    { key: 'status', label: 'Status' },
-    { key: 'customer_type', label: 'Type' },
-    { key: 'city', label: 'City' },
-    { key: 'contact_person', label: 'Contact Person' },
-    { key: 'designation', label: 'Designation' },
-    { key: 'email', label: 'Email' },
-    { key: 'mobile', label: 'Mobile / WhatsApp' },
-    { key: 'landline', label: 'Landline' },
-    { key: 'phone', label: 'Phone' },
-    { key: 'assigned_sales', label: 'Sales Person' },
-    { key: 'updated_at', label: 'Last Updated' },
-    { key: 'updated_by_name', label: 'Updated By' },
-    { key: 'created_at', label: 'Created Date' },
-    { key: 'created_by_name', label: 'Created By' },
-    { key: 'notes', label: 'Notes' },
-    { key: 'country', label: 'Country' },
-    { key: 'address', label: 'Address' },
-    { key: 'website', label: 'Website' },
-    { key: 'actions', label: 'Actions' },
-  ];
-
-  const getColValue = (c: Customer, key: string): string => {
-    if (key === 'status') return c.is_active !== false ? 'Active' : 'Archived';
-    if (key === 'created_at') return formatDate(c.created_at);
-    if (key === 'created_by_name') return c.created_by_name || '';
-    if (key === 'updated_at') return c.updated_at ? formatDateTime(c.updated_at) : '';
-    if (key === 'updated_by_name') return c.updated_by_name || '';
-    if (key === 'assigned_sales') return c.assigned_sales || '';
-    if (key === 'actions') return '';
-    return (c[key as keyof Customer] as string) || '';
-  };
-
-  const getUniqueValues = (key: string): string[] => {
-    const vals = Array.from(new Set(customers.map(c => getColValue(c, key)).filter(Boolean)));
-    return vals.sort();
-  };
-
-  const openFilter = (key: string) => {
-    const existing = columnFilters[key]?.values || new Set<string>();
-    setTempFilterValues(new Set(existing));
-    setTempFilterSearch('');
-    setOpenFilterCol(key);
-  };
-
-  const applyFilter = (key: string) => {
-    setColumnFilters(prev => {
-      const next = { ...prev };
-      if (tempFilterValues.size === 0) {
-        delete next[key];
-      } else {
-        next[key] = { values: new Set(tempFilterValues) };
-      }
-      return next;
-    });
-    setOpenFilterCol(null);
-  };
-
-  const clearFilter = (key: string) => {
-    setColumnFilters(prev => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-  };
-
-  const handleSort = (key: string) => {
-    if (key === 'actions') return;
-    if (sortCol === key) {
-      if (sortDir === 'asc') setSortDir('desc');
-      else if (sortDir === 'desc') { setSortCol(null); setSortDir(null); }
-      else setSortDir('asc');
-    } else {
-      setSortCol(key);
-      setSortDir('asc');
-    }
-  };
-
-  const filteredCustomers = (() => {
-    let result = [...customers];
-
-    // Status filter (Active / Archived / All)
-    if (statusFilter === 'active') {
-      result = result.filter(c => c.is_active !== false);
-    } else if (statusFilter === 'archived') {
-      result = result.filter(c => c.is_active === false);
-    }
-
-    const activeSearch = (externalSearch || '').trim();
-
-    if (activeSearch) {
-      const norm = normalizeForSearch(activeSearch);
-      result = result.filter(c =>
-        normalizeForSearch(c.company_name || '').includes(norm) ||
-        (c.contact_person?.toLowerCase().includes(norm)) ||
-        (c.email?.toLowerCase().includes(norm)) ||
-        (c.phone?.includes(norm) || c.mobile?.includes(norm) || c.landline?.includes(norm)) ||
-        (c.city?.toLowerCase().includes(norm)) ||
-        (c.assigned_sales?.toLowerCase().includes(norm)) ||
-        (c.created_by_name?.toLowerCase().includes(norm)) ||
-        (c.updated_by_name?.toLowerCase().includes(norm))
-      );
-    }
-
-    Object.entries(columnFilters).forEach(([key, filter]) => {
-      if (filter.values.size > 0) {
-        result = result.filter(c => filter.values.has(getColValue(c, key)));
-      }
-    });
-
-    if (sortCol && sortDir) {
-      result.sort((a, b) => {
-        if (sortCol === 'updated_at' || sortCol === 'created_at') {
-          const aVal = a[sortCol];
-          const bVal = b[sortCol];
-          const aTime = aVal ? new Date(aVal).getTime() : 0;
-          const bTime = bVal ? new Date(bVal).getTime() : 0;
-          return sortDir === 'asc' ? aTime - bTime : bTime - aTime;
-        }
-        const av = getColValue(a, sortCol).toLowerCase();
-        const bv = getColValue(b, sortCol).toLowerCase();
-        const cmp = av.localeCompare(bv, undefined, { numeric: true });
-        return sortDir === 'asc' ? cmp : -cmp;
-      });
-    }
-
-    return result;
-  })();
-
-  const parseCustomerContacts = (c: Customer) => {
-    const list: Array<{ name: string; designation: string; email: string; phone: string; isPrimary: boolean }> = [];
-    list.push({
-      name: c.contact_person || 'Primary Contact',
-      designation: c.designation || 'Purchasing / Commercial',
-      email: c.email || '',
-      phone: c.mobile || c.phone || '',
-      isPrimary: true,
-    });
-
-    if (c.email && (c.email.includes(';') || c.email.includes(',') || c.email.includes('/'))) {
-      const extraEmails = c.email.split(/[;,/]/).map(s => s.trim()).filter(Boolean);
-      if (extraEmails.length > 1) {
-        extraEmails.slice(1).forEach((em, idx) => {
-          list.push({
-            name: `Contact Person ${idx + 2}`,
-            designation: idx === 0 ? 'Import & Regulatory' : 'Quality Assurance',
-            email: em,
-            phone: c.landline || c.phone || '',
-            isPrimary: false,
-          });
-        });
-      }
-    }
-    return list;
-  };
-
-  const renderCell = (customer: Customer, field: keyof Customer) => {
-    const isEditing = editingCell?.rowId === customer.id && editingCell?.field === field;
-    const value = customer[field];
-
-    if (field === ('status' as any)) {
-      return (
-        <div className="px-2 py-0 h-full flex items-center">
-          <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
-            customer.is_active !== false
-              ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70'
-              : 'bg-slate-100 text-slate-600 border-slate-300'
-          }`}>
-            {customer.is_active !== false ? 'Active' : 'Archived'}
-          </span>
-        </div>
-      );
-    }
-
-    if (field === 'created_at') {
-      return (
-        <div className="px-2 py-0 h-full flex items-center" title={customer.created_at ? new Date(customer.created_at).toLocaleString() : ''}>
-          <span className="truncate text-[10.5px] text-slate-500 font-mono">{formatDate(customer.created_at)}</span>
-        </div>
-      );
-    }
-
-    if (field === ('created_by_name' as any)) {
-      return (
-        <div className="px-2 py-0 h-full flex items-center" title={`Created by: ${customer.created_by_name || 'System'}`}>
-          <span className="truncate text-[11px] text-slate-700">{customer.created_by_name || '—'}</span>
-        </div>
-      );
-    }
-
-    if (field === ('updated_at' as any)) {
-      return (
-        <div className="px-2 py-0 h-full flex items-center" title={customer.updated_at ? new Date(customer.updated_at).toLocaleString() : ''}>
-          <span className="truncate text-[10.5px] text-slate-600 font-mono">{formatDateTime(customer.updated_at)}</span>
-        </div>
-      );
-    }
-
-    if (field === ('updated_by_name' as any)) {
-      return (
-        <div className="px-2 py-0 h-full flex items-center" title={`Last updated by: ${customer.updated_by_name || '—'}`}>
-          <span className="truncate text-[11px] text-slate-700">{customer.updated_by_name || '—'}</span>
-        </div>
-      );
-    }
-
-    if (field === ('actions' as any)) {
-      return (
-        <div className="px-1 py-0 h-full flex items-center gap-1">
-          {customer.is_active === false ? (
-            <button
-              type="button"
-              onClick={(e) => handleRestoreCustomer(customer, e)}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition"
-              title="Restore to active customer list"
-            >
-              <RotateCcw className="w-2.5 h-2.5" />
-              Restore
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={async (e) => {
-                e.stopPropagation();
-                setSelectedRows(new Set([customer.id]));
-                setDeleting(true);
-                try {
-                  const evalRes = await batchEvaluateCustomersForDeletion([{ id: customer.id, company_name: customer.company_name }]);
-                  if (evalRes.mustArchive.length > 0) {
-                    setDeleteConflictModal(evalRes);
-                  } else {
-                    const confirmed = await showConfirm({
-                      title: 'Permanent Deletion',
-                      message: `Permanently delete "${customer.company_name}"? This record has NO historical activities or inquiries. This cannot be undone.`,
-                      variant: 'danger',
-                      confirmLabel: 'Delete Permanently',
-                    });
-                    if (confirmed) {
-                      const res = await deleteCustomerPermanent(customer.id, customer.company_name);
-                      if (!res.success) throw new Error(res.error);
-                      showToast({ type: 'success', title: 'Deleted', message: `Deleted ${customer.company_name}` });
-                      setCustomers(prev => prev.filter(c => c.id !== customer.id));
-                    }
-                  }
-                } catch (err: any) {
-                  showToast({ type: 'error', title: 'Error', message: err.message });
-                } finally {
-                  setDeleting(false);
-                }
-              }}
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition"
-              title="Review deletion / archive"
-            >
-              <Trash2 className="w-2.5 h-2.5" />
-              Delete
-            </button>
-          )}
-        </div>
-      );
-    }
-
-    if (field === 'assigned_sales') {
-      return (
-        <div
-          onClick={(e) => {
-            e.stopPropagation();
-            setAssignModal({ contactId: customer.id, contactName: customer.company_name });
-            setSelectedSalesMember('');
-          }}
-          className="cursor-pointer group flex items-center h-full w-full px-2 py-0"
-          title="Click to assign salesperson"
-        >
-          {customer.assigned_sales ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200/70 rounded text-[10px] font-semibold truncate">
-              <UserCheck className="w-2.5 h-2.5 flex-shrink-0" />
-              <span className="truncate">{customer.assigned_sales}</span>
-            </span>
-          ) : (
-            <span className="flex items-center gap-1 text-slate-400 text-[10px] group-hover:text-blue-600">
-              <UserCheck className="w-3 h-3" />
-              Assign
-            </span>
-          )}
-        </div>
-      );
-    }
-
-    if (field === 'mobile') {
-      const mob = customer.mobile;
-      if (isEditing) {
-        return (
-          <input name="value" aria-label="Value"
-            type="text"
-            value={editValue}
-            onChange={(e) => setEditValue(e.target.value)}
-            onBlur={handleCellBlur}
-            onKeyDown={handleKeyDown}
-            autoFocus
-            className="w-full h-full px-2 py-0 border-2 border-blue-500 focus:outline-none bg-white text-[11px]"
-          />
-        );
-      }
-      return (
-        <div
-          onDoubleClick={() => handleCellDoubleClick(customer, 'mobile')}
-          className="flex items-center justify-between gap-1 h-full w-full px-2 py-0 group cursor-cell"
-          title="Double-click to edit • WhatsApp quick-action"
-        >
-          <span className="truncate font-mono text-[11px] text-slate-800">{mob || '—'}</span>
-          {mob && (
-            <a
-              href={`https://wa.me/${mob.replace(/\D/g, '')}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="p-0.5 rounded text-emerald-600 hover:bg-emerald-50 transition flex-shrink-0"
-              title={`Chat via WhatsApp with ${customer.company_name} (${mob})`}
-            >
-              <Phone className="w-3 h-3 text-emerald-600 fill-emerald-600/20" />
-            </a>
-          )}
-        </div>
-      );
-    }
-
-    if (field === 'email') {
-      const email = customer.email;
-      if (isEditing) {
-        return (
-          <input name="value" aria-label="Value"
-            type="text"
-            value={editValue}
-            onChange={(e) => setEditValue(e.target.value)}
-            onBlur={handleCellBlur}
-            onKeyDown={handleKeyDown}
-            autoFocus
-            className="w-full h-full px-2 py-0 border-2 border-blue-500 focus:outline-none bg-white text-[11px]"
-          />
-        );
-      }
-      return (
-        <div
-          onDoubleClick={() => handleCellDoubleClick(customer, 'email')}
-          className="flex items-center justify-between gap-1 h-full w-full px-2 py-0 group cursor-cell"
-          title="Double-click to edit • Click mailto"
-        >
-          <span className="truncate font-mono text-[11px] text-blue-700 hover:underline">{email || '—'}</span>
-          {email && (
-            <a
-              href={`mailto:${email}`}
-              onClick={(e) => e.stopPropagation()}
-              className="p-0.5 rounded text-slate-400 hover:text-blue-600 transition flex-shrink-0 opacity-0 group-hover:opacity-100"
-              title={`Send email to ${email}`}
-            >
-              <Mail className="w-3 h-3" />
-            </a>
-          )}
-        </div>
-      );
-    }
-
-    if (field === 'customer_type') {
-      const val = customer.customer_type;
-      if (!val) return <div className="px-2 py-0 text-slate-400 text-[11px]">—</div>;
-      const lower = val.toLowerCase();
-      const badgeClass = lower.includes('pharma')
-        ? 'bg-blue-50 text-blue-700 border-blue-200/70'
-        : lower.includes('api')
-        ? 'bg-purple-50 text-purple-700 border-purple-200/70'
-        : lower.includes('dist')
-        ? 'bg-amber-50 text-amber-700 border-amber-200/70'
-        : 'bg-emerald-50 text-emerald-700 border-emerald-200/70';
-      return (
-        <div
-          onDoubleClick={() => handleCellDoubleClick(customer, 'customer_type')}
-          className="px-2 py-0 h-full flex items-center cursor-cell"
-          title="Double-click to edit classification"
-        >
-          <span className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-semibold border ${badgeClass} truncate`}>
-            {val}
-          </span>
-        </div>
-      );
-    }
-
-    if (field === 'company_name') {
-      const isExpanded = expandedContactRows.has(customer.id);
-      if (isEditing) {
-        return (
-          <input name="value" aria-label="Value"
-            type="text"
-            value={editValue}
-            onChange={(e) => setEditValue(e.target.value)}
-            onBlur={handleCellBlur}
-            onKeyDown={handleKeyDown}
-            autoFocus
-            className="w-full h-full px-2 py-0 border-2 border-blue-500 focus:outline-none bg-white text-xs font-semibold"
-          />
-        );
-      }
-      return (
-        <div
-          onDoubleClick={() => handleCellDoubleClick(customer, field as string)}
-          className="px-2 py-0 cursor-cell hover:bg-slate-50 h-full flex items-center justify-between gap-1.5"
-          title="Double-click to edit • Click arrow to view multi-contact cards"
-        >
-          <span className="truncate font-semibold text-slate-900 text-[11.5px]">{value?.toString() || '-'}</span>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setExpandedContactRows(prev => {
-                const next = new Set(prev);
-                if (next.has(customer.id)) next.delete(customer.id);
-                else next.add(customer.id);
-                return next;
-              });
-            }}
-            className="p-0.5 rounded text-slate-400 hover:text-blue-600 hover:bg-slate-100 transition flex-shrink-0"
-            title={isExpanded ? "Collapse contacts" : "Expand structured contacts (Purchasing, Import, QA)"}
-          >
-            {isExpanded ? (
-              <ChevronDown className="w-3.5 h-3.5 text-blue-600" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
-            )}
-          </button>
-        </div>
-      );
-    }
-
-    if (isEditing) {
-      return (
-        <input name="value" aria-label="Value"
-          type="text"
-          value={editValue}
-          onChange={(e) => setEditValue(e.target.value)}
-          onBlur={handleCellBlur}
-          onKeyDown={handleKeyDown}
-          autoFocus
-          className="w-full h-full px-2 py-0 border-2 border-blue-500 focus:outline-none bg-white text-[11px]"
-        />
-      );
-    }
-
-    return (
-      <div
-        onDoubleClick={() => handleCellDoubleClick(customer, field as string)}
-        className="px-2 py-0 cursor-cell hover:bg-slate-50 h-full flex items-center text-[11px] text-slate-700"
-        title="Double-click to edit"
-      >
-        {field === 'is_active' ? (
-          <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${value ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'}`}>
-            {value ? 'Active' : 'Inactive'}
-          </span>
-        ) : (
-          <span className="truncate">{value?.toString() || '—'}</span>
-        )}
-      </div>
-    );
-  };
-
-  const startResize = (e: React.MouseEvent, column: string) => {
-    e.preventDefault();
-    setResizing({ column, startX: e.clientX, startWidth: columnWidths[column] });
-  };
-
-  const handleBulkEmail = () => {
-    const contactsWithEmail = Array.from(selectedRows)
-      .map(id => customers.find(c => c.id === id))
-      .filter((c): c is Customer => !!c && !!c.email);
-    if (contactsWithEmail.length === 0) {
-      showToast({ type: 'warning', title: 'Warning', message: 'Please select customers with email addresses' });
-      return;
-    }
-    setBulkEmailModalOpen(true);
-  };
-
-  const getSelectedCustomersForEmail = () => {
-    return Array.from(selectedRows)
-      .map(id => customers.find(c => c.id === id))
-      .filter((c): c is Customer => !!c && !!c.email)
-      .map(c => ({ id: c.id, company_name: c.company_name, email: c.email!, contact_person: c.contact_person }));
-  };
+  const normRange = selectionRange ? normalizeCellRange(selectionRange) : null;
 
   if (loading) {
-    return <div className="flex items-center justify-center h-64">Loading customers...</div>;
+    return <div className="flex items-center justify-center h-64 text-xs text-slate-500">Loading customers...</div>;
   }
 
   return (
-    <div className="flex flex-col h-full bg-white rounded-xl border border-slate-200/90 shadow-2xs overflow-hidden">
-      {/* Top Action Bar */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 px-3 py-2 border-b border-slate-200/80 bg-slate-50/50">
-        <div className="flex items-center gap-2">
-          {/* Status filter: Active / Archived / All */}
+    <div
+      ref={rootRef}
+      tabIndex={0}
+      onKeyDown={handleGridKeyDown}
+      onPaste={(e) => {
+        if (editingCell) return;
+        const target = e.target as HTMLElement;
+        if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return;
+        const text = e.clipboardData.getData('text/plain');
+        if (text) {
+          e.preventDefault();
+          void handlePasteText(text);
+        }
+      }}
+      className="flex flex-col h-full bg-white rounded-xl border border-slate-200/90 shadow-2xs overflow-hidden outline-none"
+    >
+      {/* Compact Top Action Bar */}
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200/80 bg-slate-50/50">
+        <div className="flex items-center gap-2 flex-wrap">
           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-semibold">
             <button
               type="button"
               onClick={() => setStatusFilter('active')}
-              className={`px-2.5 py-0.5 rounded transition ${statusFilter === 'active' ? 'bg-white text-blue-700 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'}`}
+              className={`px-2 py-0.5 rounded transition ${statusFilter === 'active' ? 'bg-white text-blue-700 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'}`}
             >
-              Active ({customers.filter(c => c.is_active !== false).length})
+              Active ({statusCounts.active})
             </button>
             <button
               type="button"
               onClick={() => setStatusFilter('archived')}
-              className={`px-2.5 py-0.5 rounded transition ${statusFilter === 'archived' ? 'bg-white text-amber-700 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'}`}
+              className={`px-2 py-0.5 rounded transition ${statusFilter === 'archived' ? 'bg-white text-amber-700 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'}`}
             >
-              Archived ({customers.filter(c => c.is_active === false).length})
+              Archived ({statusCounts.archived})
             </button>
             <button
               type="button"
               onClick={() => setStatusFilter('all')}
-              className={`px-2.5 py-0.5 rounded transition ${statusFilter === 'all' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'}`}
+              className={`px-2 py-0.5 rounded transition ${statusFilter === 'all' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'}`}
             >
-              All ({customers.length})
+              All ({statusCounts.all})
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={handleRapidAddRow}
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100"
+            title="Insert blank row at top for rapid entry"
+          >
+            <Plus className="w-3 h-3" />
+            Row
+          </button>
+
+          {/* Undo / Redo */}
+          <div className="inline-flex items-center border border-slate-200 rounded-md overflow-hidden bg-white">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={!undoMeta.canUndo}
+              className="p-1 text-slate-600 hover:bg-slate-50 disabled:opacity-35"
+              title="Undo (Cmd/Ctrl+Z)"
+            >
+              <Undo2 className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={!undoMeta.canRedo}
+              className="p-1 text-slate-600 hover:bg-slate-50 border-l border-slate-200 disabled:opacity-35"
+              title="Redo (Cmd/Ctrl+Shift+Z)"
+            >
+              <Redo2 className="w-3 h-3" />
+            </button>
+          </div>
+
+          {/* Save status indicator */}
+          {saveState.failedCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => void flushSaveQueue(true)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-semibold bg-rose-50 text-rose-700 border border-rose-300 hover:bg-rose-100"
+            >
+              <AlertTriangle className="w-3 h-3" />
+              {saveState.failedCount} Failed — Retry
+            </button>
+          ) : saveState.savingCount > 0 ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              Saving…
+            </span>
+          ) : saveState.unsavedCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => void flushSaveQueue(false)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100"
+              title="Save Changes (Cmd/Ctrl+S)"
+            >
+              <Save className="w-3 h-3" />
+              Save ({saveState.unsavedCount})
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium text-emerald-700">
+              <CheckCircle2 className="w-3 h-3" />
+              Saved
+            </span>
+          )}
+
           {selectedRows.size > 0 && (
             <div className="flex items-center gap-1.5 bg-blue-50/90 border border-blue-200/80 px-2 py-0.5 rounded-lg">
-              <span className="text-[11px] font-bold text-blue-900 mr-1">
-                {selectedRows.size} selected
-              </span>
+              <span className="text-[11px] font-bold text-blue-900">{selectedRows.size} selected</span>
               <button
-                onClick={handleBulkEmail}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-600 rounded hover:bg-blue-700 transition shadow-2xs"
+                onClick={() => setBulkEmailModalOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-white bg-blue-600 rounded hover:bg-blue-700"
               >
                 <Send className="w-3 h-3" />
-                <span>Send Email</span>
+                Email
               </button>
               <button
                 disabled={deleting}
                 onClick={handleDeleteSelected}
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100 transition disabled:opacity-50"
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100 disabled:opacity-50"
               >
                 <Trash2 className="w-3 h-3" />
-                <span>{deleting ? 'Checking...' : 'Delete / Archive'}</span>
+                {deleting ? 'Checking...' : 'Delete / Archive'}
               </button>
             </div>
           )}
+
           {Object.keys(columnFilters).length > 0 && (
             <button
-              onClick={() => setColumnFilters({})}
-              className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100 transition"
+              onClick={() => {
+                setColumnFilters({});
+                setPinnedRowIds(new Set());
+              }}
+              className="flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100"
             >
               <X className="w-3 h-3" />
-              <span>Clear {Object.keys(columnFilters).length} Filter(s)</span>
+              Clear {Object.keys(columnFilters).length}
             </button>
           )}
         </div>
 
         <div className="flex items-center gap-1.5">
-          <label className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition cursor-pointer shadow-2xs">
+          <button
+            type="button"
+            onClick={() => void loadCustomers()}
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+            title="Reload customers and re-apply sort order"
+          >
+            <RefreshCw className="w-3 h-3 text-slate-500" />
+            Refresh
+          </button>
+          <label className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer">
             <Upload className="w-3 h-3 text-slate-500" />
-            <span>Import CSV</span>
+            Import
             <input name="file_upload" aria-label="Upload file" type="file" accept=".csv" onChange={handleImportCSV} className="hidden" />
           </label>
           <button
             onClick={exportToExcel}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition shadow-2xs"
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
           >
             <Download className="w-3 h-3 text-slate-500" />
-            <span>Export CSV</span>
+            Export
           </button>
         </div>
       </div>
 
-      {Object.keys(columnFilters).length > 0 && (
-        <div className="flex flex-wrap gap-1 px-3 py-1.5 bg-slate-50 border-b border-slate-200">
-          {Object.entries(columnFilters).map(([key, filter]) => {
-            const col = COLUMNS.find(c => c.key === key);
-            return (
-              <span key={key} className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium bg-blue-50 text-blue-800 border border-blue-200 rounded-md">
-                <Filter className="w-2.5 h-2.5" />
-                <span className="font-semibold">{col?.label}:</span> {Array.from(filter.values).join(', ')}
-                <button onClick={() => clearFilter(key)} className="ml-0.5 hover:text-blue-900">
-                  <X className="w-2.5 h-2.5" />
-                </button>
-              </span>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Spreadsheet Table with Frozen Sticky Company Column */}
-      <div ref={tableRef} className="flex-1 overflow-auto" style={{ maxHeight: 'calc(100vh - 200px)' }}>
+      {/* Virtualized Spreadsheet Container */}
+      <div
+        ref={scrollContainerRef}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        className="flex-1 overflow-auto"
+        style={{ maxHeight: 'calc(100vh - 200px)' }}
+      >
         <table className="w-full border-separate border-spacing-0">
           <thead className="sticky top-0 bg-slate-100 z-30">
             <tr className="h-8">
-              {/* Frozen Checkbox Column */}
               <th
                 className="sticky top-0 left-0 bg-slate-100 z-40 border-b border-r border-slate-300 text-center text-xs p-0"
                 style={{ width: 36, minWidth: 36, maxWidth: 36 }}
               >
                 <input
                   name="selected"
-                  aria-label="Select item"
+                  aria-label="Select all"
                   type="checkbox"
                   checked={selectedRows.size === filteredCustomers.length && filteredCustomers.length > 0}
-                  onChange={toggleSelectAll}
+                  onChange={() =>
+                    setSelectedRows(
+                      selectedRows.size === filteredCustomers.length
+                        ? new Set()
+                        : new Set(filteredCustomers.map((c) => c.id)),
+                    )
+                  }
                   className="rounded border-slate-300 text-blue-600 focus:ring-0"
                 />
               </th>
@@ -1242,23 +1487,28 @@ export function CustomerDatabaseExcel({
                     <div className="flex items-center px-2 py-1 gap-1 h-8">
                       <button
                         onClick={() => handleSort(key)}
-                        className="flex items-center gap-0.5 flex-1 min-w-0 hover:text-blue-600 transition"
-                        title="Click to sort"
+                        className="flex items-center gap-0.5 flex-1 min-w-0 hover:text-blue-600"
+                        title="Click to explicitly re-sort"
                       >
                         <span className="truncate tracking-wide">{label}</span>
                         {isSorted ? (
-                          sortDir === 'asc' ? <ChevronUp className="w-3 h-3 flex-shrink-0 text-blue-600" /> : <ChevronDown className="w-3 h-3 flex-shrink-0 text-blue-600" />
+                          sortDir === 'asc' ? (
+                            <ChevronUp className="w-3 h-3 flex-shrink-0 text-blue-600" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3 flex-shrink-0 text-blue-600" />
+                          )
                         ) : (
                           <ChevronsUpDown className="w-3 h-3 flex-shrink-0 text-slate-400 opacity-60" />
                         )}
                       </button>
-                      <div
-                        className="relative flex-shrink-0"
-                        ref={el => { filterRefs.current[key] = el; }}
-                      >
+                      <div className="relative flex-shrink-0" ref={(el) => { filterRefs.current[key] = el; }}>
                         <button
-                          onClick={() => openFilter(key)}
-                          className={`p-0.5 rounded transition ${isFiltered ? 'text-blue-600 bg-blue-100' : 'text-slate-400 hover:text-blue-500 hover:bg-slate-200'}`}
+                          onClick={() => {
+                            setTempFilterValues(new Set(columnFilters[key]?.values || []));
+                            setTempFilterSearch('');
+                            setOpenFilterCol(key);
+                          }}
+                          className={`p-0.5 rounded ${isFiltered ? 'text-blue-600 bg-blue-100' : 'text-slate-400 hover:text-blue-500 hover:bg-slate-200'}`}
                           title="Filter"
                         >
                           <Filter className="w-3 h-3" />
@@ -1266,27 +1516,30 @@ export function CustomerDatabaseExcel({
                         {openFilterCol === key && (
                           <div className="absolute right-0 top-full mt-1 bg-white border border-slate-200 rounded-lg shadow-xl z-50 w-52">
                             <div className="p-2 border-b border-slate-100">
-                              <input name="filter_search" aria-label="Search values..."
+                              <input
+                                name="filter_search"
+                                aria-label="Search values..."
                                 type="text"
                                 value={tempFilterSearch}
-                                onChange={e => setTempFilterSearch(e.target.value)}
+                                onChange={(e) => setTempFilterSearch(e.target.value)}
                                 placeholder="Search values..."
-                                className="w-full px-2 py-1 text-xs border border-slate-200 rounded focus:ring-1 focus:ring-blue-500"
+                                className="w-full px-2 py-1 text-xs border border-slate-200 rounded"
                                 autoFocus
-                                onClick={e => e.stopPropagation()}
+                                onClick={(e) => e.stopPropagation()}
                               />
                             </div>
                             <div className="max-h-48 overflow-y-auto p-1">
-                              {getUniqueValues(key)
-                                .filter(v => !tempFilterSearch || v.toLowerCase().includes(tempFilterSearch.toLowerCase()))
-                                .map(val => (
+                              {openFilterUniqueValues
+                                .filter((v) => !tempFilterSearch || v.toLowerCase().includes(tempFilterSearch.toLowerCase()))
+                                .map((val) => (
                                   <label key={val} className="flex items-center gap-2 px-2 py-1 hover:bg-slate-50 rounded cursor-pointer text-xs">
-                                    <input name="has" aria-label="Has"
+                                    <input
                                       type="checkbox"
                                       checked={tempFilterValues.has(val)}
-                                      onChange={e => {
+                                      onChange={(e) => {
                                         const next = new Set(tempFilterValues);
-                                        if (e.target.checked) next.add(val); else next.delete(val);
+                                        if (e.target.checked) next.add(val);
+                                        else next.delete(val);
                                         setTempFilterValues(next);
                                       }}
                                       className="rounded"
@@ -1297,13 +1550,22 @@ export function CustomerDatabaseExcel({
                             </div>
                             <div className="flex gap-2 p-2 border-t border-slate-100">
                               <button
-                                onClick={() => { setTempFilterValues(new Set()); }}
+                                onClick={() => setTempFilterValues(new Set())}
                                 className="flex-1 px-2 py-1 text-xs text-slate-600 border border-slate-300 rounded hover:bg-slate-50"
                               >
                                 Clear
                               </button>
                               <button
-                                onClick={() => applyFilter(key)}
+                                onClick={() => {
+                                  setColumnFilters((prev) => {
+                                    const next = { ...prev };
+                                    if (tempFilterValues.size === 0) delete next[key];
+                                    else next[key] = { values: new Set(tempFilterValues) };
+                                    return next;
+                                  });
+                                  setPinnedRowIds(new Set());
+                                  setOpenFilterCol(null);
+                                }}
                                 className="flex-1 px-2 py-1 text-xs text-white bg-blue-600 rounded hover:bg-blue-700"
                               >
                                 Apply
@@ -1314,17 +1576,22 @@ export function CustomerDatabaseExcel({
                       </div>
                     </div>
                     <div
-                      onMouseDown={(e) => { e.stopPropagation(); startResize(e, key); }}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        setResizing({ column: key, startX: e.clientX, startWidth: columnWidths[key] });
+                      }}
                       className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize z-30"
-                      style={{ touchAction: 'none', background: 'transparent' }}
+                      style={{ touchAction: 'none' }}
                     >
-                      <div className="absolute right-0 top-0 bottom-0 w-0.5 hover:w-1 hover:bg-blue-500 transition-all" />
+                      <div className="absolute right-0 top-0 bottom-0 w-0.5 hover:w-1 hover:bg-blue-500" />
                     </div>
                   </th>
                 );
               })}
             </tr>
           </thead>
+
           <tbody>
             {filteredCustomers.length === 0 ? (
               <tr>
@@ -1333,118 +1600,71 @@ export function CustomerDatabaseExcel({
                 </td>
               </tr>
             ) : (
-              filteredCustomers.map((customer) => {
-                const isRowSelected = selectedRows.has(customer.id);
-                return (
-                  <React.Fragment key={customer.id}>
-                    <tr
-                      className={`h-8 min-h-[32px] max-h-[32px] border-b border-slate-200 transition ${
-                        isRowSelected ? 'bg-blue-50/80' : 'hover:bg-slate-50/70'
-                      }`}
-                    >
-                      {/* Frozen Checkbox */}
-                      <td
-                        className={`sticky left-0 ${
-                          isRowSelected ? 'bg-blue-50/90' : 'bg-white'
-                        } z-20 border-r border-slate-200 text-center h-8 p-0`}
-                        style={{ width: 36, minWidth: 36, maxWidth: 36 }}
-                      >
-                        <input
-                          name="selected"
-                          aria-label="Select item"
-                          type="checkbox"
-                          checked={isRowSelected}
-                          onChange={() => toggleRowSelection(customer.id)}
-                          className="rounded border-slate-300 text-blue-600 focus:ring-0"
-                        />
-                      </td>
-
-                      {/* Columns */}
-                      {COLUMNS.map(({ key }) => {
-                        const isCompany = key === 'company_name';
-                        return (
-                          <td
-                            key={key}
-                            className={`border-r border-slate-200 h-8 p-0 text-[11px] truncate ${
-                              isCompany
-                                ? `sticky left-[36px] ${
-                                    isRowSelected ? 'bg-blue-50/90' : 'bg-white'
-                                  } z-10 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.08)] font-semibold text-slate-900`
-                                : ''
-                            }`}
-                            style={{ width: columnWidths[key], minWidth: columnWidths[key], maxWidth: columnWidths[key] }}
-                          >
-                            {renderCell(customer, key as keyof Customer)}
-                          </td>
-                        );
-                      })}
-                    </tr>
-
-                    {/* Expandable Multi-Contact Sub-Row */}
-                    {expandedContactRows.has(customer.id) && (
-                      <tr className="bg-slate-50/95 border-b-2 border-slate-300">
-                        <td colSpan={COLUMNS.length + 1} className="px-5 py-2.5">
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-bold text-slate-800 uppercase flex items-center gap-1.5">
-                                <Users className="w-3.5 h-3.5 text-blue-600" />
-                                Structured Multi-Contact Directory &bull; {customer.company_name}
-                              </span>
-                              <span className="text-[10px] text-slate-500">
-                                Direct department contacts (Purchasing, Import, QA)
-                              </span>
-                            </div>
-
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                              {parseCustomerContacts(customer).map((card, cIdx) => (
-                                <div key={cIdx} className="bg-white border border-slate-200 rounded-lg p-2 shadow-2xs space-y-1">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-xs font-bold text-slate-900 truncate">{card.name}</span>
-                                    {card.isPrimary ? (
-                                      <span className="text-[9px] font-bold px-1.5 py-0.2 bg-blue-100 text-blue-800 rounded">
-                                        Primary
-                                      </span>
-                                    ) : (
-                                      <span className="text-[9px] font-bold px-1.5 py-0.2 bg-slate-100 text-slate-700 rounded">
-                                        Secondary
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="text-[10.5px] text-slate-600 font-medium">{card.designation}</div>
-                                  <div className="flex items-center gap-1 text-[10.5px] text-blue-700 font-mono truncate">
-                                    <Mail className="w-3 h-3 text-slate-400 flex-shrink-0" />
-                                    <span className="truncate">{card.email || '—'}</span>
-                                  </div>
-                                  <div className="flex items-center gap-1 text-[10.5px] text-slate-600 font-mono">
-                                    <Phone className="w-3 h-3 text-slate-400 flex-shrink-0" />
-                                    <span>{card.phone || '—'}</span>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                  </React.Fragment>
-                );
-              })
+              <>
+                {virtualWindow.topPadding > 0 && (
+                  <tr style={{ height: virtualWindow.topPadding }} aria-hidden="true">
+                    <td colSpan={COLUMNS.length + 1} />
+                  </tr>
+                )}
+                {filteredCustomers
+                  .slice(virtualWindow.startIndex, virtualWindow.endIndex + 1)
+                  .map((customer, sliceIdx) => {
+                    const rowIndex = virtualWindow.startIndex + sliceIdx;
+                    const isActiveRow = activeCell?.rowIndex === rowIndex;
+                    const inRowRange =
+                      normRange !== null && rowIndex >= normRange.minRow && rowIndex <= normRange.maxRow;
+                    return (
+                      <CustomerExcelRow
+                        key={customer.id}
+                        customer={customer}
+                        rowIndex={rowIndex}
+                        columns={COLUMNS}
+                        columnWidths={columnWidths}
+                        isRowChecked={selectedRows.has(customer.id)}
+                        isActiveRow={isActiveRow}
+                        activeColIndex={isActiveRow ? activeCell?.colIndex ?? null : null}
+                        editingColIndex={editingCell?.rowIndex === rowIndex ? editingCell.colIndex : null}
+                        editorSeedValue={editingCell?.rowIndex === rowIndex ? editorSeedValue : ''}
+                        rangeMinCol={inRowRange ? normRange.minCol : null}
+                        rangeMaxCol={inRowRange ? normRange.maxCol : null}
+                        dirtyFieldsKey={getDirtyFieldsKey(customer.id)}
+                        failedFieldsKey={getFailedFieldsKey(customer.id)}
+                        isExpanded={expandedContactRows.has(customer.id)}
+                        onToggleCheck={handleToggleCheck}
+                        onCellMouseDown={handleCellMouseDown}
+                        onCellMouseEnter={handleCellMouseEnter}
+                        onCellDoubleClick={handleCellDoubleClick}
+                        onCommitEdit={handleCommitEdit}
+                        onCancelEdit={handleCancelEdit}
+                        onToggleExpand={handleToggleExpand}
+                        onAssignSales={handleAssignModalOpen}
+                        onDeleteRow={handleDeleteRow}
+                        onRestoreRow={handleRestoreCustomer}
+                      />
+                    );
+                  })}
+                {virtualWindow.bottomPadding > 0 && (
+                  <tr style={{ height: virtualWindow.bottomPadding }} aria-hidden="true">
+                    <td colSpan={COLUMNS.length + 1} />
+                  </tr>
+                )}
+              </>
             )}
           </tbody>
         </table>
       </div>
 
-      <div className="px-3 py-1.5 border-t border-slate-200 bg-slate-50/80 text-xs text-slate-600">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-medium text-slate-700">
-            {filteredCustomers.length} customer(s)
-            {filteredCustomers.length !== customers.length && ` (filtered from ${customers.length} total)`}
-            {selectedRows.size > 0 && ` • ${selectedRows.size} selected`}
-          </span>
-          <span className="text-[10px] text-slate-400">
-            Double-click cell to inline edit &bull; Click column header to sort &bull; Drag edge to resize &bull; Frozen company column
-          </span>
-        </div>
+      {/* Compact Footer */}
+      <div className="px-3 py-1 border-t border-slate-200 bg-slate-50/80 text-[10.5px] text-slate-600 flex items-center justify-between gap-2 flex-wrap">
+        <span className="font-medium text-slate-700 tabular-nums">
+          {filteredCustomers.length} customer(s)
+          {filteredCustomers.length !== customers.length && ` (filtered from ${customers.length})`}
+          {selectedRows.size > 0 && ` • ${selectedRows.size} selected`}
+          {` • showing ${Math.max(0, virtualWindow.endIndex - virtualWindow.startIndex + 1)} rows`}
+        </span>
+        <span className="text-[10px] text-slate-400">
+          Click &amp; type • Double-click/F2 edit • Tab/Arrows/Enter navigate • Cmd/Ctrl+C/X/V/Z/S • Frozen company column
+        </span>
       </div>
 
       <Modal
@@ -1455,9 +1675,12 @@ export function CustomerDatabaseExcel({
         noPadding
       >
         <BulkEmailComposer
-          selectedCustomers={getSelectedCustomersForEmail()}
+          selectedCustomers={Array.from(selectedRows)
+            .map((id) => customers.find((c) => c.id === id))
+            .filter((c): c is CustomerExcelRecord => !!c && !!c.email)
+            .map((c) => ({ id: c.id, company_name: c.company_name, email: c.email!, contact_person: c.contact_person }))}
           onClose={() => { setBulkEmailModalOpen(false); setSelectedRows(new Set()); }}
-          onComplete={() => { setBulkEmailModalOpen(false); setSelectedRows(new Set()); loadCustomers(); }}
+          onComplete={() => { setBulkEmailModalOpen(false); setSelectedRows(new Set()); }}
         />
       </Modal>
 
@@ -1466,21 +1689,20 @@ export function CustomerDatabaseExcel({
           <div className="bg-white rounded-xl shadow-xl p-6 max-w-sm w-full">
             <h3 className="text-base font-semibold text-gray-900 mb-1">Assign Salesperson</h3>
             <p className="text-sm text-gray-500 mb-4">{assignModal.contactName}</p>
-            <select name="sales_member" aria-label="Sales Member"
+            <select
+              name="sales_member"
+              aria-label="Sales Member"
               value={selectedSalesMember}
-              onChange={e => setSelectedSalesMember(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 mb-4"
+              onChange={(e) => setSelectedSalesMember(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg mb-4"
             >
               <option value="">Select salesperson...</option>
-              {salesMembers.map(m => (
+              {salesMembers.map((m) => (
                 <option key={m.id} value={m.id}>{m.name}</option>
               ))}
             </select>
             <div className="flex gap-3 justify-end">
-              <button
-                onClick={() => setAssignModal(null)}
-                className="px-4 py-2 text-sm border border-gray-300 rounded-lg hover:bg-gray-50"
-              >
+              <button onClick={() => setAssignModal(null)} className="px-4 py-2 text-sm border border-gray-300 rounded-lg hover:bg-gray-50">
                 Cancel
               </button>
               <button
@@ -1495,24 +1717,16 @@ export function CustomerDatabaseExcel({
         </div>
       )}
 
-      {/* Dependency Conflict & Archive Recommendation Modal */}
       {deleteConflictModal && (
         <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg p-6 border border-slate-200 animate-in fade-in zoom-in-95 duration-100">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg p-6 border border-slate-200">
             <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100 mb-4 text-amber-600">
               <ShieldAlert className="w-5 h-5 shrink-0" />
-              <h3 className="text-base font-bold text-slate-900">
-                Cannot Delete Customer with Historical Records
-              </h3>
+              <h3 className="text-base font-bold text-slate-900">Cannot Delete Customer with Historical Records</h3>
             </div>
-
-            <p className="text-xs text-slate-600 mb-3 leading-relaxed">
-              Permanent deletion was stopped because the following customer(s) contain transaction, inquiry, or communication history. Deleting them would break CRM audit trails and corrupt historical logs:
-            </p>
-
             <div className="max-h-56 overflow-y-auto space-y-2 mb-4 p-3 bg-amber-50/60 rounded-lg border border-amber-200/80 text-xs">
-              {deleteConflictModal.mustArchive.map(item => (
-                <div key={item.id} className="bg-white p-2.5 rounded border border-amber-200 shadow-2xs">
+              {deleteConflictModal.mustArchive.map((item) => (
+                <div key={item.id} className="bg-white p-2.5 rounded border border-amber-200">
                   <div className="font-bold text-slate-900">{item.company_name}</div>
                   <ul className="list-disc list-inside text-amber-800 text-[11px] mt-1 space-y-0.5">
                     {item.report.summaryList.map((s, idx) => (
@@ -1521,29 +1735,13 @@ export function CustomerDatabaseExcel({
                   </ul>
                 </div>
               ))}
-              {deleteConflictModal.safeToDelete.length > 0 && (
-                <div className="text-[11px] text-slate-500 italic pt-1">
-                  Note: {deleteConflictModal.safeToDelete.length} unused record(s) with 0 history will be permanently deleted.
-                </div>
-              )}
             </div>
-
-            <div className="p-3 bg-blue-50/80 rounded-lg border border-blue-200 text-xs text-blue-900 mb-4">
-              <div className="font-semibold flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                Recommended Action: Archive Customer
-              </div>
-              <p className="text-[11px] text-blue-800 mt-1">
-                Archiving deactivates the customer from active CRM sales lists while preserving all historical inquiries, quotes, emails, and audit trails intact.
-              </p>
-            </div>
-
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
               <button
                 type="button"
                 disabled={deleting}
                 onClick={() => setDeleteConflictModal(null)}
-                className="px-3.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition"
+                className="px-3.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg"
               >
                 Cancel
               </button>
@@ -1551,7 +1749,7 @@ export function CustomerDatabaseExcel({
                 type="button"
                 disabled={deleting}
                 onClick={handleArchiveConflictConfirm}
-                className="px-4 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg shadow-2xs transition flex items-center gap-1.5 disabled:opacity-50"
+                className="px-4 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg flex items-center gap-1.5 disabled:opacity-50"
               >
                 <Archive className="w-3.5 h-3.5" />
                 {deleting ? 'Archiving...' : `Archive ${deleteConflictModal.mustArchive.length} Customer(s)`}
