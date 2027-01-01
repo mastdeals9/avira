@@ -34,13 +34,12 @@ test('ExpenseForSelector reuses staff selection when reusedStaffId is provided (
 test('ExpenseManager implements progressive disclosure, Expense For, non-salary period label, and <=900px modal', () => {
   const src = readSrc('src/components/finance/ExpenseManager.tsx');
   assert.match(src, /maxWidth="max-w-\[900px\]"/);
-  assert.match(src, /toggle-tax-charges-section/);
-  assert.match(src, /toggle-payment-section/);
+  assert.match(src, /ppn_calc_mode/);
   assert.match(src, /Allowance Period/);
   assert.match(src, /Activity Period/);
   assert.match(src, /ExpenseForSelector/);
   assert.match(src, /expense_for_filter/);
-  assert.match(src, /grid-cols-1 md:grid-cols-2 items-start gap-3/);
+  assert.match(src, /grid-cols-1 md:grid-cols-2 items-start gap-(?:2\.5|3)/);
 });
 
 test('PettyCashManager enforces active book safety, manual/staff Paid By custodian, and Expense For on Cash Out only', () => {

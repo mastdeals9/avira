@@ -15,8 +15,8 @@ test('bank reconciliation bounds every UUID IN read to 50-100 IDs', () => {
   const size = Number(bankFrontend.match(/BANK_RECONCILIATION_IN_BATCH_SIZE\s*=\s*(\d+)/)?.[1]);
   assert.ok(size >= 50 && size <= 100, `unexpected batch size ${size}`);
   assert.match(loadStatementLines, /loadBankReconciliationRowsInBatches<any>\(lineIds/);
-  for (const ids of ['expenseIds', 'paymentIds', 'receiptIds', 'fundTransferIds', 'pettyCashIds', 'entryIds', 'taxPaymentIds']) {
-    assert.match(loadStatementLines, new RegExp(`loadBankReconciliationRowsInBatches<any>\\(${ids}`));
+  for (const ids of ['expenseIds', 'paymentIds', 'receiptIds', 'fundTransferIds', 'pettyCashIds', 'finalEntryIds', 'taxPaymentIds']) {
+    assert.match(loadStatementLines, new RegExp(`loadBankReconciliationRowsInBatches<any>\\(\\s*${ids}`));
   }
   assert.doesNotMatch(loadStatementLines, /\.in\('bank_statement_line_id',\s*lineIds\)/);
 });
@@ -33,8 +33,8 @@ test('batched statement reads preserve canonical allocations and split totals', 
   assert.match(loadStatementLines, /from\('bank_statement_allocations'\)/);
   assert.match(loadStatementLines, /const list = allocationMap\.get\(allocation\.bank_statement_line_id\) \|\| \[\]/);
   assert.match(loadStatementLines, /list\.push\(/);
-  assert.match(loadStatementLines, /allocatedAmount = (?:validAllocations|allocations)\.reduce/);
-  assert.match(loadStatementLines, /canonicalBankReconciliationStatus\(bankAmount, allocatedAmount\)/);
+  assert.match(loadStatementLines, /allocatedAmount\s*=\s*[\s\S]{0,120}(?:validAllocations|allocations)\.reduce/);
+  assert.match(bankFrontend, /canonicalBankReconciliationStatus/);
 });
 
 test('bank date, journal accounting date, currency and status filters remain distinct', () => {

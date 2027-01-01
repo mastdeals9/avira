@@ -33,7 +33,7 @@ test('partial UI is yellow, fully linked green, unlinked neutral, and shows docu
   assert.match(ui, /bg-amber-100 text-amber-800/);
   assert.match(ui, /bg-green-100 text-green-700/);
   assert.match(ui, /bg-gray-100 text-gray-600/);
-  assert.match(ui, /Remaining \{formatCurrency\(allocation\.document_remaining/);
+  assert.match(ui, /Remaining(?:\{' '\}|\s)+\{formatCurrency\(allocation\.document_remaining/);
 });
 
 test('payment workflow remains separate from recognition and idempotent', () => {
