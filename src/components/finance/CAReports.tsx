@@ -714,13 +714,21 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
       return;
     }
 
-    const { data: settings } = await supabase
-      .from('app_settings')
-      .select('company_name')
-      .limit(1)
-      .maybeSingle();
+    const [{ data: settings }, { data: profile }] = await Promise.all([
+      supabase.from('app_settings').select('company_name').limit(1).maybeSingle(),
+      supabase.from('company_profiles').select('company_legal_name, company_name').limit(1).maybeSingle(),
+    ]);
 
-    const companyName = settings?.company_name || 'Your Company Name';
+    const companyName = String(
+      (settings as { company_name?: string | null } | null)?.company_name
+      || (profile as { company_legal_name?: string | null; company_name?: string | null } | null)?.company_legal_name
+      || (profile as { company_name?: string | null } | null)?.company_name
+      || ''
+    ).trim();
+    if (!companyName) {
+      alert('Export stopped: Company name is not configured in app_settings or company_profiles.');
+      return;
+    }
 
     let worksheetData: any[] = [];
     let filename = '';

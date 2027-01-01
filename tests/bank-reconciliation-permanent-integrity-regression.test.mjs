@@ -6,11 +6,11 @@ import { Client } from 'pg';
 const DB_CONNECTION = process.env.READONLY_AUDIT_DB_URL;
 
 const migrationFix = fs.readFileSync(
-  'supabase/migrations/20261013190000_bank_reconciliation_permanent_integrity_fix.sql',
+  'supabase/migrations_archive/local_only_legacy/20261013190000_bank_reconciliation_permanent_integrity_fix.sql',
   'utf8',
 );
 const migrationRepair = fs.readFileSync(
-  'supabase/migrations/20261013191000_repair_july_imron_and_august_tx_cargo.sql',
+  'supabase/migrations_archive/local_only_legacy/20261013191000_repair_july_imron_and_august_tx_cargo.sql',
   'utf8',
 );
 

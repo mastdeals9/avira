@@ -622,3 +622,39 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 ### E. Honest Release Readiness
 - **Status:** **FRONTEND & EXCEL BRIDGE FIX READY (`ed680e5a`); FULL LEGACY TEST SUITE MIGRATION INCOMPLETE (`137/200 PASS`).**
 - **Strict Constraints Preserved:** Zero production Supabase writes, zero DDL, zero reapplication of `20270101135858`, zero real emails sent, zero Bolt publish.
+
+
+---
+
+## 22. Verified Real Browser Stock/Profitability Exports, CRM 2-Session Data Safety & Company Name Fix (2027-01-01)
+
+### A. Company Name Resolution Fix (`CAReports.tsx` + `salesProfitabilityExcelExport.ts`)
+- Eliminated the last `'Your Company Name'` fallback in `src/components/finance/CAReports.tsx`.
+- Standardized both `CAReports.tsx` and `salesProfitabilityExcelExport.ts` on `app_settings.company_name` → `company_profiles.company_legal_name` → `company_profiles.company_name` (failing closed with an explicit configuration error if none exists).
+
+### B. Real Browser `.xlsx` Downloads Reconciled to Local QA PostgreSQL (`35 kg / Rp 2,450,000 / Rp 1,050,000 / Rp 450,000`)
+- Seeded canonical lifecycle in local QA (`127.0.0.1:54322`): `QA-CANON-B01` (`50 kg @ 60k`) → `SO-QA-XL-LC` / `DC-QA-XL-LC` / `SI-QA-XL-LC` (`20 kg @ 100k`) → `credit_note` (`5 kg` saleable) → `EXP-QA-XL-LC-500K` (`Rp 500,000` freight, post-sale).
+- Applied already-synced migrations `20261231160216` & `20270101064147` to **local QA only** (zero production changes).
+- **`Stock_Report_As_Of_2027-01-01.xlsx`** (downloaded via `/finance/ca-reports` → Stock Report):
+  - Cover Sheet Entity: **`PT QA Local Pharma Tbk (Synthetic)`** (zero `'Your Company Name'`).
+  - Data row & total: `QA-PROD-001 | QA Corn Starch BP | kg | 35 | 70000 | 2450000` — **EXACT MATCH**.
+- **`Sales_Profitability_Detailed_Custom_Range_2026-12-15_to_2026-12-31.xlsx`** (downloaded via `/reports` → Export → `Generate Full Drill-Down`):
+  - Header across all 3 sheets: **`PT QA Local Pharma Tbk (Synthetic) / AVIRA ERP`**.
+  - `SUMMARY`: Gross Sales `2,000,000`, Returns `-500,000`, Net Sales `1,500,000`, Product COGS `1,400,000`, Return COGS `-350,000`, **Net Product Cost `1,050,000`**, **Product Gross Profit `450,000`** (`30%` margin). GL 5100 bridge honestly displays **`UNRECONCILED`** (residual `-1,400,000` from manual fixture JE — no fake reconciled label).
+  - `PRODUCT PROFITABILITY`: `QA Corn Starch BP | 15 kg | 100,000 | 70,000 | 1,500,000 | 1,050,000 | 450,000`.
+  - `SALES DETAIL`: `SI-QA-XL-LC` (`20 kg`, `1,400,000`) + `CREDIT NOTES` (`-500,000`, `-350,000`) = `PRODUCT PROFITABILITY TOTAL` (`15 kg`, `1,500,000`, `1,050,000`, `450,000`).
+
+### C. CRM Multi-User Data Safety (2 Authenticated Browser Sessions: `qa.admin@local.test` & `qa.sales@local.test`)
+- Synthetic `crm_contacts` (`QA-SAFETY-A`, `QA-SAFETY-B`, deleted after test):
+  - **Edit + Hard Reload Persistence:** **PASS** (`Alice Admin Edit` survived full reload).
+  - **Undo / Redo (`Meta+z` / `Meta+Shift+z`):** **PASS** (`afterUndo=true`, `afterRedo=true`).
+  - **Concurrent Stale-Write Protection:** **PASS** (Admin updated `QA-SAFETY-B` behind Sales' back; Sales' stale PATCH returned HTTP `200` with `[]` — 0 rows modified — `conflictUiCount=1`, DB preserved `"Bob Updated By Admin"`).
+  - **Simulated HTTP 500 Save Failure:** **PASS** (`errUiCount=4`, DB preserved `"Alice Temp Edit"`, zero silent loss).
+
+### D. Finance 200-File Regression Suite Status (Exact Post-Fix Run)
+- **`138 PASS / 62 FAIL`** (`archived_migration` reduced `3 → 0`):
+  - `0` archived migration `ENOENT` (all 3 redirected to `supabase/migrations_archive/local_only_legacy/`).
+  - `6` legacy ephemeral `initdb` cluster tests requiring `/tmp/.s.PGSQL.54329` (intentionally NOT redirected to `127.0.0.1:54322` because they `DROP/CREATE DATABASE`).
+  - `1` linked production CLI `403` blocked (`pph22-import-classification-regression`).
+  - `55` legacy assertion/fixture/hook failures (including the 5 `READONLY_AUDIT_DB_URL` files now connecting to local QA with SSL auto-disabled for localhost, failing on missing historical production records/CoA `6100`).
+- Verification gates: `eslint` (0 errors on modified files), `npm run typecheck` (0 errors), `npm run build` (clean in `36.92s`).

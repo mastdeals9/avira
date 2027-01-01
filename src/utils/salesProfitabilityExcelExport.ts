@@ -1076,18 +1076,24 @@ export async function generateSalesProfitabilityExcel(
 ): Promise<void> {
   const { startDate, endDate, label, exportFormat = 'detailed' } = options;
 
-  const [dataset, settingsRes] = await Promise.all([
+  const [dataset, settingsRes, profileRes] = await Promise.all([
     fetchCanonicalSalesProfitability({
       startDate,
       endDate,
       onProgress,
     }),
     supabase.from('app_settings').select('company_name').limit(1).maybeSingle(),
+    supabase.from('company_profiles').select('company_legal_name, company_name').limit(1).maybeSingle(),
   ]);
 
-  const companyName = String((settingsRes.data as { company_name?: string | null } | null)?.company_name || '').trim();
+  const companyName = String(
+    (settingsRes.data as { company_name?: string | null } | null)?.company_name
+    || (profileRes.data as { company_legal_name?: string | null; company_name?: string | null } | null)?.company_legal_name
+    || (profileRes.data as { company_name?: string | null } | null)?.company_name
+    || ''
+  ).trim();
   if (!companyName) {
-    throw new Error('Export stopped: company_name is not configured in app_settings.');
+    throw new Error('Export stopped: company_name is not configured in app_settings or company_profiles.');
   }
 
   onProgress?.('Assembling Excel workbook...', 88);

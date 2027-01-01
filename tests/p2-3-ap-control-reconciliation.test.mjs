@@ -5,15 +5,16 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 
 const { Client } = pg;
-const connectionString = process.env.READONLY_AUDIT_DB_URL;
-if (!connectionString) {
-  throw new Error('SUPABASE_DB_URL environment variable is required');
+const connectionString = process.env.LOCAL_QA_DB_URL || process.env.READONLY_AUDIT_DB_URL || "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
+if (/dkrtsqienlhpouohmfki|supabase\.co/i.test(connectionString)) {
+  throw new Error("[SAFETY] Refusing to run write test against non-local database URL.");
 }
+const isLocal = /127\.0\.0\.1|localhost/.test(connectionString);
 
 function getDbClient() {
   return new Client({
     connectionString,
-    ssl: { rejectUnauthorized: false },
+    ...(isLocal ? {} : { ssl: { rejectUnauthorized: false } }),
     connectionTimeoutMillis: 10000,
   });
 }

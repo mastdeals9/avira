@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import pg from 'pg';
 
 const migration24 = fs.readFileSync(
-  'supabase/migrations/20261129240000_master_bank_ap_ar_and_fx_closure.sql',
+  'supabase/migrations_archive/local_only_legacy/20261129240000_master_bank_ap_ar_and_fx_closure.sql',
   'utf8'
 );
 

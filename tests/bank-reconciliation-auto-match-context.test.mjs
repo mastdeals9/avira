@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const migration = readFileSync(
-  new URL('../supabase/migrations/20261024183000_improve_bank_auto_match_context.sql', import.meta.url),
+  new URL('../supabase/migrations_archive/local_only_legacy/20261024183000_improve_bank_auto_match_context.sql', import.meta.url),
   'utf8',
 );
 const ui = readFileSync(
