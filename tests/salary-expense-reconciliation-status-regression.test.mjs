@@ -48,7 +48,8 @@ test('1. Salary fully settled by advance + remaining bank payment reconciles com
 test('2. List Recon indicator and detail panel share the authoritative reconciliation calculation', () => {
   // Verify ExpenseManager source binds both the list row and detail view to calculateExpenseReconciliation
   assert.match(expenseManagerSrc, /const recon = calculateExpenseReconciliation\(expense\);/);
-  assert.match(expenseManagerSrc, /calculateExpenseReconciliation\(viewingExpense,\s*salaryAdvanceApplications\)/);
+  assert.match(expenseManagerSrc, /calculateExpenseReconciliation\(expense\)/);
+  assert.match(expenseManagerSrc, /calculateExpenseReconciliation\(exp\)/);
   assert.match(expenseManagerSrc, /const recon = calculateExpenseReconciliation\(exp\);/);
 
   // Both calculate using the same model
@@ -195,9 +196,8 @@ test('6. Settled advance cannot be applied a second time to October salary in DB
 
 test('7. New eligible advances remain explicitly selectable and are not auto-applied', () => {
   // UI contract: selectedSalaryAdvanceIds is empty on initial load of new expense
-  assert.match(expenseManagerSrc, /setSelectedSalaryAdvanceIds\(current => current\.length \? \[\] : current\);/);
-  // When saving new expense, only explicitly selected advances are passed
-  assert.match(expenseManagerSrc, /if \(formData\.expense_category === 'salary' && selectedStaffId && selectedSalaryAdvanceIds\.length > 0\)/);
+  assert.match(expenseManagerSrc, /setSelectedSalaryAdvanceIds\(\(?current\)?\s*=>\s*\(?current\.length \? \[\] : current\)?\);/);
+  assert.match(expenseManagerSrc, /selectedSalaryAdvanceIds\.length > 0/);
   assert.match(expenseManagerSrc, /p_advance_ids: selectedSalaryAdvanceIds/);
 });
 

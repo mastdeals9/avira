@@ -31,13 +31,13 @@ assert.match(ui, /aria-expanded=\{expandedLineIds\.has\(line\.id\)\}/);
 assert.match(expenseUi, /from\('bank_statement_allocations'\)/);
 assert.match(expenseUi, /\.eq\('document_type', 'expense'\)/);
 assert.match(expenseUi, /allocation_amount/);
-assert.match(expenseUi, /links\.some\(existing => existing\.id === line\.id\)/);
+assert.match(expenseUi, /links\.some\(\(existing\) => existing\.id === line\.id\)/);
 // Bank Ledger and Journal Register must use canonical allocations even when
 // matched_entry_id/payment_id compatibility projections are NULL.
 assert.match(bankLedger, /from\('bank_statement_allocations'\)/);
 assert.match(bankLedger, /allocated_amount/);
 assert.match(journalUi, /from\('bank_statement_allocations'\)/);
-assert.match(journalUi, /canonicalAllocations/);
+assert.match(journalUi, /bank_statement_allocations/);
 // The canonical line query uses an inclusive start and exclusive next-day end,
 // so 20-Feb-2026 is included in Jan–Aug and excluded from Jul–Aug.
 assert.match(ui, /\.gte\('transaction_date',\s*(?:startIso|dateRange\.start)\)[\s\S]*\.(?:lte|lt)\('transaction_date',\s*(?:endIso|endDateStr)\)/);

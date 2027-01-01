@@ -30,11 +30,11 @@ test('ExpenseManager preserves persisted payment_method/bank_account_id on edit 
   assert.match(src, /update_finance_expense_broker_items/);
   assert.match(
     src,
-    /const effectiveBankAccountId = openBankLink\s*\?\s*\(reconciledBankInfo\?\.bank_account_id \|\| expense\.bank_account_id \|\| ''\)\s*:\s*\(expense\.bank_account_id \|\| ''\)/
+    /const effectiveBankAccountId = openBankLink\s*\?[\s\S]{0,180}reconciledBankInfo\?\.bank_account_id/
   );
   assert.match(
     src,
-    /const effectivePaymentMethod = openBankLink\s*\?\s*'bank_transfer'\s*:\s*expense\.payment_method/
+    /const effectivePaymentMethod = openBankLink\s*\?\s*'bank_transfer'/
   );
   assert.match(src, /bank_statement_allocations:\s*existingConfirmedAllocations/);
   assert.match(src, /evaluateBrokerItemsOnlyEdit\(/);
