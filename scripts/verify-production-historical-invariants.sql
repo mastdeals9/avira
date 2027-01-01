@@ -4,15 +4,21 @@
 -- Strictly READ-ONLY SELECT statements. Zero writes, zero DDL, zero side effects.
 -- ============================================================================
 
--- 1. PPh 22 Advance Tax (COA 1155) & Payable (COA 2137)
--- Expected: 1155 net_debit = 179,791,222.00 | 2137 net_debit = 0.00
+-- 1. PPh 22 Advance Tax (COA 1155) & Payable (COA 2137) — with explicit dated cutoff
+-- Expected: through 2026-08-31: 1155 = 179,791,222.00 | 2137 = 0.00
+--           all-time current:   1155 = 278,846,322.00 | 2137 = 0.00
 SELECT '1_PPH22_COA_BALANCES' AS check_name,
        a.code,
        a.name,
-       ROUND(COALESCE(SUM(jel.debit), 0) - COALESCE(SUM(jel.credit), 0), 2) AS net_debit
+       ROUND(COALESCE(SUM(jel.debit - jel.credit) FILTER (WHERE je.entry_date <= '2026-08-31'), 0), 2) AS net_debit_aug_cutoff,
+       ROUND(COALESCE(SUM(jel.debit - jel.credit), 0), 2) AS net_debit_current
 FROM public.chart_of_accounts a
 LEFT JOIN public.journal_entry_lines jel ON jel.account_id = a.id
-LEFT JOIN public.journal_entries je ON je.id = jel.journal_entry_id
+LEFT JOIN public.journal_entries je
+       ON je.id = jel.journal_entry_id
+      AND je.is_posted = true
+      AND NOT COALESCE(je.is_reversed, false)
+      AND NOT COALESCE(je.is_cancelled, false)
 WHERE a.code IN ('1155', '2137')
 GROUP BY a.code, a.name
 ORDER BY a.code;
@@ -25,12 +31,14 @@ SELECT '2_OUTSTANDING_PPH22' AS check_name,
 FROM public.vw_outstanding_tax
 WHERE tax_type = 'PPh22';
 
--- 3. Prepaid Import PPh 22 Advance Tax Report
--- Independently verified: 9 records through 2026-08-31 = Rp 179,791,222.00;
--- current 12 records total = Rp 278,846,322.00.
+-- 3. Prepaid Import PPh 22 Advance Tax Report — with explicit dated cutoff
+-- Expected: through 2026-08-31: 9 records = Rp 179,791,222.00
+--           all-time current:   12 records = Rp 278,846,322.00
 SELECT '3_PPH22_ADVANCE_REPORT' AS check_name,
-       COUNT(*) AS cnt_all,
-       ROUND(COALESCE(SUM(pph22_amount), 0), 2) AS total_all
+       COUNT(*) FILTER (WHERE expense_date <= '2026-08-31') AS cnt_aug_cutoff,
+       ROUND(COALESCE(SUM(pph22_amount) FILTER (WHERE expense_date <= '2026-08-31'), 0), 2) AS total_aug_cutoff,
+       COUNT(*) AS cnt_current,
+       ROUND(COALESCE(SUM(pph22_amount), 0), 2) AS total_current
 FROM public.vw_pph22_advance_tax_report;
 
 -- 4. PPh_Unifikasi Withholding Totals (2026 Feb, Jun, Aug)
@@ -78,20 +86,31 @@ FROM public.finance_expenses
 WHERE voucher_number IN ('EXP/26/287', 'EXP/26/365', 'EXP/26/403', 'EXP/26/457')
 ORDER BY voucher_number;
 
--- 7. Container E0000085/2627 Landed Cost Pool
--- Independently verified: raw Rp 66,658,805 reconciles to Rp 65,093,748 after
--- recovering broker VAT and including SKI fees; actual batch allocation Rp 65,093,748.01.
+-- 7. Container E0000085/2627 Landed Cost Pool (canonical formula + batch allocation)
+-- Independently verified: reconciled pool = Rp 65,093,748; actual batch alloc = Rp 65,093,748.01.
 SELECT '7_CONTAINER_E0000085_POOL' AS check_name,
        ic.container_ref,
-       COUNT(fe.id) AS expense_count,
-       ROUND(COALESCE(SUM(fe.amount), 0), 2) AS raw_expense_sum
+       ic.bl_number,
+       COUNT(DISTINCT fe.id) AS expense_count,
+       ROUND(COALESCE(SUM(fe.amount), 0), 2) AS raw_expense_sum,
+       ROUND(COALESCE((
+         SELECT SUM(COALESCE(b.import_cost_allocated, 0))
+         FROM public.batches b
+         WHERE b.import_container_id = ic.id
+       ), 0), 2) AS batch_allocated_sum
 FROM public.import_containers ic
 LEFT JOIN public.finance_expenses fe
        ON fe.import_container_id = ic.id
       AND fe.include_in_landed_cost = true
       AND fe.approval_status = 'approved'
-WHERE ic.container_ref = 'E0000085/2627'
-GROUP BY ic.container_ref;
+WHERE ic.container_ref ILIKE '%E0000085/2627%'
+   OR ic.notes ILIKE '%E0000085/2627%'
+   OR EXISTS (
+     SELECT 1 FROM public.purchase_invoices pi
+     WHERE pi.import_container_id = ic.id
+       AND pi.invoice_number ILIKE '%E0000085/2627%'
+   )
+GROUP BY ic.id, ic.container_ref, ic.bl_number;
 
 -- 8. Global Trial Balance Balance Check (active posted, unreversed, uncancelled)
 -- Expected: diff = 0.00
@@ -146,27 +165,33 @@ FROM public.vw_canonical_tax_period_amounts
 WHERE fiscal_year = 2026 AND period_month = 8 AND tax_type <> 'PPN'
 ORDER BY tax_type;
 
--- 12. ITEM 2 — Misallocated / Cross-Period PPh Allocation Diagnostic (EXP/26/222, EXP/26/179, EXP/26/180)
--- Expected: EXP/26/222 (87,500 PPh21 -> PPh23), EXP/26/179 & 180 (50,000 each -> Nov)
+-- 12. ITEM 2 — Misallocated / Cross-Period PPh Rows (allocations AND header-only expenses)
+-- Includes expense-header period assignments even when no allocation row exists.
 SELECT '12_PPH_MISALLOCATED_ROWS' AS check_name,
        fe.voucher_number,
        fe.expense_date,
        tc.tax_type AS expense_tax_type,
-       tp.tax_type AS alloc_tax_type,
-       tp.fiscal_year,
-       tp.period_month,
-       ROUND(fepa.recognized_pph_amount, 2) AS recognized_pph_amount,
-       fepa.is_reversed
-FROM public.finance_expense_pph_allocations fepa
-JOIN public.finance_expenses fe ON fe.id = fepa.expense_id
+       COALESCE(tp_alloc.tax_type, tp_hdr.tax_type) AS assigned_tax_type,
+       COALESCE(tp_alloc.fiscal_year, tp_hdr.fiscal_year) AS assigned_year,
+       COALESCE(tp_alloc.period_month, tp_hdr.period_month) AS assigned_month,
+       CASE WHEN fepa.id IS NOT NULL THEN 'allocation_row' ELSE 'expense_header_only' END AS assignment_source,
+       ROUND(COALESCE(fepa.recognized_pph_amount, fe.pph_amount), 2) AS pph_amount,
+       COALESCE(fepa.is_reversed, false) AS is_reversed
+FROM public.finance_expenses fe
 LEFT JOIN public.tax_codes tc ON tc.id = fe.pph_code_id
-JOIN public.tax_periods tp ON tp.id = fepa.tax_period_id
-WHERE fe.voucher_number IN ('EXP/26/222', 'EXP/26/179', 'EXP/26/180')
-   OR (NOT COALESCE(fepa.is_reversed, false)
-       AND (tc.tax_type IS DISTINCT FROM tp.tax_type
-            OR EXTRACT(YEAR FROM fe.expense_date)::int <> tp.fiscal_year
-            OR EXTRACT(MONTH FROM fe.expense_date)::int <> tp.period_month))
-ORDER BY fe.voucher_number, tp.fiscal_year, tp.period_month;
+LEFT JOIN public.finance_expense_pph_allocations fepa
+       ON fepa.expense_id = fe.id AND NOT COALESCE(fepa.is_reversed, false)
+LEFT JOIN public.tax_periods tp_alloc ON tp_alloc.id = fepa.tax_period_id
+LEFT JOIN public.tax_periods tp_hdr ON tp_hdr.id = fe.pph_tax_period_id
+WHERE fe.approval_status = 'approved'
+  AND COALESCE(fe.pph_amount, 0) > 0
+  AND (
+    fe.voucher_number IN ('EXP/26/222', 'EXP/26/179', 'EXP/26/180')
+    OR tc.tax_type IS DISTINCT FROM COALESCE(tp_alloc.tax_type, tp_hdr.tax_type)
+    OR EXTRACT(YEAR FROM fe.expense_date)::int IS DISTINCT FROM COALESCE(tp_alloc.fiscal_year, tp_hdr.fiscal_year)
+    OR EXTRACT(MONTH FROM fe.expense_date)::int IS DISTINCT FROM COALESCE(tp_alloc.period_month, tp_hdr.period_month)
+  )
+ORDER BY fe.voucher_number, assignment_source;
 
 -- 13. August 2026 PPh Tax Payments & Bank Reconciliation Status
 SELECT '13_AUG_2026_TAX_PAYMENTS' AS check_name,
@@ -208,21 +233,23 @@ WHERE entry_number IN (
 )
 ORDER BY entry_number;
 
--- 16. Additional Import Containers Referenced Across Regression Suite
-SELECT '16_HISTORICAL_CONTAINERS' AS check_name,
-       ic.container_ref,
-       COUNT(fe.id) AS linked_approved_expenses,
+-- 16. Additional Import Containers & Purchase Invoice References (kept distinct)
+SELECT '16_HISTORICAL_PI_AND_CONTAINERS' AS check_name,
+       pi.invoice_number AS purchase_invoice_ref,
+       ic.container_ref AS container_ref,
+       COUNT(DISTINCT fe.id) AS linked_approved_expenses,
        ROUND(COALESCE(SUM(fe.amount), 0), 2) AS raw_expense_sum
-FROM public.import_containers ic
+FROM public.purchase_invoices pi
+LEFT JOIN public.import_containers ic ON ic.id = pi.import_container_id
 LEFT JOIN public.finance_expenses fe
        ON fe.import_container_id = ic.id
       AND fe.approval_status = 'approved'
-WHERE ic.container_ref IN (
+WHERE pi.invoice_number IN (
   'E0000041/2627', 'E0000085/2627', 'E0000167/2627',
   'E0000274/2526', 'E0000311/2526', 'E0000333/2526'
 )
-GROUP BY ic.container_ref
-ORDER BY ic.container_ref;
+GROUP BY pi.invoice_number, ic.container_ref
+ORDER BY pi.invoice_number;
 
 -- 17. Additional Historical Sales Invoices (SAPJ-26-016, SAPJ-26-023)
 SELECT '17_MORE_HISTORICAL_INVOICES' AS check_name,
@@ -253,7 +280,7 @@ ORDER BY a.code;
 SELECT '19_BCA_111101_RECON_SUMMARY' AS check_name,
        bsl.matching_status,
        COUNT(*) AS line_count,
-       ROUND(COALESCE(SUM(COALESCE(bsl.credit, 0) - COALESCE(bsl.debit, 0)), 0), 2) AS net_movement
+       ROUND(COALESCE(SUM(COALESCE(bsl.credit_amount, 0) - COALESCE(bsl.debit_amount, 0)), 0), 2) AS net_movement
 FROM public.bank_statement_lines bsl
 JOIN public.bank_accounts ba ON ba.id = bsl.bank_account_id
 JOIN public.chart_of_accounts coa ON coa.id = ba.coa_id

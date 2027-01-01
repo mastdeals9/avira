@@ -69,7 +69,7 @@ test('3. Migration SQL Structural Audit: Idempotency, Admin Identity, and Exact 
 test('4. Live Database Simulation (Transaction Rollback): Idempotency & Post-Correction Parity', async () => {
   const client = new pg.Client({
     connectionString: DB_URL,
-    ssl: { rejectUnauthorized: false }
+    ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false }
   });
 
   await client.connect();

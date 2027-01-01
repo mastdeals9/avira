@@ -9,7 +9,7 @@ const DB_CONNECTION =
 test('Sandi Prasetyo Salary Advance via Petty Cash Verification Suite', async (t) => {
   const client = new pg.Client({
     connectionString: DB_CONNECTION,
-    ssl: { rejectUnauthorized: false },
+    ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false },
   });
   await client.connect();
 

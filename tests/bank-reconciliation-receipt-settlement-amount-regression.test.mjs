@@ -9,7 +9,7 @@ const LIVE_DB_URL = (process.env.READONLY_AUDIT_DB_URL || '');
 function getClient() {
   return new Client({
     connectionString: LIVE_DB_URL,
-    ssl: { rejectUnauthorized: false }
+    ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false }
   });
 }
 

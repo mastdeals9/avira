@@ -7,7 +7,7 @@ const DB_CONN =
   (process.env.READONLY_AUDIT_DB_URL || '');
 
 test('Universal Document Bank — Cross-Module Synchronization & Batch COA Verification Suite', async (t) => {
-  const client = new pg.Client({ connectionString: DB_CONN, ssl: { rejectUnauthorized: false } });
+  const client = new pg.Client({ connectionString: DB_CONN, ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false } });
   await client.connect();
 
   let testProductId = null;

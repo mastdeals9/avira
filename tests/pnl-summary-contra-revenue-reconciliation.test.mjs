@@ -7,7 +7,7 @@ test('P&L Summary Contra Revenue Harmonization Test', async () => {
   const { Client } = pg;
   const client = new Client({
     connectionString: (process.env.READONLY_AUDIT_DB_URL || ''),
-    ssl: { rejectUnauthorized: false }
+    ssl: /127\.0\.0\.1|localhost/.test(String(process.env.LOCAL_QA_DB_URL || process.env.DATABASE_URL || process.env.PGHOST || '127.0.0.1')) ? false : { rejectUnauthorized: false }
   });
 
   await client.connect();
