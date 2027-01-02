@@ -33,7 +33,12 @@ test('Priority 2.2 — Inventory Valuation Bridge (HM000004/2627 Separated) & Re
         Number((Number(r.inventory_gl) - Number(r.total_supported_valuation)).toFixed(2)),
         Number(Number(r.remaining_historical_variance).toFixed(2))
       );
-      assert.ok(Math.abs(Number(r.remaining_historical_variance)) < 35);
+      assert.ok(Number(r.inventory_gl) > 0, 'Live production inventory GL 1130 must be positive');
+      assert.ok(Number(r.physical_batch_valuation) > 0, 'Live production physical batch valuation must be positive');
+      assert.ok(
+        Math.abs(Number(r.remaining_historical_variance)) <= 5,
+        `Live production 1130 variance must be within certified Rp 5 threshold, got ${r.remaining_historical_variance}`
+      );
     } finally {
       await prod.end();
     }
@@ -163,12 +168,89 @@ test('Priority 2.2 — Inventory Valuation Bridge (HM000004/2627 Separated) & Re
     assert.equal(Number(batchWeighted[0].current_stock), 150);
     assert.equal(Number(batchWeighted[0].cost_per_unit), 240000);
 
-    // Complete remaining 50 units -> receiving_complete becomes true
+    // Complete remaining 50 units -> receiving_complete becomes true, weighted avg (100*180k + 100*360k)/200 = 270,000
     const { rows: rec4Done } = await db.query(
       `SELECT public.receive_purchase_invoice_item($1::uuid, $2::jsonb, 50, $3::uuid) AS res`,
       [pii4Id, JSON.stringify({ batch_id: existingBatchId, product_id: productId, make_id: makeId }), randomUUID()]
     );
     assert.equal(rec4Done[0].res.receiving_complete, true);
+    const { rows: batchCompleted } = await db.query(
+      `SELECT current_stock, cost_per_unit FROM public.batches WHERE id = $1`,
+      [existingBatchId]
+    );
+    assert.equal(Number(batchCompleted[0].current_stock), 200);
+    assert.equal(Number(batchCompleted[0].cost_per_unit), 270000);
+
+    // D1. Repeated apply_batch_receipt_weighted_average on layered batch is idempotent
+    await db.query(`SELECT public.apply_batch_receipt_weighted_average($1::uuid, 50, 360000)`, [existingBatchId]);
+    const { rows: batchIdemp } = await db.query(
+      `SELECT cost_per_unit, landed_cost_per_unit FROM public.batches WHERE id = $1`,
+      [existingBatchId]
+    );
+    assert.equal(Number(batchIdemp[0].cost_per_unit), 270000, 'Idempotent layered call must preserve 270,000');
+
+    // D2. Cost-locked batch must not be overwritten by apply_batch_receipt_weighted_average
+    const { rows: lockedSave } = await db.query(
+      `SELECT (public.save_batch_inventory_v1(NULL, $1::jsonb, $2::uuid)->>'batch_id')::uuid AS batch_id`,
+      [
+        JSON.stringify({
+          batch_number: 'TST-LOCKED-1',
+          product_id: productId,
+          make_id: makeId,
+          import_date: '2026-11-27',
+          import_quantity: 150,
+          import_price: 180000,
+        }),
+        randomUUID(),
+      ]
+    );
+    const lockedBatchId = lockedSave[0].batch_id;
+    await db.query(`UPDATE public.batches SET cost_locked = true WHERE id = $1`, [lockedBatchId]);
+    await db.query(`SELECT public.apply_batch_receipt_weighted_average($1::uuid, 50, 360000)`, [lockedBatchId]);
+    const { rows: lockedAfter } = await db.query(
+      `SELECT cost_per_unit, landed_cost_per_unit FROM public.batches WHERE id = $1`,
+      [lockedBatchId]
+    );
+    assert.equal(Number(lockedAfter[0].cost_per_unit), 180000, 'Cost-locked batch cost_per_unit must remain unchanged');
+    assert.equal(Number(lockedAfter[0].landed_cost_per_unit), 180000, 'Cost-locked batch landed_cost_per_unit must remain unchanged');
+
+    // D3. Unlayered legacy batch (current_stock > 0, no purchase_batch_cost_layers) uses exact weighted average
+    const { rows: legacySave } = await db.query(
+      `SELECT (public.save_batch_inventory_v1(NULL, $1::jsonb, $2::uuid)->>'batch_id')::uuid AS batch_id`,
+      [
+        JSON.stringify({
+          batch_number: 'TST-LEGACY-UNLAYERED',
+          product_id: productId,
+          make_id: makeId,
+          import_date: '2026-11-27',
+          import_quantity: 150,
+          import_price: 180000,
+        }),
+        randomUUID(),
+      ]
+    );
+    const legacyBatchId = legacySave[0].batch_id;
+    await db.query(`SELECT public.apply_batch_receipt_weighted_average($1::uuid, 50, 360000)`, [legacyBatchId]);
+    const { rows: legacyAfter } = await db.query(
+      `SELECT cost_per_unit, landed_cost_per_unit FROM public.batches WHERE id = $1`,
+      [legacyBatchId]
+    );
+    assert.equal(Number(legacyAfter[0].cost_per_unit), 240000, 'Unlayered legacy batch must compute exact Rp 240,000 weighted average');
+    assert.equal(Number(legacyAfter[0].landed_cost_per_unit), 240000, 'Unlayered legacy batch landed_cost_per_unit must equal Rp 240,000');
+
+    // D4. Security & search_path check on apply_batch_receipt_weighted_average
+    const { rows: secRows } = await db.query(`
+      SELECT p.prosecdef, p.proconfig
+      FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'public' AND p.proname = 'apply_batch_receipt_weighted_average'
+    `);
+    assert.equal(secRows.length, 1);
+    assert.equal(secRows[0].prosecdef, true, 'apply_batch_receipt_weighted_average must preserve SECURITY DEFINER');
+    assert.ok(
+      Array.isArray(secRows[0].proconfig) && secRows[0].proconfig.includes('search_path=public, pg_temp'),
+      `Expected search_path=public, pg_temp, got ${JSON.stringify(secRows[0].proconfig)}`
+    );
 
     // E. Default duty allocation when no batch has explicit duty flags + idempotency on repeated reallocation
     const pi5Id = randomUUID();
@@ -220,6 +302,23 @@ test('Priority 2.2 — Inventory Valuation Bridge (HM000004/2627 Separated) & Re
       [cont5Id]
     );
     assert.deepEqual(dutyLayers2, dutyLayers1, 'Repeated reallocate_container_costs must not double-capitalize');
+
+    // E2. Separate PIB vs Freight accounting: calculate_container_landed_cost_pool includes freight_import and excludes pib_import
+    const { rows: poolCheck } = await db.query(`SELECT public.calculate_container_landed_cost_pool($1::uuid) AS pool`, [cont5Id]);
+    assert.equal(Number(poolCheck[0].pool), 3000000, 'Freight import must enter calculate_container_landed_cost_pool');
+    const contPibOnlyId = randomUUID();
+    await db.query(
+      `INSERT INTO public.import_containers (id, container_ref, status, import_date)
+       VALUES ($1, 'CONT-TST-PIB-ONLY', 'draft', '2026-11-27')`,
+      [contPibOnlyId]
+    );
+    await db.query(
+      `INSERT INTO public.finance_expenses (id, expense_category, amount, pib_bm_amount, pib_ppn_amount, pib_pph_amount, include_in_landed_cost, import_container_id, expense_date, description, approval_status, voucher_number, created_by)
+       VALUES ($1, 'pib_import', 3000000, 3000000, 0, 0, true, $2, '2026-11-27', 'Separate PIB Duty', 'approved', 'EXP/TST/PIB-SEP', $3)`,
+      [randomUUID(), contPibOnlyId, adminId]
+    );
+    const { rows: pibPoolCheck } = await db.query(`SELECT public.calculate_container_landed_cost_pool($1::uuid) AS pool`, [contPibOnlyId]);
+    assert.equal(Number(pibPoolCheck[0].pool), 0, 'pib_import must stay excluded from non-PIB freight landed cost pool');
 
     // F. Historical batch protection (< 2026-11-27) using isolated synthetic historical batch
     const histContId = randomUUID();
@@ -403,6 +502,18 @@ test('Priority 2.2 — Inventory Valuation Bridge (HM000004/2627 Separated) & Re
        VALUES ($1, 'pib_import', 10000000, 10000000, 0, 0, true, $2, '2026-11-27', 'Pending Partial PIB', 'approved', 'EXP/TST/PEND', $3)`,
       [expPendId, contPendId, adminId]
     );
+    // Ensure the auto-posted expenses JE debits 1130 directly (matching production PIB posting)
+    await db.query(
+      `UPDATE public.journal_entry_lines SET account_id = $2
+       WHERE journal_entry_id IN (
+         SELECT id FROM public.journal_entries WHERE reference_id = $1 AND source_module = 'expenses'
+       ) AND debit > 0`,
+      [expPendId, coa1130[0].id]
+    );
+    await db.query(
+      `DELETE FROM public.journal_entries WHERE reference_id = $1 AND source_module = 'landed_cost_gl_reconciliation'`,
+      [expPendId]
+    );
     // Insert 1 reversed 10,000,000 JE (must not double count alongside expPendId auto-posted JE)
     await db.query(
       `INSERT INTO public.journal_entries (id, entry_number, entry_date, source_module, reference_id, reference_number, description, total_debit, total_credit, is_posted, is_reversed, is_cancelled, posted_by, created_by)
@@ -433,8 +544,8 @@ test('Priority 2.2 — Inventory Valuation Bridge (HM000004/2627 Separated) & Re
     );
     await db.query(`UPDATE public.batches SET actual_duty_charges = 4000000 WHERE id = $1`, [bSave[0].batch_id]);
 
-    const { rows: afterPartial } = await db.query(`SELECT new_arrival_pending_erp_update, remaining_historical_variance FROM public.inventory_gl_valuation_reconciliation`);
-    assert.ok(Number(afterPartial[0].new_arrival_pending_erp_update) >= 0);
+    const { rows: afterPartial } = await db.query(`SELECT new_arrival_pending_erp_update FROM public.inventory_gl_valuation_reconciliation`);
+    assert.equal(Number(afterPartial[0].new_arrival_pending_erp_update), basePending + 6000000, 'Non-draft container with partial allocation must show exact Rp 6,000,000 outstanding');
 
     // Case B/C: Batch + cost layer must NOT double-deduct
     const { rows: layerPi } = await db.query(
@@ -459,14 +570,14 @@ test('Priority 2.2 — Inventory Valuation Bridge (HM000004/2627 Separated) & Re
       [allocLayer[0].id, layerPi[0].id, layerPiiId, bSave[0].batch_id, contPendId]
     );
     const { rows: afterCaseC } = await db.query(`SELECT new_arrival_pending_erp_update FROM public.inventory_gl_valuation_reconciliation`);
-    assert.equal(Number(afterCaseC[0].new_arrival_pending_erp_update), Number(afterPartial[0].new_arrival_pending_erp_update), 'Case C: Batch + layer with same duty must NOT double-deduct');
+    assert.equal(Number(afterCaseC[0].new_arrival_pending_erp_update), basePending + 6000000, 'Case C: Batch + layer with same duty must NOT double-deduct');
 
-    // Case B: Clear batch actual_duty_charges = 0 so only layer holds 4,000,000
+    // Case B: Clear batch actual_duty_charges = 0 -> batches holds 0 PIB duty, so exact Rp 10,000,000 PIB GL remains pending
     await db.query(`UPDATE public.batches SET actual_duty_charges = 0, duty_charges = 0 WHERE id = $1`, [bSave[0].batch_id]);
     const { rows: afterCaseB } = await db.query(`SELECT new_arrival_pending_erp_update FROM public.inventory_gl_valuation_reconciliation`);
-    assert.equal(Number(afterCaseB[0].new_arrival_pending_erp_update), Number(afterPartial[0].new_arrival_pending_erp_update), 'Case B: Layer-only duty must preserve pending state');
+    assert.equal(Number(afterCaseB[0].new_arrival_pending_erp_update), basePending + 10000000, 'Case B: Clearing batch duty restores exact Rp 10,000,000 pending PIB GL');
 
-    // Point 2: Post-cutover (> 2026-11-27) PIB with include_in_landed_cost = false remains visible without error
+    // Point 2: Post-cutover (> 2026-11-27) PIB with include_in_landed_cost = false and active 1130 debit must NOT disappear
     const contPostId = randomUUID();
     const expPostId = randomUUID();
     await db.query(
@@ -479,8 +590,144 @@ test('Priority 2.2 — Inventory Valuation Bridge (HM000004/2627 Separated) & Re
        VALUES ($1, 'pib_import', 2500000, 2500000, 0, 0, false, $2, '2026-12-05', 'Post-cutover PIB Flag False', 'approved', 'EXP/TST/POST', $3)`,
       [expPostId, contPostId, adminId]
     );
-    const { rows: afterPost } = await db.query(`SELECT new_arrival_pending_erp_update, remaining_historical_variance FROM public.inventory_gl_valuation_reconciliation`);
-    assert.ok(Number.isFinite(Number(afterPost[0].new_arrival_pending_erp_update)));
+    await db.query(
+      `UPDATE public.journal_entry_lines SET account_id = $2
+       WHERE journal_entry_id IN (
+         SELECT id FROM public.journal_entries WHERE reference_id = $1 AND source_module = 'expenses'
+       ) AND debit > 0`,
+      [expPostId, coa1130[0].id]
+    );
+    await db.query(
+      `DELETE FROM public.journal_entries WHERE reference_id = $1 AND source_module = 'landed_cost_gl_reconciliation'`,
+      [expPostId]
+    );
+    const { rows: afterPost } = await db.query(`SELECT new_arrival_pending_erp_update FROM public.inventory_gl_valuation_reconciliation`);
+    assert.equal(
+      Number(afterPost[0].new_arrival_pending_erp_update),
+      basePending + 10000000 + 2500000,
+      'Post-cutover 1130 debit with include_in_landed_cost=false must remain visible as exact +2,500,000'
+    );
+
+    await db.query('ROLLBACK');
+  });
+
+  await t.test('4. Explicit before/after inventory valuation and exact rollback verification for SQL proposals 01, 02, and 03', async () => {
+    const extractForwardAndRollback = (filePath) => {
+      const raw = readFileSync(new URL(filePath, import.meta.url), 'utf8');
+      const rollbackMarker = raw.indexOf('/*');
+      const rollbackEnd = raw.lastIndexOf('*/');
+      assert.ok(rollbackMarker > 0 && rollbackEnd > rollbackMarker, `Expected rollback block in ${filePath}`);
+      const stripTx = (sql) => sql.replace(/^\s*BEGIN\s*;/gim, '').replace(/^\s*COMMIT\s*;/gim, '');
+      return {
+        forwardSql: stripTx(raw.slice(0, rollbackMarker)),
+        rollbackSql: stripTx(raw.slice(rollbackMarker + 2, rollbackEnd)),
+      };
+    };
+
+    const p01 = extractForwardAndRollback('../scripts/proposals/20270102_01_credit_note_fifo_cogs_exact_ratio.sql');
+    const p02 = extractForwardAndRollback('../scripts/proposals/20270102_02_inventory_fifo_valuation_precision.sql');
+    const p03 = extractForwardAndRollback('../scripts/proposals/20270102_03_fix_double_weighted_avg_on_existing_batch_receipt.sql');
+
+    await db.query('BEGIN');
+
+    // Proposal 01: Rollback -> Forward -> Rollback parity
+    await db.query(p01.rollbackSql);
+    const { rows: p01Before } = await db.query(`
+      SELECT p.proconfig FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'private' AND p.proname = 'get_credit_note_item_fifo_cogs_impl_191510'
+    `);
+    assert.ok(p01Before[0].proconfig.includes('search_path=public, pg_temp'));
+    await db.query(p01.forwardSql);
+    await db.query(p01.rollbackSql);
+
+    // Proposal 02: Before (rollback) -> After (forward) -> Rollback exact valuation restoration
+    await db.query(p02.rollbackSql);
+    const { rows: valBefore } = await db.query(`SELECT * FROM public.get_inventory_valuation_as_of(CURRENT_DATE)`);
+    await db.query(p02.forwardSql);
+    const { rows: valAfter } = await db.query(`SELECT * FROM public.get_inventory_valuation_as_of(CURRENT_DATE)`);
+    assert.equal(valAfter.length, 1);
+    assert.equal(Number(valAfter[0].physical_batch_valuation_as_of), Number(valBefore[0].physical_batch_valuation_as_of));
+    await db.query(p02.rollbackSql);
+    const { rows: valRestored } = await db.query(`SELECT * FROM public.get_inventory_valuation_as_of(CURRENT_DATE)`);
+    assert.deepEqual(valRestored, valBefore, 'Proposal 02 rollback must restore exact pre-proposal valuation output');
+
+    // Proposal 03: Before (rollback reproduces 280,000 bug) -> After (forward produces 240,000) -> Rollback restores
+    const { rows: adminUsers } = await db.query(
+      `SELECT id FROM public.user_profiles WHERE role = 'admin' AND COALESCE(is_active, true) = true LIMIT 1`
+    );
+    const adminId = adminUsers[0].id;
+    await db.query(
+      "SELECT set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)",
+      [adminId]
+    );
+    const { rows: prodMakeRows } = await db.query(
+      `SELECT product_id, make_id FROM public.batches WHERE product_id IS NOT NULL AND make_id IS NOT NULL LIMIT 1`
+    );
+    const { product_id: productId, make_id: makeId } = prodMakeRows[0];
+    const { rows: supRows } = await db.query(`SELECT id FROM public.suppliers LIMIT 1`);
+    const supplierId = supRows[0].id;
+
+    const runWeightedAvgScenario = async (tag) => {
+      await db.query(`SAVEPOINT sp_${tag}`);
+      const pi1 = randomUUID(), pii1 = randomUUID(), pi2 = randomUUID(), pii2 = randomUUID();
+      await db.query(
+        `INSERT INTO public.purchase_invoices (id, invoice_number, supplier_id, invoice_date, currency, exchange_rate, subtotal, total_amount, status, created_by)
+         VALUES ($1, $2, $3, '2099-09-01', 'USD', 18000, 1000, 1000, 'unpaid', $4)`,
+        [pi1, `PI-RB-1-${tag}`, supplierId, adminId]
+      );
+      await db.query(
+        `INSERT INTO public.purchase_invoice_items (id, purchase_invoice_id, product_id, item_type, quantity, unit_price, line_total)
+         VALUES ($1, $2, $3, 'inventory', 100, 10, 1000)`,
+        [pii1, pi1, productId]
+      );
+      const { rows: r1 } = await db.query(
+        `SELECT public.receive_purchase_invoice_item($1::uuid, $2::jsonb, 100, $3::uuid) AS res`,
+        [pii1, JSON.stringify({ product_id: productId, make_id: makeId, import_date: '2026-11-27', batch_number: `TST-RB-${tag}` }), randomUUID()]
+      );
+      const batchId = r1[0].res.batch_id;
+      await db.query(
+        `INSERT INTO public.purchase_invoices (id, invoice_number, supplier_id, invoice_date, currency, exchange_rate, subtotal, total_amount, status, created_by)
+         VALUES ($1, $2, $3, '2099-09-02', 'USD', 18000, 2000, 2000, 'unpaid', $4)`,
+        [pi2, `PI-RB-2-${tag}`, supplierId, adminId]
+      );
+      await db.query(
+        `INSERT INTO public.purchase_invoice_items (id, purchase_invoice_id, product_id, item_type, quantity, unit_price, line_total)
+         VALUES ($1, $2, $3, 'inventory', 100, 20, 2000)`,
+        [pii2, pi2, productId]
+      );
+      await db.query(
+        `SELECT public.receive_purchase_invoice_item($1::uuid, $2::jsonb, 50, $3::uuid)`,
+        [pii2, JSON.stringify({ batch_id: batchId, product_id: productId, make_id: makeId }), randomUUID()]
+      );
+      const { rows: bRow } = await db.query(`SELECT cost_per_unit FROM public.batches WHERE id = $1`, [batchId]);
+      await db.query(`ROLLBACK TO SAVEPOINT sp_${tag}`);
+      return Number(bRow[0].cost_per_unit);
+    };
+
+    await db.query(p03.rollbackSql);
+    const { rows: p03RbSec } = await db.query(`
+      SELECT proconfig FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'public' AND p.proname = 'apply_batch_receipt_weighted_average'
+    `);
+    assert.ok(p03RbSec[0].proconfig.includes('search_path=public, pg_temp'), 'Proposal 03 rollback must preserve search_path=public, pg_temp');
+    const costUnderRollback = await runWeightedAvgScenario('rb1');
+    assert.equal(costUnderRollback, 280000, 'Pre-proposal rollback reproduces exact 280,000 double-weighting bug');
+
+    await db.query(p03.forwardSql);
+    const { rows: p03FwdSec } = await db.query(`
+      SELECT proconfig FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'public' AND p.proname = 'apply_batch_receipt_weighted_average'
+    `);
+    assert.ok(p03FwdSec[0].proconfig.includes('search_path=public, pg_temp'), 'Proposal 03 forward must preserve search_path=public, pg_temp');
+    const costUnderForward = await runWeightedAvgScenario('fwd');
+    assert.equal(costUnderForward, 240000, 'Proposal 03 forward must produce exact 240,000 weighted average');
+
+    await db.query(p03.rollbackSql);
+    const costAfterRollback = await runWeightedAvgScenario('rb2');
+    assert.equal(costAfterRollback, 280000, 'Proposal 03 rollback must cleanly restore prior definition');
 
     await db.query('ROLLBACK');
   });

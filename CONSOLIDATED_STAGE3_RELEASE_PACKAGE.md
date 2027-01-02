@@ -69,3 +69,17 @@ SELECT
 FROM (SELECT public.get_accounting_subledger_reconciliation(CURRENT_DATE) AS r) t;
 ```
 4. **Rollback:** Each of the 3 proposal files ends with a complete verbatim `BEGIN; ... COMMIT;` rollback block restoring the exact prior production `pg_proc` definition.
+
+---
+
+## 4. Release Safety Correction & Verification Evidence
+
+- **Proposal 03 `search_path` Parity:** `scripts/proposals/20270102_03_fix_double_weighted_avg_on_existing_batch_receipt.sql` preserves exact live `SECURITY DEFINER` and `SET search_path TO 'public', 'pg_temp'` in both forward and rollback definitions.
+- **`p2-2-inventory-reconciliation-and-receiving.test.mjs` (`5/5 PASS`):**
+  - Live production `inventory_gl_valuation_reconciliation` verified at `remaining_historical_variance <= Rp 5` (`Rp 0.83`) with exact accounting equation parity.
+  - Restored exact quantitative assertions across weighted average (`Rp 240,000` partial, `Rp 270,000` completed), idempotent layered calls, `cost_locked = true` protection (`Rp 180,000` unchanged), unlayered legacy batch weighted average (`Rp 240,000`), separate `pib_import` vs `freight_import` pool accounting (`0` vs `3,000,000`), and exact pending PIB assertions (`+6,000,000`, `+10,000,000`, `+12,500,000`).
+  - Added before/after + exact rollback regression verification for Proposals `20270102_01`, `20270102_02`, and `20270102_03` inside isolated `BEGIN ... ROLLBACK` transactions (confirming pre-proposal `280,000` bug, forward `240,000` fix, and exact rollback restoration).
+- **Full Verification Gates:**
+  - `npm run test:finance-suite`: **`TOTAL=214 PASS=214 (208 direct + 6 ephemeral) SKIPPED_FILES=0 (SKIPPED_TESTS=0) FAIL=0`**.
+  - `npm run typecheck`: **`0` TypeScript errors**.
+  - `npm run build`: **Succeeded (`3771` modules transformed, `37.23s`)**.

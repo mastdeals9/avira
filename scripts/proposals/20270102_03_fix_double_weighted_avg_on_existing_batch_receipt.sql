@@ -22,7 +22,7 @@ CREATE OR REPLACE FUNCTION public.apply_batch_receipt_weighted_average(
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path TO 'public', 'private'
+SET search_path TO 'public', 'pg_temp'
 AS $$
 DECLARE
   b public.batches%ROWTYPE;
@@ -73,7 +73,7 @@ CREATE OR REPLACE FUNCTION public.apply_batch_receipt_weighted_average(
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path TO 'public', 'private'
+SET search_path TO 'public', 'pg_temp'
 AS $$
 DECLARE
   b public.batches%ROWTYPE;
