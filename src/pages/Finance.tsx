@@ -21,6 +21,7 @@ const PartyLedger = lazy(() => import('../components/finance/PartyLedger'));
 const BankLedger = lazy(() => import('../components/finance/BankLedger'));
 const FinancialReports = lazy(() => import('../components/finance/FinancialReports').then(m => ({ default: m.FinancialReports })));
 const CashFlowStatement = lazy(() => import('../components/finance/CashFlowStatement').then(m => ({ default: m.CashFlowStatement })));
+const WorkingCapitalReport = lazy(() => import('../components/finance/WorkingCapitalReport').then(m => ({ default: m.WorkingCapitalReport })));
 const FinancePlanningSuite = lazy(() => import('../components/finance/planning/FinancePlanningSuite').then(m => ({ default: m.FinancePlanningSuite })));
 const ReceivablesManager = lazy(() => import('../components/finance/ReceivablesManager').then(m => ({ default: m.ReceivablesManager })));
 const PayablesManager = lazy(() => import('../components/finance/PayablesManager').then(m => ({ default: m.PayablesManager })));
@@ -47,13 +48,13 @@ const BpjsRegisterManager = lazy(() => import('../components/finance/BpjsRegiste
 type FinanceTab =
   | 'purchase' | 'receipt' | 'payment' | 'journal' | 'contra' | 'expenses' | 'petty_cash'
   | 'ledger' | 'journal_register' | 'bank_ledger' | 'party_ledger' | 'bank_recon' | 'bpjs_register'
-  | 'trial_balance' | 'pnl' | 'balance_sheet' | 'cash_flow' | 'planning' | 'receivables' | 'payables' | 'ageing' | 'tax' | 'ca_reports' | 'fx_dashboard' | 'fx_report' | 'integrity_monitor' | 'exception_correction'
+  | 'trial_balance' | 'pnl' | 'balance_sheet' | 'cash_flow' | 'working_capital' | 'planning' | 'receivables' | 'payables' | 'ageing' | 'tax' | 'ca_reports' | 'fx_dashboard' | 'fx_report' | 'integrity_monitor' | 'exception_correction'
   | 'coa' | 'expense_categories' | 'customers' | 'suppliers' | 'products' | 'banks' | 'staff_master' | 'utility_master' | 'payee_master';
 
 const FINANCE_TABS: readonly FinanceTab[] = [
   'purchase', 'receipt', 'payment', 'journal', 'contra', 'expenses', 'petty_cash',
   'ledger', 'journal_register', 'bank_ledger', 'party_ledger', 'bank_recon', 'bpjs_register',
-  'trial_balance', 'pnl', 'balance_sheet', 'cash_flow', 'planning', 'receivables', 'payables', 'ageing', 'tax', 'ca_reports', 'fx_dashboard', 'fx_report', 'integrity_monitor', 'exception_correction',
+  'trial_balance', 'pnl', 'balance_sheet', 'cash_flow', 'working_capital', 'planning', 'receivables', 'payables', 'ageing', 'tax', 'ca_reports', 'fx_dashboard', 'fx_report', 'integrity_monitor', 'exception_correction',
   'coa', 'expense_categories', 'customers', 'suppliers', 'products', 'banks', 'staff_master', 'utility_master', 'payee_master',
 ];
 const DEFAULT_FINANCE_TAB: FinanceTab = 'purchase';
@@ -62,7 +63,7 @@ const FINANCE_ROUTE_BY_TAB: Record<FinanceTab, string> = {
   purchase: 'purchase', receipt: 'receipt', payment: 'payment', journal: 'journal', contra: 'fund-transfer',
   expenses: 'expenses', petty_cash: 'petty-cash', ledger: 'ledger', journal_register: 'journal-register',
   bank_ledger: 'bank-ledger', party_ledger: 'party-ledger', bank_recon: 'bank-reconciliation', bpjs_register: 'bpjs-register',
-  trial_balance: 'trial-balance', pnl: 'profit-and-loss', balance_sheet: 'balance-sheet', cash_flow: 'cash-flow', planning: 'planning', receivables: 'receivables',
+  trial_balance: 'trial-balance', pnl: 'profit-and-loss', balance_sheet: 'balance-sheet', cash_flow: 'cash-flow', working_capital: 'working-capital', planning: 'planning', receivables: 'receivables',
   payables: 'payables', ageing: 'ageing', tax: 'tax', ca_reports: 'ca-reports', fx_dashboard: 'fx-dashboard', fx_report: 'fx-report', integrity_monitor: 'integrity-monitor',
   exception_correction: 'exception-correction', coa: 'chart-of-accounts', customers: 'customers', suppliers: 'suppliers',
   products: 'products', banks: 'banks', staff_master: 'staff-master', utility_master: 'utility-master', expense_categories: 'expense-categories',
@@ -120,6 +121,7 @@ const getFinanceMenu = (t: TFunction): MenuGroup[] => [
       { id: 'pnl', label: t.finance.profitLoss },
       { id: 'balance_sheet', label: t.finance.balanceSheet },
       { id: 'cash_flow', label: 'Cash Flow Statement' },
+      { id: 'working_capital', label: 'Working Capital & Fund Utilisation' },
       { id: 'planning', label: 'Planning & Review' },
       { id: 'receivables', label: t.finance.receivables },
       { id: 'payables', label: t.finance.payables },
@@ -546,6 +548,8 @@ function FinanceContent() {
         return <FinancialReports initialReport="balance_sheet" onDrillDown={(code) => openFinanceTarget('ledger', 'account', code)} />;
       case 'cash_flow':
         return <CashFlowStatement onDrillDown={(code) => openFinanceTarget('ledger', 'account', code)} />;
+      case 'working_capital':
+        return <WorkingCapitalReport onDrillDownRecord={(tab, id) => openFinanceTarget(tab, 'document', id)} />;
       case 'planning':
         return <FinancePlanningSuite />;
       case 'receivables':
@@ -565,6 +569,7 @@ function FinanceContent() {
         return <CAReports
           onOpenJournal={handleOpenJournal}
           onDrillDown={(code) => openFinanceTarget('ledger', 'account', code)}
+          onOpenWorkingCapital={() => setActiveTab('working_capital')}
         />;
       case 'fx_dashboard':
         return (

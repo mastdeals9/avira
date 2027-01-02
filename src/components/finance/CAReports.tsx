@@ -59,9 +59,10 @@ async function readAllJournalLines(args: {
 interface CAReportsProps {
   onOpenJournal?: (journalEntryId: string) => void;
   onDrillDown?: (code: string, name: string) => void;
+  onOpenWorkingCapital?: () => void;
 }
 
-export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
+export function CAReports({ onOpenJournal, onDrillDown, onOpenWorkingCapital }: CAReportsProps) {
   const { profile } = useAuth();
   const { dateRange: contextDateRange } = useFinance();
   const [selectedReport, setSelectedReport] = useState<ReportType>('inventory_movement');
@@ -942,8 +943,17 @@ export function CAReports({ onOpenJournal, onDrillDown }: CAReportsProps) {
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-bold text-slate-900">CA Reports - Tax Consultant Excel Exports</h2>
+        {onOpenWorkingCapital && (
+          <button
+            type="button"
+            onClick={onOpenWorkingCapital}
+            className="px-2.5 py-1 text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200 rounded hover:bg-blue-100"
+          >
+            Working Capital &amp; Fund Utilisation →
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
