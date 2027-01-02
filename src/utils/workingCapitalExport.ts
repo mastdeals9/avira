@@ -128,14 +128,17 @@ export function exportWorkingCapitalExcel(opts: WorkingCapitalExportOptions): vo
 
   // Sheet 3: Tax, Capex & Classification Breakdown + GL Bridge
   const supportRows: any[][] = [
-    ['BANK & CASH GL RECONCILIATION BRIDGE'],
-    ['Posted GL Bank & Petty Cash Outflows (journal_entry_lines, IDR)', report.glBridge.glBankAndCashOutflowsIdr],
-    ['Posted Bank Statement Debits (IDR)', report.glBridge.bankStatementDebitsIdr],
-    ['Less: Excluded Internal Transfers & PC Replenishments (IDR)', report.glBridge.excludedInternalTransfersIdr],
-    ['Less: Unmatched / Unlinked GL Bank & Cash Outflows (IDR)', report.glBridge.unmatchedGlOutflowsIdr],
+    ['NET CONSOLIDATED BANK & CASH GL RECONCILIATION'],
+    ['Posted Net GL Bank & Petty Cash Outflows (journal_entry_lines, IDR)', report.glBridge.glBankAndCashOutflowsIdr],
+    ['Less: Unmatched / Direct GL Bank & Cash Outflows (IDR)', report.glBridge.unmatchedGlOutflowsIdr],
     ['Working Capital External Utilisation (IDR)', report.glBridge.workingCapitalExternalDebitsIdr],
     ['Unallocated / Review Bucket (IDR)', report.glBridge.unallocatedDebitsIdr],
     ['Unexplained GL Reconciliation Variance (IDR)', report.glBridge.unexplainedVarianceIdr],
+    [],
+    ['GROSS BANK STATEMENT RECONCILIATION (REFERENCE)'],
+    ['Gross Bank Statement Debits (IDR)', report.glBridge.bankStatementDebitsIdr],
+    ['Excluded Internal Transfers & PC Replenishments (Net 0 in GL, IDR)', report.glBridge.excludedInternalTransfersIdr],
+    ['Unmatched Bank Statement Debits (IDR)', report.glBridge.unmatchedBankDebitsIdr],
     [],
     ['UNALLOCATED / REVIEW EXCEPTIONS'],
     ['DATE', 'SUBJECT', 'DEBIT (IDR)', 'SOURCE TYPE', 'REFERENCE'],

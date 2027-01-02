@@ -9,6 +9,7 @@ import {
   calculateWorkingCapitalRequest,
   formatIdrCode,
   formatUsdCode,
+  resolveWorkingCapitalIdrAmount,
 } from '../src/utils/workingCapitalEngine.ts';
 
 test('Working Capital monthly report: opening carry-forward, multi-rate USD receipts, split allocations, PPh/PPN/BPJS/capex/deposits, deduplication & internal transfer exclusion', () => {
@@ -251,6 +252,7 @@ test('UI routing, export currency rules (IDR/USD, no Rp/INR), and SQL proposal c
   const financeSrc = readFileSync(new URL('../src/pages/Finance.tsx', import.meta.url), 'utf8');
   const caSrc = readFileSync(new URL('../src/components/finance/CAReports.tsx', import.meta.url), 'utf8');
   const exportSrc = readFileSync(new URL('../src/utils/workingCapitalExport.ts', import.meta.url), 'utf8');
+  const svcSrc = readFileSync(new URL('../src/utils/workingCapitalService.ts', import.meta.url), 'utf8');
   const sqlSrc = readFileSync(new URL('../scripts/proposals/20270102_06_working_capital_fund_utilisation.sql', import.meta.url), 'utf8');
 
   assert.match(financeSrc, /working_capital:\s*'working-capital'/);
@@ -259,12 +261,77 @@ test('UI routing, export currency rules (IDR/USD, no Rp/INR), and SQL proposal c
   assert.match(exportSrc, /PT\. SHUBHAM ANZEN PHARMA JAYA/);
   assert.match(exportSrc, /CREDIT \(IDR\)/);
   assert.doesNotMatch(exportSrc, /\bINR\b/);
+  assert.match(svcSrc, /glNetOutAllByJeId/);
+  assert.match(svcSrc, /resolveWorkingCapitalIdrAmount/);
   assert.match(sqlSrc, /working_capital_funds/);
   assert.match(sqlSrc, /working_capital_receipts/);
   assert.match(sqlSrc, /working_capital_allocations/);
   assert.match(sqlSrc, /save_working_capital_receipt/);
   assert.match(sqlSrc, /save_working_capital_allocation_splits/);
   assert.match(sqlSrc, /working_capital_audit_log/);
+});
+
+test('Regression: internal transfers do not double-deduct from net GL bridge & USD rate=1.00 is rejected', () => {
+  const report = buildWorkingCapitalReport({
+    startDate: '2026-02-01',
+    endDate: '2026-02-28',
+    displayUsdIdrRate: 16200,
+    receipts: [],
+    overrides: [],
+    events: [
+      {
+        sourceType: 'expense',
+        sourceId: 'exp-1',
+        date: '2026-02-10',
+        subject: 'Genuine Cash Expense',
+        direction: 'debit',
+        amountIdr: 21_700_000,
+        expenseCategory: 'office_admin',
+        taxClassification: 'operating',
+      },
+    ],
+    glTotals: {
+      glBankAndCashOutflowsIdr: 21_700_000, // Already netted for internal transfers in GL
+      glBankAndCashInflowsIdr: 0,
+      bankStatementDebitsIdr: 843_640_000, // Gross bank statement includes 821,940,000 internal transfers
+      bankStatementCreditsIdr: 0,
+      excludedInternalTransfersIdr: 821_940_000,
+      excludedCommercialCustomerReceiptsIdr: 0,
+      unmatchedBankDebitsIdr: 0,
+      unmatchedGlOutflowsIdr: 0,
+    },
+  });
+
+  // Net GL reconciliation variance must be 0 (NOT -821,940,000!)
+  assert.equal(report.glBridge.unexplainedVarianceIdr, 0);
+  assert.equal(report.glBridge.excludedInternalTransfersIdr, 821_940_000);
+  assert.equal(report.glBridge.bankStatementDebitsIdr, 843_640_000);
+
+  // USD 40,050 with rate=1.00 (PV/25-26/003 & JE2603-0035) must be flagged as missing FX, never IDR 40,050
+  const badUsd = resolveWorkingCapitalIdrAmount({
+    rawAmount: 40050,
+    currency: 'USD',
+    exchangeRate: 1.0,
+    amountsAreFunctional: false,
+  });
+  assert.equal(badUsd.idrAmount, null);
+  assert.match(badUsd.missingFxReason || '', /Missing valid USD-to-IDR exchange rate/);
+
+  const goodUsd = resolveWorkingCapitalIdrAmount({
+    rawAmount: 40050,
+    currency: 'USD',
+    exchangeRate: 16000,
+    amountsAreFunctional: false,
+  });
+  assert.equal(goodUsd.idrAmount, 640_800_000);
+
+  const idrVal = resolveWorkingCapitalIdrAmount({
+    rawAmount: 40050,
+    currency: 'IDR',
+    exchangeRate: 1,
+    amountsAreFunctional: true,
+  });
+  assert.equal(idrVal.idrAmount, 40050);
 });
 
 test('Isolated PostgreSQL QA: Proposal 06 forward, RLS/auditor/RPC validation, split preservation on failure, audit log, and exact rollback', async () => {

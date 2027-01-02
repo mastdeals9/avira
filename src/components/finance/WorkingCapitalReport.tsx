@@ -684,14 +684,18 @@ export function WorkingCapitalReport({ onDrillDownRecord }: WorkingCapitalReport
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg p-3 text-xs space-y-1.5 tabular-nums">
-            <h4 className="font-bold text-slate-800">Bank &amp; Cash GL Reconciliation Bridge ({periodLabel})</h4>
-            <div className="flex justify-between"><span>Posted GL Bank &amp; Petty Cash Outflows (journal_entry_lines, IDR)</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.glBankAndCashOutflowsIdr)}</span></div>
-            <div className="flex justify-between text-slate-600"><span>Posted Bank Statement Debits (Reference, IDR)</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.bankStatementDebitsIdr)}</span></div>
-            <div className="flex justify-between text-slate-600"><span>Less: Internal Transfers &amp; Petty Cash Replenishments</span><span className="font-mono">-{formatIdrCode(bundle.report.glBridge.excludedInternalTransfersIdr)}</span></div>
+            <h4 className="font-bold text-slate-800">Net Consolidated Bank &amp; Cash GL Reconciliation ({periodLabel})</h4>
+            <div className="flex justify-between"><span>Posted Net GL Bank &amp; Petty Cash Outflows (journal_entry_lines, IDR)</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.glBankAndCashOutflowsIdr)}</span></div>
             <div className="flex justify-between text-slate-600"><span>Less: Unmatched / Direct GL Outflows</span><span className="font-mono">-{formatIdrCode(bundle.report.glBridge.unmatchedGlOutflowsIdr)}</span></div>
             <div className="flex justify-between font-semibold"><span>Working Capital External Cash Utilisation (All Funds)</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.workingCapitalExternalDebitsIdr)}</span></div>
             <div className="flex justify-between text-amber-700"><span>Unallocated / Review Bucket</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.unallocatedDebitsIdr)}</span></div>
             <div className="flex justify-between border-t border-slate-200 pt-1.5 font-semibold"><span>Unexplained GL Reconciliation Variance</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.unexplainedVarianceIdr)}</span></div>
+            <div className="border-t border-slate-200 pt-2 mt-2 space-y-1 text-slate-600">
+              <div className="font-semibold text-slate-700">Gross Bank Statement Reconciliation (Reference)</div>
+              <div className="flex justify-between"><span>Gross Bank Statement Debits (IDR)</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.bankStatementDebitsIdr)}</span></div>
+              <div className="flex justify-between"><span>Excluded Internal Transfers &amp; PC Replenishments (Net 0 in GL)</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.excludedInternalTransfersIdr)}</span></div>
+              <div className="flex justify-between"><span>Unmatched Bank Statement Debits</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.unmatchedBankDebitsIdr)}</span></div>
+            </div>
           </div>
         </div>
       )}

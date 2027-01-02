@@ -171,6 +171,17 @@ export interface FundStatementSummary {
   receiptsInPeriod: WorkingCapitalReceiptRecord[];
 }
 
+export interface WorkingCapitalMissingFxException {
+  sourceType: WorkingCapitalSourceType;
+  sourceId: string;
+  reference: string;
+  date: string;
+  currency: string;
+  rawAmount: number;
+  exchangeRate: number | null;
+  reason: string;
+}
+
 export interface WorkingCapitalGlBridge {
   glBankAndCashOutflowsIdr: number;
   glBankAndCashInflowsIdr: number;
@@ -301,6 +312,27 @@ export function classifyCashEventToFund(
   return 'unallocated';
 }
 
+export function resolveWorkingCapitalIdrAmount(params: {
+  rawAmount: number;
+  currency?: string | null;
+  exchangeRate?: number | null;
+  amountsAreFunctional?: boolean | null;
+}): { idrAmount: number | null; missingFxReason?: string } {
+  const amt = Number(params.rawAmount || 0);
+  if (!Number.isFinite(amt) || amt <= 0) return { idrAmount: 0 };
+  const cur = String(params.currency || 'IDR').trim().toUpperCase();
+  if (cur === 'IDR') return { idrAmount: round2(amt) };
+  if (params.amountsAreFunctional) return { idrAmount: round2(amt) };
+  const rate = Number(params.exchangeRate);
+  if (!Number.isFinite(rate) || rate <= 1.0001) {
+    return {
+      idrAmount: null,
+      missingFxReason: `Missing valid ${cur}-to-IDR exchange rate (rate=${Number.isFinite(rate) ? rate : 'null'})`,
+    };
+  }
+  return { idrAmount: round2(amt * rate) };
+}
+
 export interface BuildWorkingCapitalReportInput {
   startDate: string;
   endDate: string;
@@ -309,6 +341,7 @@ export interface BuildWorkingCapitalReportInput {
   overrides: WorkingCapitalOverrideAllocation[];
   categoryMap?: Record<string, WorkingCapitalFundCode>;
   displayUsdIdrRate: number;
+  missingFxExceptions?: WorkingCapitalMissingFxException[];
   glTotals?: {
     glBankAndCashOutflowsIdr: number;
     glBankAndCashInflowsIdr: number;
@@ -329,6 +362,7 @@ export interface WorkingCapitalReportResult {
   consolidatedSummary: FundStatementSummary;
   glBridge: WorkingCapitalGlBridge;
   unallocatedRows: WorkingCapitalLedgerRow[];
+  missingFxExceptions: WorkingCapitalMissingFxException[];
 }
 
 export function buildWorkingCapitalReport(
@@ -564,8 +598,10 @@ export function buildWorkingCapitalReport(
   );
   const refundCredits = round2(Math.max(0, consolidatedSummary.totalCreditsIdr - partnerCredits));
 
+  // glOutflows is already netted across Bank & Petty Cash GL accounts (internal transfers net to 0).
+  // Do NOT subtract exclTransfers again from glOutflows.
   const unexplainedVarianceIdr = round2(
-    glOutflows - exclTransfers - unmatchedGlOutflows - consolidatedSummary.totalDebitsIdr,
+    glOutflows - unmatchedGlOutflows - consolidatedSummary.totalDebitsIdr,
   );
 
   return {
@@ -590,6 +626,7 @@ export function buildWorkingCapitalReport(
       unexplainedVarianceIdr,
     },
     unallocatedRows: unallocatedSummary?.rows ?? [],
+    missingFxExceptions: input.missingFxExceptions ?? [],
   };
 }
 

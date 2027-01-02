@@ -3,8 +3,10 @@ import { fetchDynamicFundForecast, type DynamicFundForecastReport } from './fina
 import {
   buildWorkingCapitalReport,
   DEFAULT_CATEGORY_FUND_MAP,
+  resolveWorkingCapitalIdrAmount,
   type TaxCashClassification,
   type WorkingCapitalFundCode,
+  type WorkingCapitalMissingFxException,
   type WorkingCapitalOverrideAllocation,
   type WorkingCapitalRawCashEvent,
   type WorkingCapitalReceiptRecord,
@@ -143,7 +145,7 @@ export async function fetchWorkingCapitalReport(params: {
     readAllRows<any>((from, to) =>
       supabase
         .from('journal_entries')
-        .select('id, entry_date, entry_number, source_module, reference_id, is_posted, is_reversed, is_cancelled, transaction_currency, exchange_rate')
+        .select('id, entry_date, entry_number, source_module, reference_id, is_posted, is_reversed, is_cancelled, transaction_currency, exchange_rate, amounts_are_functional')
         .eq('is_posted', true)
         .eq('is_reversed', false)
         .eq('is_cancelled', false)
@@ -261,12 +263,75 @@ export async function fetchWorkingCapitalReport(params: {
     receipts.map((r) => r.bankStatementLineId).filter((x): x is string => Boolean(x)),
   );
 
+  const missingFxExceptions: WorkingCapitalMissingFxException[] = [];
+  const missingFxSeen = new Set<string>();
+  const addMissingFx = (ex: WorkingCapitalMissingFxException) => {
+    const key = `${ex.sourceType}:${ex.sourceId}`;
+    if (missingFxSeen.has(key)) return;
+    missingFxSeen.add(key);
+    missingFxExceptions.push(ex);
+  };
+
+  // Pre-compute net Bank & Petty Cash GL outflows per journal (with strict FX guard!)
+  const glRawNetByJe = new Map<string, number>();
+  for (const jl of glLinesRes) {
+    const je = activeJeById.get(jl.journal_entry_id);
+    if (!je) continue;
+    const netOut = Number(jl.credit || 0) - Number(jl.debit || 0);
+    glRawNetByJe.set(je.id, (glRawNetByJe.get(je.id) ?? 0) + netOut);
+  }
+  const glNetOutAllByJeId = new Map<string, number>();
+  for (const [jeId, rawNet] of glRawNetByJe.entries()) {
+    const je = activeJeById.get(jeId);
+    if (!je || Math.abs(rawNet) <= 0.01) continue;
+    const cur = String(je.transaction_currency || 'IDR').toUpperCase();
+    // If amounts are functional OR currency is IDR, rawNet is already in IDR;
+    // however if amounts_are_functional is false/null and cur !== 'IDR' with rate <= 1.0001, reject!
+    const fxCheck = resolveWorkingCapitalIdrAmount({
+      rawAmount: Math.abs(rawNet),
+      currency: cur,
+      exchangeRate: je.exchange_rate,
+      amountsAreFunctional: je.amounts_are_functional,
+    });
+    if (fxCheck.idrAmount === null) {
+      addMissingFx({
+        sourceType: 'journal',
+        sourceId: jeId,
+        reference: je.entry_number || jeId,
+        date: String(je.entry_date).slice(0, 10),
+        currency: cur,
+        rawAmount: Math.abs(rawNet),
+        exchangeRate: Number(je.exchange_rate || 0) || null,
+        reason: fxCheck.missingFxReason || 'Missing valid FX rate',
+      });
+      continue;
+    }
+    glNetOutAllByJeId.set(jeId, rawNet > 0 ? fxCheck.idrAmount : -fxCheck.idrAmount);
+  }
+
   const toIdrBankAmount = (rawAmt: number, bsl: any, je?: any): number => {
     const cur = String(bsl?.currency || bankCurrencyById.get(bsl?.bank_account_id) || 'IDR').toUpperCase();
     if (cur === 'IDR') return Math.round(rawAmt * 100) / 100;
-    const rate = Number(je?.exchange_rate || 0);
-    if (rate > 0) return Math.round(rawAmt * rate * 100) / 100;
-    return 0; // Never sum raw USD as IDR
+    const fx = resolveWorkingCapitalIdrAmount({
+      rawAmount: rawAmt,
+      currency: cur,
+      exchangeRate: je?.exchange_rate,
+      amountsAreFunctional: false,
+    });
+    if (fx.idrAmount === null) {
+      addMissingFx({
+        sourceType: 'bank_line',
+        sourceId: bsl.id,
+        reference: bsl.reference || bsl.description || bsl.id,
+        date: String(bsl.transaction_date).slice(0, 10),
+        currency: cur,
+        rawAmount: rawAmt,
+        exchangeRate: Number(je?.exchange_rate || 0) || null,
+        reason: fx.missingFxReason || 'Missing valid bank FX rate',
+      });
+      return 0;
+    }
+    return fx.idrAmount;
   };
 
   const classifyExpenseTax = (e: any): TaxCashClassification => {
@@ -591,21 +656,44 @@ export async function fetchWorkingCapitalReport(params: {
     });
   }
 
-  // Channel E: Valid non-bank journal-backed cash payments (payment_vouchers & finance_expenses without bank links)
+  // Channel E: Valid non-bank journal-backed cash payments (MUST have actual posted Bank/Petty Cash GL credit > 0!)
+  // Excludes non-cash salary advance settlements (e.g. PV/26-26/024, 007, 021, 022, 032, 033, 038, 039, 051)
+  // and flags foreign-currency payments missing a valid FX rate (e.g. PV/25-26/003 USD @ 1.00).
   for (const pv of pvRes) {
     if (pv.party_type === 'transfer' || pv.petty_cash_book_id) continue;
     if (coveredPaymentIds.has(pv.id)) continue;
     if (pv.journal_entry_id && coveredJournalIds.has(pv.journal_entry_id)) continue;
     const je = pv.journal_entry_id ? activeJeById.get(pv.journal_entry_id) : null;
     if (!je) continue;
-    const bankVal = Number(pv.actual_bank_debit || pv.bank_amount || 0);
-    const idrAmt =
-      bankVal > 0
-        ? bankVal
-        : String(pv.payment_currency || 'IDR').toUpperCase() === 'IDR'
-          ? Number(pv.amount || 0)
-          : Number(pv.amount || 0) * Number(pv.exchange_rate || 0);
-    if (idrAmt <= 0.01) continue;
+
+    const pvCur = String(pv.payment_currency || je.transaction_currency || 'IDR').toUpperCase();
+    if (pvCur !== 'IDR') {
+      const fxPv = resolveWorkingCapitalIdrAmount({
+        rawAmount: Number(pv.actual_bank_debit || pv.bank_amount || pv.amount || 0),
+        currency: pvCur,
+        exchangeRate: Number(pv.exchange_rate) > 1.0001 ? pv.exchange_rate : je.exchange_rate,
+        amountsAreFunctional: false,
+      });
+      if (fxPv.idrAmount === null) {
+        addMissingFx({
+          sourceType: 'payment',
+          sourceId: pv.id,
+          reference: `${pv.voucher_number || pv.id} (${je.entry_number || ''})`.trim(),
+          date: String(je.entry_date || pv.voucher_date).slice(0, 10),
+          currency: pvCur,
+          rawAmount: Number(pv.actual_bank_debit || pv.bank_amount || pv.amount || 0),
+          exchangeRate: Number(pv.exchange_rate || je.exchange_rate || 0) || null,
+          reason: fxPv.missingFxReason || 'Missing valid FX rate',
+        });
+        coveredPaymentIds.add(pv.id);
+        coveredJournalIds.add(je.id);
+        continue;
+      }
+    }
+
+    const glCashOut = glNetOutAllByJeId.get(je.id) ?? 0;
+    if (glCashOut <= 0.01) continue; // Non-cash settlement (e.g. salary advance application)
+
     coveredPaymentIds.add(pv.id);
     coveredJournalIds.add(je.id);
     const sup = Array.isArray(pv.suppliers) ? pv.suppliers[0] : pv.suppliers;
@@ -615,7 +703,7 @@ export async function fetchWorkingCapitalReport(params: {
       date: String(je.entry_date || pv.voucher_date).slice(0, 10),
       subject: `${pv.voucher_number || 'PV'} — ${pv.description || pv.payment_purpose || 'Payment Voucher'}`,
       direction: 'debit',
-      amountIdr: Math.round(idrAmt * 100) / 100,
+      amountIdr: Math.round(glCashOut * 100) / 100,
       expenseCategory: pv.payment_purpose === 'salary_payroll' ? 'salary' : 'supplier_payment',
       taxClassification: pv.party_type === 'customer' ? 'refund_reversal' : 'operating',
       referenceNumber: pv.voucher_number,
@@ -633,8 +721,9 @@ export async function fetchWorkingCapitalReport(params: {
         (j.source_module === 'expense_settlement' || j.source_module === 'expense_payment') &&
         !coveredJournalIds.has(j.id),
     );
-    const paidAmt = Number(e.paid_amount || 0);
-    if (!settlementJe || paidAmt <= 0.01) continue;
+    if (!settlementJe) continue;
+    const glCashOut = glNetOutAllByJeId.get(settlementJe.id) ?? 0;
+    if (glCashOut <= 0.01) continue;
     coveredExpenseIds.add(e.id);
     coveredJournalIds.add(settlementJe.id);
     const sup = Array.isArray(e.suppliers) ? e.suppliers[0] : e.suppliers;
@@ -644,7 +733,7 @@ export async function fetchWorkingCapitalReport(params: {
       date: String(settlementJe.entry_date || e.expense_date).slice(0, 10),
       subject: `${e.voucher_number || 'EXP'} — ${e.description || e.expense_category || 'Expense'}`,
       direction: 'debit',
-      amountIdr: Math.round(paidAmt * 100) / 100,
+      amountIdr: Math.round(glCashOut * 100) / 100,
       expenseCategory: e.expense_category,
       taxClassification: classifyExpenseTax(e),
       referenceNumber: e.voucher_number,
@@ -654,21 +743,15 @@ export async function fetchWorkingCapitalReport(params: {
     });
   }
 
-  // Independent GL Bank & Petty Cash Totals directly from active posted journal_entry_lines
+  // Independent GL Bank & Petty Cash Totals directly from active posted journal_entry_lines (FX-validated!)
   let glBankAndCashOutflowsIdr = 0;
   let glBankAndCashInflowsIdr = 0;
   let unmatchedGlOutflowsIdr = 0;
-  const glNetByJe = new Map<string, number>();
-  for (const jl of glLinesRes) {
-    const je = activeJeById.get(jl.journal_entry_id);
+  for (const [jeId, netOut] of glNetOutAllByJeId.entries()) {
+    const je = activeJeById.get(jeId);
     if (!je) continue;
     const dt = String(je.entry_date).slice(0, 10);
     if (dt < params.startDate || dt > params.endDate) continue;
-    const netOut = Number(jl.credit || 0) - Number(jl.debit || 0);
-    glNetByJe.set(je.id, (glNetByJe.get(je.id) ?? 0) + netOut);
-  }
-  for (const [jeId, netOut] of glNetByJe.entries()) {
-    const je = activeJeById.get(jeId);
     if (netOut > 0.01) {
       glBankAndCashOutflowsIdr += netOut;
       if (
@@ -692,6 +775,7 @@ export async function fetchWorkingCapitalReport(params: {
     overrides,
     categoryMap,
     displayUsdIdrRate: params.displayUsdIdrRate,
+    missingFxExceptions,
     glTotals: {
       glBankAndCashOutflowsIdr: Math.round(glBankAndCashOutflowsIdr * 100) / 100,
       glBankAndCashInflowsIdr: Math.round(glBankAndCashInflowsIdr * 100) / 100,
@@ -703,6 +787,12 @@ export async function fetchWorkingCapitalReport(params: {
       unmatchedGlOutflowsIdr: Math.round(unmatchedGlOutflowsIdr * 100) / 100,
     },
   });
+
+  if (missingFxExceptions.length > 0) {
+    warnings.push(
+      `${missingFxExceptions.length} foreign-currency cash transaction(s) lack a valid IDR exchange rate (e.g. rate = 1.00) and are excluded from IDR totals.`,
+    );
+  }
 
   if (report.unallocatedRows.length > 0) {
     warnings.push(
