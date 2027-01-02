@@ -28,7 +28,7 @@ test('1. Architectural Contracts: Frontend components handle partial journal all
   const modelFile = fs.readFileSync(new URL('../src/components/finance/bankReconciliationModel.ts', import.meta.url), 'utf8');
   assert.match(
     modelFile,
-    /isValidDirectJournal\s*=[\s\S]*?!input\.manuallyUnlinked[\s\S]*?\(input\.allocations\?\.length \|\| 0\)\s*===\s*0[\s\S]*?isActivePostedJournal\(directJe\)/,
+    /hasDirectCandidate\s*=[\s\S]*?!input\.manuallyUnlinked[\s\S]*?\(input\.allocations\?\.length \|\| 0\)\s*===\s*0[\s\S]*?isValidDirectJournal\s*=\s*[\s\S]*?hasDirectCandidate\s*&&\s*isValidBankJournalEvidence/,
     'isValidDirectJournal must not misclassify partially allocated or reversed/unposted lines as recorded'
   );
 

@@ -2871,29 +2871,63 @@ export function ExpenseManager({
               return;
             }
           }
-          console.info('[ExpenseSave] Selected path: editApprovedFinanceExpense', {
-            expenseId: editingExpense.id,
-            reason: 'approved expense with parent/payment changes',
-          });
-          let allocAmt: number | undefined;
-          if (selectedBankTransactionId) {
-            const docPayable = calculateCanonicalCashPayable({ ...editingExpense, ...expenseData });
-            const docOutstanding = Math.max(0, docPayable - editingAlreadyAllocated);
-            allocAmt =
-              selectedBankAllocationAmount && selectedBankAllocationAmount > 0.01
-                ? docOutstanding > 0.01
-                  ? Math.min(selectedBankAllocationAmount, docOutstanding)
-                  : selectedBankAllocationAmount
-                : docOutstanding > 0.01
-                  ? docOutstanding
-                  : undefined;
+          let handledBySettlementOnlyRpc = false;
+          if (editingExpense.pph_tax_period_id && selectedBankTransactionId) {
+            const { data: pphPeriodRow } = await supabase
+              .from('tax_periods')
+              .select('filing_status')
+              .eq('id', editingExpense.pph_tax_period_id)
+              .maybeSingle();
+            if (isPphPeriodFiled(pphPeriodRow)) {
+              const basisUnchanged =
+                Number(editingExpense.amount) === Number(expenseData.amount) &&
+                editingExpense.expense_date === expenseData.expense_date &&
+                editingExpense.expense_category === expenseData.expense_category &&
+                (editingExpense.supplier_id || null) === (expenseData.supplier_id || null) &&
+                Number(editingExpense.pph_amount || 0) === Number(expenseData.pph_amount || 0) &&
+                Number(editingExpense.ppn_amount || 0) === Number(expenseData.ppn_amount || 0);
+              if (!basisUnchanged) {
+                throw new Error(
+                  'Cannot modify tax/basis fields in a filed PPh period. Keep amount, date, category, supplier, and tax unchanged for settlement-only.'
+                );
+              }
+              const { error: settleRpcErr } = await supabase.rpc(
+                'settle_approved_expense_on_bank_only',
+                {
+                  p_expense_id: editingExpense.id,
+                  p_bank_statement_line_id: selectedBankTransactionId,
+                  p_payment_reference: formData.payment_reference || null,
+                }
+              );
+              if (settleRpcErr) throw settleRpcErr;
+              handledBySettlementOnlyRpc = true;
+            }
           }
-          await editApprovedFinanceExpense(
-            editingExpense.id,
-            expenseData,
-            selectedBankTransactionId || null,
-            allocAmt
-          );
+          if (!handledBySettlementOnlyRpc) {
+            console.info('[ExpenseSave] Selected path: editApprovedFinanceExpense', {
+              expenseId: editingExpense.id,
+              reason: 'approved expense with parent/payment changes',
+            });
+            let allocAmt: number | undefined;
+            if (selectedBankTransactionId) {
+              const docPayable = calculateCanonicalCashPayable({ ...editingExpense, ...expenseData });
+              const docOutstanding = Math.max(0, docPayable - editingAlreadyAllocated);
+              allocAmt =
+                selectedBankAllocationAmount && selectedBankAllocationAmount > 0.01
+                  ? docOutstanding > 0.01
+                    ? Math.min(selectedBankAllocationAmount, docOutstanding)
+                    : selectedBankAllocationAmount
+                  : docOutstanding > 0.01
+                    ? docOutstanding
+                    : undefined;
+            }
+            await editApprovedFinanceExpense(
+              editingExpense.id,
+              expenseData,
+              selectedBankTransactionId || null,
+              allocAmt
+            );
+          }
         } else {
           console.info('[ExpenseSave] Selected path: saveFinanceExpense', {
             expenseId: editingExpense.id,

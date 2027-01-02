@@ -23,14 +23,10 @@
 
 ## 2. Targeted Regression Results
 
-- `node --test --test-reporter=spec tests/p2-2-inventory-reconciliation-and-receiving.test.mjs`: **`5/5 PASS`** (`0 FAIL`, `0 SKIP`, `6.71s`)
-  - Partial receiving into existing batch (`100 @ Rp 180,000 + 50 @ Rp 360,000`) computes exact **`Rp 240,000`** (preventing the `Rp 280,000` double-weighting defect).
-  - Full completion (`100 @ Rp 180,000 + 100 @ Rp 360,000`) computes exact **`Rp 270,000`**.
-  - Idempotency: repeated `apply_batch_receipt_weighted_average` calls preserve **`Rp 270,000`**.
-  - Cost-locked batch (`cost_locked = true`) remains protected at **`Rp 180,000`**.
-  - Unlayered legacy batch fallback preserves weighted-average **`Rp 240,000`**.
-  - Explicit before/after & rollback verification confirms pre-proposal `280,000` -> forward `240,000` -> exact rollback `280,000`.
-- Latest full finance regression suite on `main` (`68e2e251`): **`215/215 PASS`** (`0 FAIL`, `0 SKIP`), `0` TypeScript errors, clean Vite production build.
+- **Cost-Locked Layered Protection:** `apply_batch_receipt_weighted_average` locks the batch row (`FOR UPDATE`) and returns immediately when `COALESCE(b.cost_locked, false) = true` **before** checking `purchase_batch_cost_layers` or calling `sync_batch_cost_summary_from_layers(p_batch_id)` (preventing `sync_batch_cost_summary_from_layers` or `propagate_batch_cost_change` from overwriting locked batch costs or historical COGS).
+- **Targeted Regression Results:**
+  - `node --test --test-reporter=spec tests/p2-2-inventory-reconciliation-and-receiving.test.mjs`: **`5/5 PASS`** (`0 FAIL`, `0 SKIP`)
+  - Includes layered `cost_locked = true` batch fixture (`180,000` locked batch with existing `250,000` FIFO layer remains `180,000`), `240,000` partial & `270,000` full weighted average, idempotency, unlayered legacy fallback (`240,000`), and before/after + exact rollback parity (`280,000` -> `240,000` -> `280,000`).
 
 ---
 

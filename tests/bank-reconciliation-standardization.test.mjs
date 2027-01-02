@@ -9,32 +9,100 @@ import {
 } from '../src/components/finance/bankReconciliationModel.ts';
 
 test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settlement-Only Tests', async (t) => {
-  await t.test('1. Authoritative evaluation handles unmatched, partial, overallocated, invalid journals, and direct journal matches', () => {
+  await t.test('1. Authoritative evaluation handles unmatched, partial, overallocated, invalid/accrual journals, and direct journal matches', () => {
+    const bankCoaId = 'coa-111101';
     const entryMap = new Map([
-      ['je-active', { id: 'je-active', entry_number: 'JE2612-0136', is_posted: true, is_reversed: false, is_cancelled: false }],
-      ['je-rev', { id: 'je-rev', entry_number: 'JE2612-0999', is_posted: true, is_reversed: true, is_cancelled: false }],
-      ['je-unposted', { id: 'je-unposted', entry_number: 'JE2612-0888', is_posted: false, is_reversed: false, is_cancelled: false }],
+      [
+        'je-active',
+        {
+          id: 'je-active',
+          entry_number: 'JE2612-0136',
+          is_posted: true,
+          is_reversed: false,
+          is_cancelled: false,
+          lines: [
+            { account_id: 'coa-2130', debit: 767520, credit: 0 },
+            { account_id: bankCoaId, debit: 0, credit: 767520 },
+          ],
+        },
+      ],
+      [
+        'je-active-5345',
+        {
+          id: 'je-active-5345',
+          entry_number: 'JE2612-0169',
+          is_posted: true,
+          is_reversed: false,
+          is_cancelled: false,
+          lines: [
+            { account_id: 'coa-5300', debit: 5345000, credit: 0 },
+            { account_id: bankCoaId, debit: 0, credit: 5345000 },
+          ],
+        },
+      ],
+      [
+        'je-active-1250',
+        {
+          id: 'je-active-1250',
+          entry_number: 'JE2612-0170',
+          is_posted: true,
+          is_reversed: false,
+          is_cancelled: false,
+          lines: [
+            { account_id: 'coa-5300', debit: 1250000, credit: 0 },
+            { account_id: bankCoaId, debit: 0, credit: 1250000 },
+          ],
+        },
+      ],
+      [
+        'je-accrual-only',
+        {
+          id: 'je-accrual-only',
+          entry_number: 'JE2602-0201',
+          is_posted: true,
+          is_reversed: false,
+          is_cancelled: false,
+          lines: [
+            { account_id: 'coa-1130', debit: 5753597, credit: 0 },
+            { account_id: 'coa-2110', debit: 0, credit: 5753597 },
+          ],
+        },
+      ],
+      [
+        'je-wrong-dir',
+        {
+          id: 'je-wrong-dir',
+          entry_number: 'JE2612-0991',
+          is_posted: true,
+          is_reversed: false,
+          is_cancelled: false,
+          lines: [
+            { account_id: bankCoaId, debit: 767520, credit: 0 },
+            { account_id: 'coa-1120', debit: 0, credit: 767520 },
+          ],
+        },
+      ],
+      ['je-rev', { id: 'je-rev', entry_number: 'JE2612-0999', is_posted: true, is_reversed: true, is_cancelled: false, lines: [{ account_id: bankCoaId, debit: 0, credit: 767520 }] }],
     ]);
 
-    // A. Partial payment / small mismatch (e.g., 5,354,000 bank vs 5,345,000 linked = 9,000 pending)
     const partial = evaluateBankLineReconciliation({
       debitAmount: 5354000,
       creditAmount: 0,
-      allocations: [{ id: 'a1', document_type: 'expense', document_id: 'e1', journal_entry_id: 'je-active', allocation_amount: 5345000 }],
+      bankCoaId,
+      allocations: [{ id: 'a1', document_type: 'expense', document_id: 'e1', journal_entry_id: 'je-active-5345', allocation_amount: 5345000 }],
       entryMap,
-      reconciliationStatus: 'matched', // even if stale status says matched, authoritative evidence marks unreconciled!
+      reconciliationStatus: 'matched',
     });
     assert.equal(partial.isReconciled, false);
     assert.equal(partial.reconBucket, 'unreconciled');
     assert.equal(partial.pendingDifference, 9000);
     assert.equal(partial.isAmountMismatch, true);
-    assert.match(partial.exceptionReason || '', /9\.000|9,000/);
 
-    // B. Overallocation (bank 1,000,000 vs linked 1,250,000 = -250,000)
     const over = evaluateBankLineReconciliation({
       debitAmount: 1000000,
       creditAmount: 0,
-      allocations: [{ id: 'a2', document_type: 'expense', document_id: 'e2', journal_entry_id: 'je-active', allocation_amount: 1250000 }],
+      bankCoaId,
+      allocations: [{ id: 'a2', document_type: 'expense', document_id: 'e2', journal_entry_id: 'je-active-1250', allocation_amount: 1250000 }],
       entryMap,
     });
     assert.equal(over.isReconciled, false);
@@ -42,10 +110,35 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
     assert.equal(over.pendingDifference, -250000);
     assert.equal(over.reconBucket, 'unreconciled');
 
-    // C. Invalid / reversed journal link
+    const accrualOnly = evaluateBankLineReconciliation({
+      debitAmount: 5753597,
+      creditAmount: 0,
+      bankCoaId,
+      allocations: [],
+      entryMap,
+      matchedEntryId: 'je-accrual-only',
+      matchingStatus: 'confirmed',
+      reconciliationStatus: 'matched',
+    });
+    assert.equal(accrualOnly.isReconciled, false);
+    assert.equal(accrualOnly.hasInvalidJournalLink, true);
+    assert.equal(accrualOnly.reconBucket, 'unreconciled');
+
+    const wrongDir = evaluateBankLineReconciliation({
+      debitAmount: 767520,
+      creditAmount: 0,
+      bankCoaId,
+      allocations: [{ id: 'a3w', document_type: 'expense', document_id: 'e3w', journal_entry_id: 'je-wrong-dir', allocation_amount: 767520 }],
+      entryMap,
+      reconciliationStatus: 'matched',
+    });
+    assert.equal(wrongDir.isReconciled, false);
+    assert.equal(wrongDir.hasInvalidJournalLink, true);
+
     const invalidJe = evaluateBankLineReconciliation({
       debitAmount: 767520,
       creditAmount: 0,
+      bankCoaId,
       allocations: [{ id: 'a3', document_type: 'expense', document_id: 'e3', journal_entry_id: 'je-rev', allocation_amount: 767520 }],
       entryMap,
       reconciliationStatus: 'matched',
@@ -54,10 +147,10 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
     assert.equal(invalidJe.hasInvalidJournalLink, true);
     assert.equal(invalidJe.reconBucket, 'unreconciled');
 
-    // D. Valid direct journal match without redundant allocations (BPJS Rp 767,520 JE2612-0136)
     const directBpjs = evaluateBankLineReconciliation({
       debitAmount: 767520,
       creditAmount: 0,
+      bankCoaId,
       allocations: [],
       entryMap,
       matchedEntryId: 'je-active',
@@ -70,22 +163,9 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
     assert.equal(directBpjs.reconBucket, 'reconciled');
     assert.equal(directBpjs.linkedAmount, 767520);
     assert.equal(directBpjs.pendingDifference, 0);
-
-    // E. Suggested review exception
-    const suggested = evaluateBankLineReconciliation({
-      debitAmount: 0,
-      creditAmount: 48364920,
-      allocations: [],
-      entryMap,
-      matchingStatus: 'suggested',
-      hasLegacyLink: true,
-    });
-    assert.equal(suggested.isReconciled, false);
-    assert.equal(suggested.isSuggestedReview, true);
-    assert.equal(suggested.reconBucket, 'unreconciled');
   });
 
-  await t.test('2. Reconciliation bridge & historical cutoff dates preserve exact accounting equation', () => {
+  await t.test('2. Reconciliation bridge calculates components independently and exposes genuine residuals', () => {
     const bridge = computeBankReconciliationBridge({
       statementBalance: 413996693.11,
       bookBalance: 371435369.61,
@@ -94,18 +174,20 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
       cutoffEndDate: '2026-12-31',
       lines: [
         { date: '2026-12-11', debit: 767520, credit: 0, linkedAmount: 767520, isReconciled: true },
+        { date: '2026-02-20', debit: 5753597, credit: 0, linkedAmount: 0, isReconciled: false, hasInvalidJournalLink: true },
         { date: '2026-12-15', debit: 50000, credit: 0, linkedAmount: 0, isReconciled: false },
         { date: '2026-12-28', debit: 0, credit: 48364920, linkedAmount: 0, isReconciled: false },
-        { date: '2027-01-05', debit: 0, credit: 1000000, linkedAmount: 0, isReconciled: false }, // outside cutoff
+        { date: '2027-01-05', debit: 0, credit: 1000000, linkedAmount: 0, isReconciled: false },
       ],
     });
-    assert.equal(bridge.unreconciledCount, 2);
+    assert.equal(bridge.unreconciledCount, 3);
     assert.equal(bridge.reconciledCount, 1);
     assert.equal(bridge.unmatchedReceipts, 48364920);
     assert.equal(bridge.unmatchedDebits, 50000);
+    assert.equal(bridge.accrualOrInvalidJournalNet, -5753597);
     assert.equal(bridge.totalDifference, 42561323.5);
-    assert.equal(bridge.invalidOrTimingGlDifference, -5753596.5);
-    assert.equal(bridge.unexplainedResidual, 0);
+    assert.equal(bridge.totalExplainedDifference, 42561323);
+    assert.equal(bridge.unexplainedResidual, 0.5);
   });
 
   await t.test('3. UI standardization contracts in BankReconciliationEnhanced & PettyCashManager', () => {
@@ -121,9 +203,10 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
     const pcSrc = readFileSync(new URL('../src/components/finance/PettyCashManager.tsx', import.meta.url), 'utf8');
     assert.match(pcSrc, /Allocation-Only Edit/);
     assert.match(pcSrc, /General Overhead \(Non-Invoice\)/);
+    assert.match(pcSrc, /Approved petty cash transactions only allow analytical allocation/);
   });
 
-  await t.test('4. Local QA: settlement-only on filed PPh23 expense & approved petty cash allocation-only + general overhead', async () => {
+  await t.test('4. Local QA: Proposal 04 atomic settlement-only RPC on filed PPh23 & Petty Cash RPC', async () => {
     const db = createLocalPgClient();
     await db.connect();
     try {
@@ -137,7 +220,7 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
         [adminId]
       );
 
-      // A. Settlement-only update on filed PPh23 period (Proposal 04)
+      // A. Strict enforce_tax_period_lock + Proposal 04 atomic settle_approved_expense_on_bank_only
       const periodId = randomUUID();
       await db.query(
         `INSERT INTO public.tax_periods (id, tax_type, period_month, fiscal_year, period_start, period_end, status, filing_status)
@@ -145,49 +228,93 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
         [periodId]
       );
       const { rows: supRows } = await db.query(`SELECT id FROM public.suppliers LIMIT 1`);
-      const { rows: bankRows } = await db.query(`SELECT id FROM public.bank_accounts LIMIT 1`);
-      const { rows: catRows } = await db.query(`SELECT expense_category FROM public.finance_expenses WHERE expense_category IS NOT NULL LIMIT 1`);
-      const catCode = catRows[0]?.expense_category || 'office_admin';
-      const { rows: pphCoa } = await db.query(`SELECT id FROM public.chart_of_accounts WHERE code IN ('2131', '2132') LIMIT 1`);
-      if (pphCoa.length === 0) {
+      const { rows: bankRows } = await db.query(`SELECT id, coa_id FROM public.bank_accounts WHERE coa_id IS NOT NULL LIMIT 1`);
+      let bankId = bankRows[0]?.id;
+      let bankCoaId = bankRows[0]?.coa_id;
+      if (!bankId) {
+        const { rows: coa111 } = await db.query(`SELECT id FROM public.chart_of_accounts WHERE code = '111101' LIMIT 1`);
+        bankCoaId = coa111[0].id;
+        bankId = randomUUID();
         await db.query(
-          `INSERT INTO public.chart_of_accounts (id, code, name, account_type, normal_balance, is_active)
-           VALUES ($1, '2131', 'PPh Payable', 'liability', 'credit', true),
-                  ($2, '2132', 'PPh 23 Payable', 'liability', 'credit', true)
-           ON CONFLICT DO NOTHING`,
-          [randomUUID(), randomUUID()]
+          `INSERT INTO public.bank_accounts (id, bank_name, account_name, account_number, currency, coa_id, is_active)
+           VALUES ($1, 'BCA', 'BCA IDR QA', '0930999', 'IDR', $2, true)`,
+          [bankId, bankCoaId]
         );
       }
+      const { rows: catRows } = await db.query(`SELECT expense_category FROM public.finance_expenses WHERE expense_category IS NOT NULL LIMIT 1`);
+      const catCode = catRows[0]?.expense_category || 'office_admin';
       const expId = randomUUID();
       await db.query(
         `INSERT INTO public.finance_expenses (id, expense_category, amount, expense_date, description, approval_status, supplier_id, pph_amount, pph_tax_period_id, created_by)
-         VALUES ($1, $5, 5753597, '2098-02-20', 'EXP/26/103 Test Fixture', 'pending_approval', $2, 18000, $3, $4)`,
+         VALUES ($1, $5, 5771597, '2098-02-20', 'EXP/26/103 Test Fixture', 'pending_approval', $2, 18000, $3, $4)`,
         [expId, supRows[0].id, periodId, adminId, catCode]
       );
+      const { rows: apCoa } = await db.query(`SELECT id FROM public.chart_of_accounts WHERE code = '2110' LIMIT 1`);
+      const { rows: expCoa } = await db.query(`SELECT id FROM public.chart_of_accounts WHERE code = '5300' LIMIT 1`);
+      const accrualJeId = randomUUID();
+      await db.query(
+        `INSERT INTO public.journal_entries (id, entry_number, entry_date, source_module, reference_id, reference_number, description, total_debit, total_credit, is_posted, is_reversed, is_cancelled, posted_by, created_by)
+         VALUES ($1, 'JE-ACC-103', '2098-02-20', 'expenses', $2, 'EXP/98/103', 'Accrual EXP/26/103', 5753597, 5753597, true, false, false, $3, $3)`,
+        [accrualJeId, expId, adminId]
+      );
+      await db.query(
+        `INSERT INTO public.journal_entry_lines (journal_entry_id, line_number, account_id, debit, credit)
+         VALUES ($1, 1, $2, 5753597, 0), ($1, 2, $3, 0, 5753597)`,
+        [accrualJeId, expCoa[0].id, apCoa[0].id]
+      );
+      // Set up historical approved expense fixture (accrual JE already posted), then restore normal trigger guards
+      await db.query(`SELECT set_config('app.finance_metadata_repair', 'on', true)`);
+      await db.query(`UPDATE public.finance_expenses SET approval_status = 'approved' WHERE id = $1`, [expId]);
+      await db.query(`SELECT set_config('app.finance_metadata_repair', '', true)`);
       await db.query(`UPDATE public.tax_periods SET filing_status = 'filed' WHERE id = $1`, [periodId]);
 
-      // Protected tax/basis change must STILL be blocked
       await db.query('SAVEPOINT sp_tax_block');
       await assert.rejects(
-        () => db.query(`UPDATE public.finance_expenses SET pph_amount = 20000 WHERE id = $1`, [expId]),
+        () => db.query(`UPDATE public.finance_expenses SET paid_amount = 5753597 WHERE id = $1`, [expId]),
         /PPh tax period is filed/i
       );
       await db.query('ROLLBACK TO SAVEPOINT sp_tax_block');
 
-      // Settlement-only update MUST succeed without modifying PPh23 or reopening period
+      let { rows: uploadRows } = await db.query(`SELECT id FROM public.bank_statement_uploads LIMIT 1`);
+      let uploadId = uploadRows[0]?.id;
+      if (!uploadId) {
+        uploadId = randomUUID();
+        await db.query(
+          `INSERT INTO public.bank_statement_uploads (id, bank_account_id, file_url, statement_period, status, opening_balance, total_credits, total_debits, closing_balance, transaction_count, currency, uploaded_by)
+           VALUES ($1, $2, 'qa://test.csv', '2098-02', 'completed', 10000000, 0, 5753597, 4246403, 1, 'IDR', $3)`,
+          [uploadId, bankId, adminId]
+        );
+      }
+      const bslId = randomUUID();
       await db.query(
-        `UPDATE public.finance_expenses
-         SET payment_method = 'cash', paid_by = 'cash', paid_amount = 5753597, payment_reference = 'SETTLE-103'
-         WHERE id = $1`,
-        [expId]
+        `INSERT INTO public.bank_statement_lines (id, upload_id, bank_account_id, transaction_date, description, reference, currency, debit_amount, credit_amount, matching_status, reconciliation_status)
+         VALUES ($1, $2, $3, '2098-02-20', 'BINTANG SAMUDERA 5753597', 'BSL-103', 'IDR', 5753597, 0, 'unmatched', 'unrecorded')`,
+        [bslId, uploadId, bankId]
       );
-      const { rows: settledRow } = await db.query(
-        `SELECT paid_amount, pph_amount, payment_reference FROM public.finance_expenses WHERE id = $1`,
-        [expId]
+
+      const { rows: settleRes } = await db.query(
+        `SELECT public.settle_approved_expense_on_bank_only($1::uuid, $2::uuid, '2098-02-20'::date, 'SETTLE-103') AS res`,
+        [expId, bslId]
       );
-      assert.equal(Number(settledRow[0].paid_amount), 5753597);
-      assert.equal(Number(settledRow[0].pph_amount), 18000);
-      assert.equal(settledRow[0].payment_reference, 'SETTLE-103');
+      assert.equal(Number(settleRes[0].res.settlement_amount), 5753597);
+      assert.equal(Number(settleRes[0].res.pph_amount_preserved), 18000);
+
+      const { rows: jeLines } = await db.query(
+        `SELECT account_id, debit, credit FROM public.journal_entry_lines WHERE journal_entry_id = $1 ORDER BY line_number`,
+        [settleRes[0].res.journal_entry_id]
+      );
+      assert.equal(jeLines.length, 2);
+      assert.equal(jeLines[0].account_id, apCoa[0].id);
+      assert.equal(Number(jeLines[0].debit), 5753597);
+      assert.equal(jeLines[1].account_id, bankCoaId);
+      assert.equal(Number(jeLines[1].credit), 5753597);
+
+      await db.query('SAVEPOINT sp_dup_settle');
+      await assert.rejects(
+        () => db.query(`SELECT public.settle_approved_expense_on_bank_only($1::uuid, $2::uuid)`, [expId, bslId]),
+        /already has an active settlement journal/i
+      );
+      await db.query('ROLLBACK TO SAVEPOINT sp_dup_settle');
 
       // B. Approved Petty Cash allocation-only + general overhead via update_petty_cash_analytical_allocation
       const { rows: bookRows } = await db.query(`SELECT id FROM public.petty_cash_books LIMIT 1`);

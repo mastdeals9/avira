@@ -88,7 +88,7 @@ test('migration contains no historical repair or production data patch', () => {
 test('ExpenseManager only computes allocAmt when selectedBankTransactionId is present', () => {
   const idx = expenseUi.indexOf('} else if (editingApprovedExpense) {');
   assert.ok(idx !== -1);
-  const block = expenseUi.slice(idx, idx + 2200);
+  const block = expenseUi.slice(idx, idx + 3500);
   assert.match(block, /if\s*\(selectedBankTransactionId\)\s*\{[\s\S]*?calculateCanonicalCashPayable/);
 });
 

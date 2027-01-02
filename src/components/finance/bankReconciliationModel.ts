@@ -2,6 +2,12 @@ export const BANK_ALLOCATION_EPSILON = 0.01;
 
 export type BankReconFilter = 'all' | 'unreconciled' | 'reconciled';
 
+export interface JournalLineEvidence {
+  account_id: string;
+  debit?: number | null;
+  credit?: number | null;
+}
+
 export interface JournalEvidence {
   id: string;
   entry_number?: string | null;
@@ -10,6 +16,7 @@ export interface JournalEvidence {
   is_posted?: boolean | null;
   is_reversed?: boolean | null;
   is_cancelled?: boolean | null;
+  lines?: JournalLineEvidence[] | null;
 }
 
 export interface AllocationEvidence {
@@ -26,6 +33,7 @@ export interface EvaluateBankLineInput {
   creditAmount: number;
   allocations: AllocationEvidence[];
   entryMap: Map<string, JournalEvidence>;
+  bankCoaId?: string | null;
   matchedEntryId?: string | null;
   manuallyUnlinked?: boolean | null;
   reconciliationStatus?: string | null;
@@ -57,17 +65,54 @@ export function isActivePostedJournal(journal: JournalEvidence | null | undefine
   return Boolean(journal.is_posted) && !journal.is_reversed && !journal.is_cancelled;
 }
 
+export function getJournalBankCoaImpact(
+  journal: JournalEvidence | null | undefined,
+  bankCoaId: string | null | undefined,
+  direction: 'debit' | 'credit',
+): number | null {
+  if (!bankCoaId || !journal || !Array.isArray(journal.lines)) return null;
+  let impact = 0;
+  for (const line of journal.lines) {
+    if (line.account_id !== bankCoaId) continue;
+    const dr = Number(line.debit || 0);
+    const cr = Number(line.credit || 0);
+    // Bank statement debit (cash out) corresponds to GL Credit on the bank asset account;
+    // Bank statement credit (cash in) corresponds to GL Debit on the bank asset account.
+    impact += direction === 'debit' ? cr - dr : dr - cr;
+  }
+  return Math.round(impact * 100) / 100;
+}
+
+export function isValidBankJournalEvidence(
+  journal: JournalEvidence | null | undefined,
+  bankCoaId: string | null | undefined,
+  direction: 'debit' | 'credit',
+  expectedAmount: number,
+): boolean {
+  if (!isActivePostedJournal(journal)) return false;
+  if (bankCoaId) {
+    if (!Array.isArray(journal?.lines) || journal.lines.length === 0) return false;
+    const impact = getJournalBankCoaImpact(journal, bankCoaId, direction);
+    if (impact === null || impact < expectedAmount - BANK_ALLOCATION_EPSILON) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function evaluateBankLineReconciliation(input: EvaluateBankLineInput): EvaluatedBankLine {
   const debit = Number(input.debitAmount || 0);
   const credit = Number(input.creditAmount || 0);
   const bankAmount = debit > 0 ? debit : credit;
+  const direction: 'debit' | 'credit' = debit > 0 ? 'debit' : 'credit';
 
   const validAllocations: AllocationEvidence[] = [];
   const invalidAllocations: AllocationEvidence[] = [];
 
   for (const alloc of input.allocations || []) {
     const je = alloc.journal_entry_id ? input.entryMap.get(alloc.journal_entry_id) : undefined;
-    if (isActivePostedJournal(je)) {
+    const allocAmt = Number(alloc.allocation_amount || 0);
+    if (isValidBankJournalEvidence(je, input.bankCoaId, direction, allocAmt)) {
       validAllocations.push(alloc);
     } else {
       invalidAllocations.push(alloc);
@@ -84,21 +129,18 @@ export function evaluateBankLineReconciliation(input: EvaluateBankLineInput): Ev
     input.reconciliationStatus === 'matched' ||
     input.reconciliationStatus === 'recorded';
 
-  const isValidDirectJournal =
+  const hasDirectCandidate =
     !input.manuallyUnlinked &&
     Boolean(input.matchedEntryId) &&
     (input.allocations?.length || 0) === 0 &&
     !input.hasLegacyFundAllocation &&
-    isConfirmedDirectStatus &&
-    isActivePostedJournal(directJe);
+    isConfirmedDirectStatus;
 
-  const hasInvalidDirectJournal =
-    !input.manuallyUnlinked &&
-    Boolean(input.matchedEntryId) &&
-    (input.allocations?.length || 0) === 0 &&
-    !input.hasLegacyFundAllocation &&
-    isConfirmedDirectStatus &&
-    !isActivePostedJournal(directJe);
+  const isValidDirectJournal =
+    hasDirectCandidate &&
+    isValidBankJournalEvidence(directJe, input.bankCoaId, direction, bankAmount);
+
+  const hasInvalidDirectJournal = hasDirectCandidate && !isValidDirectJournal;
 
   const validAllocSum = validAllocations.reduce(
     (sum, a) => sum + Number(a.allocation_amount || 0),
@@ -148,9 +190,11 @@ export function evaluateBankLineReconciliation(input: EvaluateBankLineInput): Ev
   let exceptionReason: string | null = null;
   if (!isReconciled) {
     if (hasInvalidDirectJournal) {
-      exceptionReason = 'Direct journal link is missing, unposted, reversed, or cancelled';
+      exceptionReason = isActivePostedJournal(directJe)
+        ? 'Linked journal does not post to this bank GL account with matching direction/amount (accrual-only or wrong account)'
+        : 'Direct journal link is missing, unposted, reversed, or cancelled';
     } else if (invalidAllocations.length > 0) {
-      exceptionReason = `${invalidAllocations.length} allocation(s) reference an unposted, reversed, or cancelled journal`;
+      exceptionReason = `${invalidAllocations.length} allocation(s) lack an active posted bank-GL journal entry for the matching account/direction/amount`;
     } else if (isOverallocated) {
       exceptionReason = `Overallocated by ${Math.abs(pendingDifference).toLocaleString('id-ID')}`;
     } else if (isPartiallyAllocated) {
@@ -205,7 +249,8 @@ export interface BankReconciliationBridgeResult {
   unmatchedReceipts: number;
   unmatchedDebits: number;
   partialAndMismatchNet: number;
-  invalidOrTimingGlDifference: number;
+  accrualOrInvalidJournalNet: number;
+  totalExplainedDifference: number;
   unexplainedResidual: number;
   unreconciledCount: number;
   reconciledCount: number;
@@ -226,24 +271,26 @@ export function computeBankReconciliationBridge(
   let unmatchedReceipts = 0;
   let unmatchedDebits = 0;
   let partialAndMismatchNet = 0;
-  let reconciledNet = 0;
+  let accrualOrInvalidJournalNet = 0;
   let unreconciledCount = 0;
   let reconciledCount = 0;
 
   for (const l of scoped) {
     const debit = Number(l.debit || 0);
     const credit = Number(l.credit || 0);
-    const net = credit - debit;
     const linked = Number(l.linkedAmount || 0);
 
     if (l.isReconciled) {
       reconciledCount += 1;
-      reconciledNet += net;
       continue;
     }
 
     unreconciledCount += 1;
-    if (linked <= BANK_ALLOCATION_EPSILON) {
+    if (l.hasInvalidJournalLink && linked <= BANK_ALLOCATION_EPSILON) {
+      // Statement line has a confirmed/legacy link to an accrual-only, wrong-account, or reversed JE:
+      // statement reflects cash movement, GL bank account does not.
+      accrualOrInvalidJournalNet += credit - debit;
+    } else if (linked <= BANK_ALLOCATION_EPSILON) {
       if (credit > 0) unmatchedReceipts += credit;
       if (debit > 0) unmatchedDebits += debit;
     } else {
@@ -254,22 +301,34 @@ export function computeBankReconciliationBridge(
   }
 
   const totalDifference = Math.round((input.statementBalance - input.bookBalance) * 100) / 100;
-  const statementPendingNet =
-    Math.round((unmatchedReceipts - unmatchedDebits + partialAndMismatchNet) * 100) / 100;
-  const invalidOrTimingGlDifference =
-    Math.round((totalDifference - statementPendingNet) * 100) / 100;
+  const roundedUnmatchedReceipts = Math.round(unmatchedReceipts * 100) / 100;
+  const roundedUnmatchedDebits = Math.round(unmatchedDebits * 100) / 100;
+  const roundedPartialNet = Math.round(partialAndMismatchNet * 100) / 100;
+  const roundedInvalidNet = Math.round(accrualOrInvalidJournalNet * 100) / 100;
+
+  const totalExplainedDifference =
+    Math.round(
+      (roundedUnmatchedReceipts -
+        roundedUnmatchedDebits +
+        roundedPartialNet +
+        roundedInvalidNet) *
+        100
+    ) / 100;
+
+  // Never plug unexplainedResidual to zero: expose genuine unlinked GL / timing / rounding differences.
   const unexplainedResidual =
-    Math.round((totalDifference - statementPendingNet - invalidOrTimingGlDifference) * 100) / 100;
+    Math.round((totalDifference - totalExplainedDifference) * 100) / 100;
 
   return {
     statementBalance: input.statementBalance,
     bookBalance: input.bookBalance,
     openingBalance: input.openingBalance,
     totalDifference,
-    unmatchedReceipts: Math.round(unmatchedReceipts * 100) / 100,
-    unmatchedDebits: Math.round(unmatchedDebits * 100) / 100,
-    partialAndMismatchNet: Math.round(partialAndMismatchNet * 100) / 100,
-    invalidOrTimingGlDifference,
+    unmatchedReceipts: roundedUnmatchedReceipts,
+    unmatchedDebits: roundedUnmatchedDebits,
+    partialAndMismatchNet: roundedPartialNet,
+    accrualOrInvalidJournalNet: roundedInvalidNet,
+    totalExplainedDifference,
     unexplainedResidual,
     unreconciledCount,
     reconciledCount,

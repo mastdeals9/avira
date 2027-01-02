@@ -214,6 +214,40 @@ test('Priority 2.2 — Inventory Valuation Bridge (HM000004/2627 Separated) & Re
     assert.equal(Number(lockedAfter[0].cost_per_unit), 180000, 'Cost-locked batch cost_per_unit must remain unchanged');
     assert.equal(Number(lockedAfter[0].landed_cost_per_unit), 180000, 'Cost-locked batch landed_cost_per_unit must remain unchanged');
 
+    // D2b. Cost-locked batch WITH existing FIFO cost layers must ALSO remain untouched (never overwritten by sync_batch_cost_summary_from_layers)
+    const { rows: lockedLayeredPi } = await db.query(
+      `INSERT INTO public.purchase_invoices (id, invoice_number, supplier_id, invoice_date, currency, exchange_rate, subtotal, total_amount, status, created_by)
+       VALUES ($1, 'PI-TST-LOCK-LAY', $2, '2099-04-20', 'IDR', 1, 25000000, 25000000, 'unpaid', $3) RETURNING id`,
+      [randomUUID(), supplierId, adminId]
+    );
+    const lockedLayeredPiiId = randomUUID();
+    await db.query(
+      `INSERT INTO public.purchase_invoice_items (id, purchase_invoice_id, product_id, item_type, quantity, unit_price, line_total)
+       VALUES ($1, $2, $3, 'inventory', 100, 250000, 25000000)`,
+      [lockedLayeredPiiId, lockedLayeredPi[0].id, productId]
+    );
+    const { rows: lockedAlloc } = await db.query(
+      `INSERT INTO public.purchase_invoice_receiving_allocations (purchase_invoice_id, purchase_invoice_item_id, batch_id, received_quantity, operation_id, received_by, currency, exchange_rate, functional_unit_cost, functional_total_cost)
+       VALUES ($1, $2, $3, 100, $4, $5, 'IDR', 1, 250000, 25000000) RETURNING id`,
+      [lockedLayeredPi[0].id, lockedLayeredPiiId, lockedBatchId, randomUUID(), adminId]
+    );
+    await db.query(
+      `INSERT INTO public.purchase_batch_cost_layers (receiving_allocation_id, purchase_invoice_id, purchase_invoice_item_id, batch_id, quantity, currency, exchange_rate, transaction_unit_cost, functional_unit_cost, functional_total_cost, landed_cost_amount, final_functional_unit_cost)
+       VALUES ($1, $2, $3, $4, 100, 'IDR', 1, 250000, 250000, 25000000, 0, 250000)`,
+      [lockedAlloc[0].id, lockedLayeredPi[0].id, lockedLayeredPiiId, lockedBatchId]
+    );
+    // Lock cost at 180,000 while existing layer sits at 250,000, then verify Proposal 03 does NOT call sync_batch_cost_summary_from_layers
+    await db.query(`SELECT set_config('app.finance_metadata_repair', 'on', true)`);
+    await db.query(`UPDATE public.batches SET cost_per_unit = 180000, landed_cost_per_unit = 180000, cost_locked = true WHERE id = $1`, [lockedBatchId]);
+    await db.query(`SELECT set_config('app.finance_metadata_repair', '', true)`);
+    await db.query(`SELECT public.apply_batch_receipt_weighted_average($1::uuid, 50, 360000)`, [lockedBatchId]);
+    const { rows: lockedLayeredAfter } = await db.query(
+      `SELECT cost_per_unit, landed_cost_per_unit FROM public.batches WHERE id = $1`,
+      [lockedBatchId]
+    );
+    assert.equal(Number(lockedLayeredAfter[0].cost_per_unit), 180000, 'Cost-locked batch with existing FIFO layers must remain at 180,000');
+    assert.equal(Number(lockedLayeredAfter[0].landed_cost_per_unit), 180000, 'Cost-locked layered batch landed_cost_per_unit must remain at 180,000');
+
     // D3. Unlayered legacy batch (current_stock > 0, no purchase_batch_cost_layers) uses exact weighted average
     const { rows: legacySave } = await db.query(
       `SELECT (public.save_batch_inventory_v1(NULL, $1::jsonb, $2::uuid)->>'batch_id')::uuid AS batch_id`,

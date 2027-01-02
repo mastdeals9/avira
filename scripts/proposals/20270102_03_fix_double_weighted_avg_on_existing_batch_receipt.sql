@@ -34,6 +34,11 @@ BEGIN
     RETURN;
   END IF;
 
+  SELECT * INTO b FROM public.batches WHERE id = p_batch_id FOR UPDATE;
+  IF NOT FOUND OR COALESCE(b.cost_locked, false) = true THEN
+    RETURN;
+  END IF;
+
   IF EXISTS (
     SELECT 1 FROM public.purchase_batch_cost_layers pbcl WHERE pbcl.batch_id = p_batch_id
   ) THEN
@@ -41,8 +46,6 @@ BEGIN
     RETURN;
   END IF;
 
-  SELECT * INTO b FROM public.batches WHERE id = p_batch_id FOR UPDATE;
-  IF NOT FOUND THEN RETURN; END IF;
   prior_qty := GREATEST(COALESCE(b.current_stock, 0) - p_received_quantity, 0);
   prior_cost := COALESCE(NULLIF(b.cost_per_unit, 0), NULLIF(b.landed_cost_per_unit, 0), NULLIF(b.import_price, 0), 0);
   new_cost := CASE

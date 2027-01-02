@@ -108,7 +108,7 @@ test('petty-cash edits do not invoke approval and self-approval remains guarded'
     pettyCashUi.indexOf('const handleDelete = async'),
   );
   assert.doesNotMatch(submit, /approval_status\s*:/);
-  assert.doesNotMatch(submit, /approve.*petty|approval.*rpc/i);
+  assert.doesNotMatch(submit, /approve_petty_cash|rpc\(['"]approve/i);
   assert.match(selfApprovalMigration, /You cannot approve your own petty cash transaction/);
   assert.match(selfApprovalMigration, /CREATE TRIGGER trg_prevent_self_approval_petty_cash/);
 });

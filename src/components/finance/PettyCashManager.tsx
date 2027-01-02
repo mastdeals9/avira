@@ -858,6 +858,19 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                 : []),
             ]
           : [];
+      const hasNegativeOrInvalidAlloc = combinedAllocations.some(
+        (a) =>
+          Number(a.allocated_amount || 0) < 0 ||
+          (a.allocation_type === 'do_item' && !a.delivery_challan_item_id)
+      );
+      if (formData.transaction_type === 'expense' && (hasNegativeOrInvalidAlloc || generalOverheadAmount < 0)) {
+        showToast({
+          type: 'error',
+          title: 'Invalid Allocation',
+          message: 'Allocations cannot be negative and every invoice/DO line must reference a valid Delivery Challan item.',
+        });
+        return;
+      }
       const totalCombinedAllocated = combinedAllocations.reduce(
         (s, a) => s + Number(a.allocated_amount || 0),
         0
@@ -908,15 +921,19 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
       let transactionId: string;
 
       if (editingTransaction) {
-        const isAnalyticalOnlyEdit = Boolean(
-          editingTransaction.approval_status === 'approved' &&
-          formData.transaction_type === 'expense' &&
-          Number(editingTransaction.amount) === Number(payload.amount) &&
-          editingTransaction.transaction_date === payload.transaction_date &&
-          (editingTransaction.expense_category || null) === (payload.expense_category || null) &&
-          (editingTransaction.paid_to || null) === (payload.paid_to || null)
-        );
-        if (isAnalyticalOnlyEdit) {
+        if (editingTransaction.approval_status === 'approved') {
+          const isAllocationOnlyValid = Boolean(
+            formData.transaction_type === 'expense' &&
+            Number(editingTransaction.amount) === Number(payload.amount) &&
+            editingTransaction.transaction_date === payload.transaction_date &&
+            (editingTransaction.expense_category || null) === (payload.expense_category || null) &&
+            (editingTransaction.paid_to || null) === (payload.paid_to || null)
+          );
+          if (!isAllocationOnlyValid) {
+            throw new Error(
+              'Approved petty cash transactions only allow analytical allocation / general overhead updates via RPC. Cancel posting to edit accounting fields.'
+            );
+          }
           const { error } = await supabase.rpc('update_petty_cash_analytical_allocation', {
             p_pc_id: editingTransaction.id,
             p_delivery_challan_id: payload.delivery_challan_id,

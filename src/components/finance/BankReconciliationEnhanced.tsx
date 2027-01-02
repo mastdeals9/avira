@@ -1293,11 +1293,16 @@ export function BankReconciliationEnhanced({
           supabase
             .from('journal_entries')
             .select(
-              'id, source_module, reference_id, reference_number, description, entry_date, entry_number, is_posted, is_reversed, is_cancelled'
+              'id, source_module, reference_id, reference_number, description, entry_date, entry_number, is_posted, is_reversed, is_cancelled, journal_entry_lines(account_id, debit, credit)'
             )
             .in('id', batchIds)
         );
-        entries.forEach((e) => entryMap.set(e.id, e));
+        entries.forEach((e) =>
+          entryMap.set(e.id, {
+            ...e,
+            lines: Array.isArray(e.journal_entry_lines) ? e.journal_entry_lines : e.lines || [],
+          })
+        );
       }
 
       // Batch load all tax payments
@@ -1391,11 +1396,16 @@ export function BankReconciliationEnhanced({
             row.matched_tax_payment_id ||
             row.matched_entry_id
           );
+        const activeBankCoaId =
+          bankAccounts.find((b) => b.id === selectedBank)?.coa_id ||
+          selectedAccount?.coa_id ||
+          null;
         const evaluated = evaluateBankLineReconciliation({
           debitAmount: row.debit_amount || 0,
           creditAmount: row.credit_amount || 0,
           allocations,
           entryMap,
+          bankCoaId: activeBankCoaId,
           matchedEntryId: row.matched_entry_id,
           manuallyUnlinked: row.manually_unlinked,
           reconciliationStatus: row.reconciliation_status,
@@ -5321,17 +5331,23 @@ export function BankReconciliationEnhanced({
               </div>
             </div>
             <div className="bg-amber-50 border border-amber-200 rounded p-2">
-              <div className="text-[10px] text-amber-700">Partial / Timing / GL Diff</div>
+              <div className="text-[10px] text-amber-700">Partial / Accrual / Invalid</div>
               <div className="font-mono font-bold text-amber-900">
                 {formatCurrency(
-                  reconciliationBridge.partialAndMismatchNet + reconciliationBridge.invalidOrTimingGlDifference,
+                  reconciliationBridge.partialAndMismatchNet + reconciliationBridge.accrualOrInvalidJournalNet,
                   selectedAccount?.currency
                 )}
               </div>
             </div>
-            <div className="bg-slate-100 border border-slate-300 rounded p-2">
+            <div
+              className={`rounded p-2 border ${
+                Math.abs(reconciliationBridge.unexplainedResidual) > 0.01
+                  ? 'bg-rose-50 border-rose-300 text-rose-900'
+                  : 'bg-slate-100 border-slate-300 text-slate-900'
+              }`}
+            >
               <div className="text-[10px] text-slate-600">Unexplained Residual</div>
-              <div className="font-mono font-bold text-slate-900">
+              <div className="font-mono font-bold">
                 {formatCurrency(reconciliationBridge.unexplainedResidual, selectedAccount?.currency)}
               </div>
             </div>
