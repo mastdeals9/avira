@@ -9,9 +9,9 @@
 
 | # | Item | Exact Scope / Amount | Proposed Action | Status / Decision Required |
 | :-: | :--- | :--- | :--- | :--- |
-| **1** | SQL Proposal 01 | [20270102_01_credit_note_fifo_cogs_exact_ratio.sql](file:///Users/Kunal/Documents/anzen-main/scripts/proposals/20270102_01_credit_note_fifo_cogs_exact_ratio.sql) | Fix `get_credit_note_item_fifo_cogs_impl_191510(uuid)` exact ratio; eliminates `CN-26-0001/23/24` residuals (`3` → `0` mismatches) | **Owner SQL Approval** |
-| **2** | SQL Proposal 02 | [20270102_02_inventory_fifo_valuation_precision.sql](file:///Users/Kunal/Documents/anzen-main/scripts/proposals/20270102_02_inventory_fifo_valuation_precision.sql) | Fix `get_inventory_valuation_as_of(date)` FIFO layer precision; `1130` variance `Rp 30.76` → **`Rp 0.83`** (`<= Rp 5` CERTIFIED) | **Owner SQL Approval** |
-| **3** | SQL Proposal 03 | [20270102_03_fix_double_weighted_avg_on_existing_batch_receipt.sql](file:///Users/Kunal/Documents/anzen-main/scripts/proposals/20270102_03_fix_double_weighted_avg_on_existing_batch_receipt.sql) | Fix `apply_batch_receipt_weighted_average(uuid, numeric, numeric)` double-weighting (`280k` → **`240k`**) | **Owner SQL Approval** |
+| **1** | SQL Proposal 01 | [20270102_01_credit_note_fifo_cogs_exact_ratio.sql](file:///Users/Kunal/Documents/anzen-main/scripts/proposals/20270102_01_credit_note_fifo_cogs_exact_ratio.sql) | Fix `get_credit_note_item_fifo_cogs_impl_191510(uuid)` exact ratio; eliminates `CN-26-0001/23/24` residuals (`3` → `0` mismatches) | **ALREADY DEPLOYED — DO NOT REAPPLY** |
+| **2** | SQL Proposal 02 | [20270102_02_inventory_fifo_valuation_precision.sql](file:///Users/Kunal/Documents/anzen-main/scripts/proposals/20270102_02_inventory_fifo_valuation_precision.sql) | Fix `get_inventory_valuation_as_of(date)` FIFO layer precision; `1130` variance `Rp 30.76` → **`Rp 0.83`** (`<= Rp 5` CERTIFIED) | **ALREADY DEPLOYED — DO NOT REAPPLY** |
+| **3** | SQL Proposal 03 | [20270102_03_fix_double_weighted_avg_on_existing_batch_receipt.sql](file:///Users/Kunal/Documents/anzen-main/scripts/proposals/20270102_03_fix_double_weighted_avg_on_existing_batch_receipt.sql) | Fix `apply_batch_receipt_weighted_average(uuid, numeric, numeric)` double-weighting (`280k` → **`240k`**) — see [PROPOSAL_03_DEPLOYMENT_PACKAGE.md](file:///Users/Kunal/Documents/anzen-main/PROPOSAL_03_DEPLOYMENT_PACKAGE.md) | **Owner SQL Approval** |
 | **4** | Petty Cash `PC-202610-018` | `Rp 320,000` (of `895,000`; `575,000` already on `DO-26-0072`) | Reclassify `320,000` (courier `LAPI`/`AVB` + `Bensin/Fuel`) as general office/delivery overhead | **Accountant Confirmation** |
 | **5** | Petty Cash `PC-202612-009` | `Rp 30,000` (`SAPJ-26-087` `200 kg` & `SAPJ-26-088` `150 kg`) | Allocate **`17,143` / `12,857`** by weight (or `15k` / `15k` equal); confirm `Unloading PT Kairos` note | **Accountant Confirmation** |
 | **6** | Petty Cash `PC-202612-014` | `Rp 50,000` (`SAPJ-26-089`, PT Rania, `500 kg` Paracetamol) | Allocate **`50,000`** directly to `SAPJ-26-089` (`24354f09-f5e6-4e2a-9b1c-9ba7ed596fd0`) | **Accountant Confirmation** |
@@ -45,11 +45,9 @@
 
 ## 3. Exact Production Deployment Sequence & Verification Queries
 
-1. **Pre-Deployment Check:** Confirm target database is `dkrtsqienlhpouohmfki` and do **not** reapply any prior `2026*` / `20270101*` migrations.
-2. **Execute in Order (Supabase SQL Editor, after owner approval):**
-   1. `scripts/proposals/20270102_01_credit_note_fifo_cogs_exact_ratio.sql`
-   2. `scripts/proposals/20270102_02_inventory_fifo_valuation_precision.sql`
-   3. `scripts/proposals/20270102_03_fix_double_weighted_avg_on_existing_batch_receipt.sql`
+1. **Pre-Deployment Check:** Confirm target database is `dkrtsqienlhpouohmfki` and do **not** reapply `20270102_01`, `20270102_02`, or any prior `2026*` / `20270101*` migrations (already deployed).
+2. **Execute Pending Proposal (Supabase SQL Editor, after owner approval):**
+   1. `scripts/proposals/20270102_03_fix_double_weighted_avg_on_existing_batch_receipt.sql` (see [PROPOSAL_03_DEPLOYMENT_PACKAGE.md](file:///Users/Kunal/Documents/anzen-main/PROPOSAL_03_DEPLOYMENT_PACKAGE.md))
 3. **Post-Deployment Verification Queries (Read-Only):**
 ```sql
 -- 1. Verify Return COGS mismatches = 0 & Inventory 1130 variance <= Rp 5 (Rp 0.83)
