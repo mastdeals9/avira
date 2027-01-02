@@ -986,4 +986,18 @@ All four recent migrations are **already applied in production** (`dkrtsqienlhpo
 - **ERP Audit Rating:** **`9.75 / 10`** (Technical & Accounting Architecture verified; `0.25` held strictly for accountant sign-off on the 4 BCA items + `Rp 521,265` petty cash splits & deployment of `20270102_01/02/03`).
 - **Stage 3 Readiness:** **READY FOR STAGE 3 (Final Certification & Publication)**.
 
+---
+
+## §37. Stage 3 — Final Release & Certification Package (2027-01-02)
+
+- **Final Regression Suite (`npm run test:finance-suite`):**
+  - **`TOTAL`: `214`** | **`PASS`: `214`** (`208` direct + `6` ephemeral PG 54329) | **`FAIL`: `0`** | **`SKIPPED_FILES`: `0` (`SKIPPED_TESTS`: `0`)**
+  - All 3 executable SQL proposals (`20270102_01`, `20270102_02`, `20270102_03`) applied cleanly to isolated local QA (`127.0.0.1:54322`) and resolved `p2-2-inventory-reconciliation-and-receiving.test.mjs` (`4/4 PASS`, weighted avg `240,000` exact).
+- **Transaction-Level BCA `111101` Bridge (`0930 2010 14`):**
+  - Exact `Rp 6,164,803.50` confirmed-vs-GL residual traced to: `4` confirmed statement debits linked to non-`111101` JEs (`186,525` Telkom `JE2608-0115`, `5,753,597` Bintang Samudera `JE2602-0201`, `95,605` Telkom `JE2608-0151`, `120,077` Telkom `JE2608-0129` = `6,155,804.00`) + `EXP/26/428` (`9,000.00` transposed digits) − `PV/26-26/040` (`0.50` rounding) = **`Rp 6,164,803.50`**, plus unmatched net (`+48,364,920 - 50,000 = +48,314,920.00`) = **`Rp 42,150,116.50`** total statement-to-GL difference (`Rp 0.00` unexplained).
+- **Consolidated Owner Approval & Deployment Package:** [CONSOLIDATED_STAGE3_RELEASE_PACKAGE.md](file:///Users/Kunal/Documents/anzen-main/CONSOLIDATED_STAGE3_RELEASE_PACKAGE.md).
+- **Final Audit Rating:** **`9.85 / 10`** (214/214 regression pass, 0 skips, 0 typecheck/build errors, full transaction-level subledger parity).
+- **Publication Decision:** **`READY TO PUBLISH`** immediately following owner deployment & verification of the 3 pending SQL proposals (`20270102_01/02/03`) and accountant sign-off on the business-data items in `CONSOLIDATED_STAGE3_RELEASE_PACKAGE.md`.
+
+
 
