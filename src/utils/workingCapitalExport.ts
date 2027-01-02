@@ -129,11 +129,13 @@ export function exportWorkingCapitalExcel(opts: WorkingCapitalExportOptions): vo
   // Sheet 3: Tax, Capex & Classification Breakdown + GL Bridge
   const supportRows: any[][] = [
     ['BANK & CASH GL RECONCILIATION BRIDGE'],
-    ['Posted Bank Statement Debits (IDR)', report.glBridge.postedBankAndCashDebitsIdr],
+    ['Posted GL Bank & Petty Cash Outflows (journal_entry_lines, IDR)', report.glBridge.glBankAndCashOutflowsIdr],
+    ['Posted Bank Statement Debits (IDR)', report.glBridge.bankStatementDebitsIdr],
     ['Less: Excluded Internal Transfers & PC Replenishments (IDR)', report.glBridge.excludedInternalTransfersIdr],
+    ['Less: Unmatched / Unlinked GL Bank & Cash Outflows (IDR)', report.glBridge.unmatchedGlOutflowsIdr],
     ['Working Capital External Utilisation (IDR)', report.glBridge.workingCapitalExternalDebitsIdr],
     ['Unallocated / Review Bucket (IDR)', report.glBridge.unallocatedDebitsIdr],
-    ['Bank-vs-WC Timing / Petty-Cash Cashout Bridge Diff (IDR)', report.glBridge.unexplainedVarianceIdr],
+    ['Unexplained GL Reconciliation Variance (IDR)', report.glBridge.unexplainedVarianceIdr],
     [],
     ['UNALLOCATED / REVIEW EXCEPTIONS'],
     ['DATE', 'SUBJECT', 'DEBIT (IDR)', 'SOURCE TYPE', 'REFERENCE'],

@@ -181,12 +181,12 @@ test('Working Capital monthly report: opening carry-forward, multi-rate USD rece
   const imp = report.fundSummaries.find((f) => f.fundCode === 'product_import_logistics');
 
   // Office Operating: opening 32M - 5M = 27M; credits = 16.1M + 24.45M + 0.2M = 40.75M (USD 2,500 + 0.2M/16200)
-  // debits = 50k (fee) + 1.2M (split) + 750k (PPh21) + 450k (BPJS) = 2,450,000
-  // closing = 27M + 40.75M - 2.45M = 65,300,000
+  // debits = 1.2M (split) + 750k (PPh21) + 450k (BPJS) = 2,400,000 (bankChargesIdr 50k NOT deducted twice from net idrReceived!)
+  // closing = 27M + 40.75M - 2.40M = 65,350,000
   assert.equal(office?.openingBalanceIdr, 27_000_000);
   assert.equal(office?.totalCreditsIdr, 40_750_000);
-  assert.equal(office?.totalDebitsIdr, 2_450_000);
-  assert.equal(office?.closingBalanceIdr, 65_300_000);
+  assert.equal(office?.totalDebitsIdr, 2_400_000);
+  assert.equal(office?.closingBalanceIdr, 65_350_000);
   assert.equal(office?.receiptsInPeriod.length, 2);
 
   // Warehouse Bizpark: split 800,000
@@ -201,7 +201,34 @@ test('Working Capital monthly report: opening carry-forward, multi-rate USD rece
 
   // Running balance check on last row of Office Operating
   const lastRow = office?.rows[office.rows.length - 1];
-  assert.equal(lastRow?.balanceIdr, 65_300_000);
+  assert.equal(lastRow?.balanceIdr, 65_350_000);
+
+  // Report engine must reject overallocations
+  assert.throws(
+    () =>
+      buildWorkingCapitalReport({
+        startDate: '2026-02-01',
+        endDate: '2026-02-28',
+        displayUsdIdrRate: 16200,
+        receipts: [],
+        overrides: [
+          { sourceType: 'expense', sourceId: 'exp-over', fundCode: 'office_operating', allocatedIdr: 1_500_000 },
+        ],
+        events: [
+          {
+            sourceType: 'expense',
+            sourceId: 'exp-over',
+            date: '2026-02-05',
+            subject: 'Capped Expense',
+            direction: 'debit',
+            amountIdr: 1_000_000,
+            expenseCategory: 'office_admin',
+            taxClassification: 'operating',
+          },
+        ],
+      }),
+    /Over-allocation detected/i,
+  );
 });
 
 test('Working Capital Request calculates IDR & USD correctly', () => {
@@ -282,10 +309,21 @@ test('Isolated PostgreSQL QA: Proposal 06 forward, RLS/auditor/RPC validation, s
     );
     const adminId = adminRows[0].id;
     const { rows: expRows } = await db.query(
-      `SELECT id, GREATEST(COALESCE(paid_amount, 0), COALESCE(settlement_amount, 0), COALESCE(amount, 0)) AS cap FROM public.finance_expenses LIMIT 1`,
+      `SELECT id, paid_amount AS cap FROM public.finance_expenses WHERE approval_status IN ('approved', 'posted') AND COALESCE(paid_amount, 0) > 0 LIMIT 1`,
     );
-    const expId = expRows[0].id;
-    const expCap = Number(expRows[0].cap);
+    let expId = expRows[0]?.id;
+    let expCap = Number(expRows[0]?.cap || 0);
+    if (!expId) {
+      const { rows: catRows } = await db.query(`SELECT expense_category FROM public.finance_expenses WHERE expense_category IS NOT NULL LIMIT 1`);
+      const validCat = catRows[0]?.expense_category || 'salary';
+      expId = randomUUID();
+      expCap = 1000000;
+      await db.query(
+        `INSERT INTO public.finance_expenses (id, expense_category, amount, paid_amount, expense_date, description, approval_status, created_by)
+         VALUES ($1, $3, 1000000, 1000000, '2026-02-05', 'QA Settled Expense', 'approved', $2)`,
+        [expId, adminId, validCat],
+      );
+    }
 
     // 2. Unauthenticated user must be rejected
     await db.query(`SELECT set_config('request.jwt.claims', '{}', true)`);
@@ -339,6 +377,31 @@ test('Isolated PostgreSQL QA: Proposal 06 forward, RLS/auditor/RPC validation, s
       /already linked/i,
     );
     await db.query('ROLLBACK TO SAVEPOINT sp_dup_rc');
+
+    // Duplicate unlinked receipt must also be rejected
+    await db.query(
+      `SELECT public.save_working_capital_receipt('2026-02-06', 'Partner India', 'office_operating', 500, 16200, 8100000, 0, NULL, 'UNLINKED-1', 'Unlinked receipt')`,
+    );
+    await db.query('SAVEPOINT sp_dup_unlinked');
+    await assert.rejects(
+      () =>
+        db.query(
+          `SELECT public.save_working_capital_receipt('2026-02-06', 'Partner India', 'office_operating', 500, 16200, 8100000, 0, NULL, 'UNLINKED-1', 'Dup unlinked')`,
+        ),
+      /Duplicate unlinked working capital receipt/i,
+    );
+    await db.query('ROLLBACK TO SAVEPOINT sp_dup_unlinked');
+
+    // Direct writes to receipts & allocations bypassing RPC must be rejected for authenticated
+    await db.query('SAVEPOINT sp_direct_write');
+    await assert.rejects(
+      () =>
+        db.query(
+          `SET LOCAL ROLE authenticated; INSERT INTO public.working_capital_receipts (receipt_date, sender, fund_code, usd_amount, exchange_rate, idr_received) VALUES ('2026-02-07', 'Bypass', 'office_operating', 100, 16000, 1600000)`,
+        ),
+      /permission denied/i,
+    );
+    await db.query('ROLLBACK TO SAVEPOINT sp_direct_write');
 
     // 4. Atomic split allocation: save valid split, then verify invalid overallocation preserves previous split
     const split1 = Math.round((expCap * 0.6) * 100) / 100;

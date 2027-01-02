@@ -7,6 +7,7 @@ export type WorkingCapitalFundCode =
 
 export type WorkingCapitalSourceType =
   | 'expense'
+  | 'bank_allocation'
   | 'petty_cash'
   | 'payment'
   | 'tax_payment'
@@ -171,14 +172,17 @@ export interface FundStatementSummary {
 }
 
 export interface WorkingCapitalGlBridge {
-  postedBankAndCashDebitsIdr: number;
-  postedBankAndCashCreditsIdr: number;
+  glBankAndCashOutflowsIdr: number;
+  glBankAndCashInflowsIdr: number;
+  bankStatementDebitsIdr: number;
+  bankStatementCreditsIdr: number;
   workingCapitalExternalDebitsIdr: number;
   workingCapitalPartnerCreditsIdr: number;
   workingCapitalRefundCreditsIdr: number;
   excludedInternalTransfersIdr: number;
   excludedCommercialCustomerReceiptsIdr: number;
   unmatchedBankDebitsIdr: number;
+  unmatchedGlOutflowsIdr: number;
   unallocatedDebitsIdr: number;
   unexplainedVarianceIdr: number;
 }
@@ -306,11 +310,14 @@ export interface BuildWorkingCapitalReportInput {
   categoryMap?: Record<string, WorkingCapitalFundCode>;
   displayUsdIdrRate: number;
   glTotals?: {
-    postedBankAndCashDebitsIdr: number;
-    postedBankAndCashCreditsIdr: number;
+    glBankAndCashOutflowsIdr: number;
+    glBankAndCashInflowsIdr: number;
+    bankStatementDebitsIdr: number;
+    bankStatementCreditsIdr: number;
     excludedInternalTransfersIdr: number;
     excludedCommercialCustomerReceiptsIdr: number;
     unmatchedBankDebitsIdr?: number;
+    unmatchedGlOutflowsIdr?: number;
   };
 }
 
@@ -368,6 +375,11 @@ export function buildWorkingCapitalReport(
     const ovList = overrideMap.get(key);
     if (ovList && ovList.length > 0) {
       const ovTotal = round2(ovList.reduce((s, o) => s + Number(o.allocatedIdr || 0), 0));
+      if (ovTotal > ev.amountIdr + 0.01) {
+        throw new Error(
+          `Over-allocation detected for ${key}: split total (${ovTotal}) exceeds settled cash amount (${ev.amountIdr})`,
+        );
+      }
       const isSplit = ovList.length > 1 || ovTotal < ev.amountIdr - 0.01;
       for (const ov of ovList) {
         const amt = round2(Math.min(ev.amountIdr, Number(ov.allocatedIdr || 0)));
@@ -428,11 +440,15 @@ export function buildWorkingCapitalReport(
     });
   }
 
-  // Add Partner USD Fund Receipts (preserving historical FX & USD amount)
+  // Add Partner USD Fund Receipts (idrReceived is already net IDR credited; do NOT deduct bankChargesIdr twice)
   for (const rc of input.receipts) {
+    const feeNote =
+      Number(rc.bankChargesIdr || 0) > 0.005
+        ? ` [Bank Charges: ${formatIdrCode(rc.bankChargesIdr)}]`
+        : '';
     resolvedEntries.push({
       date: rc.receiptDate,
-      subject: `Funds Received (${rc.sender}) — ${formatUsdCode(rc.usdAmount)} @ ${rc.exchangeRate.toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+      subject: `Funds Received (${rc.sender}) — ${formatUsdCode(rc.usdAmount)} @ ${rc.exchangeRate.toLocaleString('en-US', { maximumFractionDigits: 2 })}${feeNote}`,
       sourceType: 'receipt',
       sourceId: rc.id,
       fundCode: rc.fundCode,
@@ -445,20 +461,6 @@ export function buildWorkingCapitalReport(
       drillDownTab: rc.bankStatementLineId ? 'bank_recon' : undefined,
       drillDownId: rc.bankStatementLineId ?? undefined,
     });
-    if (Number(rc.bankChargesIdr || 0) > 0.005) {
-      resolvedEntries.push({
-        date: rc.receiptDate,
-        subject: `Remittance Bank Charges (${rc.sender})`,
-        sourceType: 'receipt',
-        sourceId: `${rc.id}-fee`,
-        fundCode: rc.fundCode,
-        creditIdr: 0,
-        debitIdr: round2(rc.bankChargesIdr),
-        taxClassification: 'bank_charge',
-        referenceNumber: rc.bankReference,
-        counterparty: rc.sender,
-      });
-    }
   }
 
   resolvedEntries.sort((a, b) => a.date.localeCompare(b.date) || a.subject.localeCompare(b.subject));
@@ -549,18 +551,21 @@ export function buildWorkingCapitalReport(
   const unallocatedSummary = fundSummaries.find((f) => f.fundCode === 'unallocated');
   const unallocatedDebitsIdr = unallocatedSummary?.totalDebitsIdr ?? 0;
 
-  const postedDebits = round2(input.glTotals?.postedBankAndCashDebitsIdr ?? consolidatedSummary.totalDebitsIdr);
-  const postedCredits = round2(input.glTotals?.postedBankAndCashCreditsIdr ?? consolidatedSummary.totalCreditsIdr);
+  const glOutflows = round2(input.glTotals?.glBankAndCashOutflowsIdr ?? consolidatedSummary.totalDebitsIdr);
+  const glInflows = round2(input.glTotals?.glBankAndCashInflowsIdr ?? consolidatedSummary.totalCreditsIdr);
+  const stmtDebits = round2(input.glTotals?.bankStatementDebitsIdr ?? consolidatedSummary.totalDebitsIdr);
+  const stmtCredits = round2(input.glTotals?.bankStatementCreditsIdr ?? consolidatedSummary.totalCreditsIdr);
   const exclTransfers = round2(input.glTotals?.excludedInternalTransfersIdr ?? 0);
   const exclCommercial = round2(input.glTotals?.excludedCommercialCustomerReceiptsIdr ?? 0);
-  const unmatchedDebits = round2(input.glTotals?.unmatchedBankDebitsIdr ?? 0);
+  const unmatchedBankDebits = round2(input.glTotals?.unmatchedBankDebitsIdr ?? 0);
+  const unmatchedGlOutflows = round2(input.glTotals?.unmatchedGlOutflowsIdr ?? 0);
   const partnerCredits = round2(
     consolidatedSummary.receiptsInPeriod.reduce((s, r) => s + Number(r.idrReceived || 0), 0),
   );
   const refundCredits = round2(Math.max(0, consolidatedSummary.totalCreditsIdr - partnerCredits));
 
   const unexplainedVarianceIdr = round2(
-    postedDebits - exclTransfers - unmatchedDebits - consolidatedSummary.totalDebitsIdr,
+    glOutflows - exclTransfers - unmatchedGlOutflows - consolidatedSummary.totalDebitsIdr,
   );
 
   return {
@@ -570,14 +575,17 @@ export function buildWorkingCapitalReport(
     fundSummaries,
     consolidatedSummary,
     glBridge: {
-      postedBankAndCashDebitsIdr: postedDebits,
-      postedBankAndCashCreditsIdr: postedCredits,
+      glBankAndCashOutflowsIdr: glOutflows,
+      glBankAndCashInflowsIdr: glInflows,
+      bankStatementDebitsIdr: stmtDebits,
+      bankStatementCreditsIdr: stmtCredits,
       workingCapitalExternalDebitsIdr: consolidatedSummary.totalDebitsIdr,
       workingCapitalPartnerCreditsIdr: partnerCredits,
       workingCapitalRefundCreditsIdr: refundCredits,
       excludedInternalTransfersIdr: exclTransfers,
       excludedCommercialCustomerReceiptsIdr: exclCommercial,
-      unmatchedBankDebitsIdr: unmatchedDebits,
+      unmatchedBankDebitsIdr: unmatchedBankDebits,
+      unmatchedGlOutflowsIdr: unmatchedGlOutflows,
       unallocatedDebitsIdr,
       unexplainedVarianceIdr,
     },

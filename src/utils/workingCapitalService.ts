@@ -54,6 +54,7 @@ export async function fetchWorkingCapitalReport(params: {
 
   const [
     bankAccRes,
+    pcBooksRes,
     expRes,
     pcRes,
     pvRes,
@@ -68,6 +69,7 @@ export async function fetchWorkingCapitalReport(params: {
     wcCatRes,
   ] = await Promise.all([
     supabase.from('bank_accounts').select('id, currency, coa_id, opening_balance'),
+    supabase.from('petty_cash_books').select('id, account_id'),
     readAllRows<any>((from, to) =>
       supabase
         .from('finance_expenses')
@@ -214,9 +216,28 @@ export async function fetchWorkingCapitalReport(params: {
   }
 
   const bankCurrencyById = new Map<string, string>();
+  const bankAndCashCoaIds = new Set<string>();
   for (const b of (bankAccRes.data ?? []) as any[]) {
     bankCurrencyById.set(b.id, String(b.currency || 'IDR').toUpperCase());
+    if (b.coa_id) bankAndCashCoaIds.add(b.coa_id);
   }
+  for (const pcb of (pcBooksRes.data ?? []) as any[]) {
+    if (pcb.account_id) bankAndCashCoaIds.add(pcb.account_id);
+  }
+
+  // Independently query active posted journal_entry_lines for Bank & Petty Cash GL accounts
+  const bankAndCashCoaList = Array.from(bankAndCashCoaIds);
+  const glLinesRes =
+    bankAndCashCoaList.length > 0
+      ? await readAllRows<any>((from, to) =>
+          supabase
+            .from('journal_entry_lines')
+            .select('journal_entry_id, account_id, debit, credit')
+            .in('account_id', bankAndCashCoaList)
+            .order('id', { ascending: true })
+            .range(from, to),
+        )
+      : [];
 
   const activeJeById = new Map<string, any>();
   for (const je of jeRes) activeJeById.set(je.id, je);
@@ -255,10 +276,14 @@ export async function fetchWorkingCapitalReport(params: {
     if (cat === 'bank_charges') return 'bank_charge';
     if (cat === 'bpjs') return 'bpjs_contribution';
     if (Number(e?.ppn_amount || 0) > 0) return 'recoverable_ppn';
+    const treat = String(e?.pph_treatment || '').toLowerCase();
+    if (Number(e?.pph_amount || 0) > 0 && (treat === 'add' || treat === 'company_borne' || treat === 'gross_up')) {
+      return 'company_borne_tax';
+    }
     return 'operating';
   };
 
-  const classifyTaxPayment = (tp: any): { taxClass: TaxCashClassification; category: string } => {
+  const classifyTaxPayment = (tp: any, linkedExp?: any): { taxClass: TaxCashClassification; category: string } => {
     const taxType = String(tp.tax_type || 'TAX').toUpperCase();
     if (taxType.includes('PPN')) {
       return {
@@ -269,11 +294,20 @@ export async function fetchWorkingCapitalReport(params: {
     if (taxType.includes('PPH22')) {
       return { taxClass: 'recoverable_ppn', category: 'pib_import' };
     }
-    if (taxType.includes('PPH21') || taxType.includes('PPH23')) {
-      return { taxClass: 'withheld_deduction', category: 'tax_pph' };
-    }
     if (taxType.includes('BPJS')) {
       return { taxClass: 'bpjs_contribution', category: 'bpjs' };
+    }
+    if (linkedExp) {
+      const treat = String(linkedExp.pph_treatment || '').toLowerCase();
+      if (treat === 'add' || treat === 'company_borne' || treat === 'gross_up') {
+        return { taxClass: 'company_borne_tax', category: linkedExp.expense_category || 'tax_pph' };
+      }
+      if (treat === 'deduct' || treat === 'deducted' || treat === 'withheld') {
+        return { taxClass: 'withheld_deduction', category: linkedExp.expense_category || 'tax_pph' };
+      }
+    }
+    if (taxType.includes('PPH21') || taxType.includes('PPH23')) {
+      return { taxClass: 'withheld_deduction', category: 'tax_pph' };
     }
     return { taxClass: 'company_borne_tax', category: 'tax_pph' };
   };
@@ -287,8 +321,8 @@ export async function fetchWorkingCapitalReport(params: {
 
   let excludedInternalTransfersIdr = 0;
   let excludedCommercialCustomerReceiptsIdr = 0;
-  let postedBankAndCashDebitsIdr = 0;
-  let postedBankAndCashCreditsIdr = 0;
+  let bankStatementDebitsIdr = 0;
+  let bankStatementCreditsIdr = 0;
   let unmatchedBankDebitsIdr = 0;
 
   // Count allocations per document so partial payments across multiple months keep distinct settlement dates
@@ -365,8 +399,8 @@ export async function fetchWorkingCapitalReport(params: {
         const sup = e ? (Array.isArray(e.suppliers) ? e.suppliers[0] : e.suppliers) : null;
         const isMultiPartial = (allocCountByDoc.get(`expense:${alloc.document_id}`) ?? 1) > 1;
         events.push({
-          sourceType: 'expense',
-          sourceId: isMultiPartial ? `${alloc.document_id}::${bsl.id}` : `${alloc.document_id}`,
+          sourceType: isMultiPartial ? 'bank_allocation' : 'expense',
+          sourceId: isMultiPartial ? alloc.id : `${alloc.document_id}`,
           date: payDate,
           subject: e ? `${e.voucher_number || 'EXP'} — ${e.description || e.expense_category || 'Expense'}` : (bsl.description || 'Bank Expense'),
           direction: isCredit ? 'credit' : 'debit',
@@ -408,12 +442,12 @@ export async function fetchWorkingCapitalReport(params: {
         coveredBankLineIds.add(lineId);
         coveredJournalIds.add(je.id);
         if (tp?.journal_entry_id) coveredJournalIds.add(tp.journal_entry_id);
-        const taxMeta = tp ? classifyTaxPayment(tp) : { taxClass: 'company_borne_tax' as TaxCashClassification, category: 'tax_pph' };
-        // Attribute supplier taxes to underlying expense category if linked
+        // Attribute supplier taxes to underlying expense category & treatment if linked
         const linkedExp =
           tp?.historical_source_document_type === 'expense' && tp?.historical_source_document_id
             ? expenseById.get(tp.historical_source_document_id)
             : null;
+        const taxMeta = tp ? classifyTaxPayment(tp, linkedExp) : { taxClass: 'company_borne_tax' as TaxCashClassification, category: 'tax_pph' };
         events.push({
           sourceType: 'tax_payment',
           sourceId: alloc.document_id,
@@ -461,8 +495,8 @@ export async function fetchWorkingCapitalReport(params: {
     const creditIdr = toIdrBankAmount(rawCredit, bsl, je);
 
     if (inPeriod) {
-      postedBankAndCashDebitsIdr += debitIdr;
-      postedBankAndCashCreditsIdr += creditIdr;
+      bankStatementDebitsIdr += debitIdr;
+      bankStatementCreditsIdr += creditIdr;
     }
 
     if (coveredBankLineIds.has(bsl.id)) continue;
@@ -511,9 +545,6 @@ export async function fetchWorkingCapitalReport(params: {
     const amt = Math.max(0, Number(p.amount || 0));
     if (amt <= 0.01) continue;
     const dt = String(p.transaction_date).slice(0, 10);
-    if (dt >= params.startDate && dt <= params.endDate) {
-      postedBankAndCashDebitsIdr += amt;
-    }
     events.push({
       sourceType: 'petty_cash',
       sourceId: p.id,
@@ -539,11 +570,11 @@ export async function fetchWorkingCapitalReport(params: {
     if (tp.journal_entry_id && coveredJournalIds.has(tp.journal_entry_id)) continue;
     const amt = Math.max(0, Number(tp.amount || 0));
     if (amt <= 0.01) continue;
-    const taxMeta = classifyTaxPayment(tp);
     const linkedExp =
       tp.historical_source_document_type === 'expense' && tp.historical_source_document_id
         ? expenseById.get(tp.historical_source_document_id)
         : null;
+    const taxMeta = classifyTaxPayment(tp, linkedExp);
     events.push({
       sourceType: 'tax_payment',
       sourceId: tp.id,
@@ -560,6 +591,99 @@ export async function fetchWorkingCapitalReport(params: {
     });
   }
 
+  // Channel E: Valid non-bank journal-backed cash payments (payment_vouchers & finance_expenses without bank links)
+  for (const pv of pvRes) {
+    if (pv.party_type === 'transfer' || pv.petty_cash_book_id) continue;
+    if (coveredPaymentIds.has(pv.id)) continue;
+    if (pv.journal_entry_id && coveredJournalIds.has(pv.journal_entry_id)) continue;
+    const je = pv.journal_entry_id ? activeJeById.get(pv.journal_entry_id) : null;
+    if (!je) continue;
+    const bankVal = Number(pv.actual_bank_debit || pv.bank_amount || 0);
+    const idrAmt =
+      bankVal > 0
+        ? bankVal
+        : String(pv.payment_currency || 'IDR').toUpperCase() === 'IDR'
+          ? Number(pv.amount || 0)
+          : Number(pv.amount || 0) * Number(pv.exchange_rate || 0);
+    if (idrAmt <= 0.01) continue;
+    coveredPaymentIds.add(pv.id);
+    coveredJournalIds.add(je.id);
+    const sup = Array.isArray(pv.suppliers) ? pv.suppliers[0] : pv.suppliers;
+    events.push({
+      sourceType: 'payment',
+      sourceId: pv.id,
+      date: String(je.entry_date || pv.voucher_date).slice(0, 10),
+      subject: `${pv.voucher_number || 'PV'} — ${pv.description || pv.payment_purpose || 'Payment Voucher'}`,
+      direction: 'debit',
+      amountIdr: Math.round(idrAmt * 100) / 100,
+      expenseCategory: pv.payment_purpose === 'salary_payroll' ? 'salary' : 'supplier_payment',
+      taxClassification: pv.party_type === 'customer' ? 'refund_reversal' : 'operating',
+      referenceNumber: pv.voucher_number,
+      counterparty: sup?.company_name || null,
+      drillDownTab: 'payment',
+      drillDownId: pv.id,
+    });
+  }
+
+  for (const e of expRes) {
+    if (coveredExpenseIds.has(e.id) || e.petty_cash_transaction_id) continue;
+    const settlementJe = jeRes.find(
+      (j) =>
+        j.reference_id === e.id &&
+        (j.source_module === 'expense_settlement' || j.source_module === 'expense_payment') &&
+        !coveredJournalIds.has(j.id),
+    );
+    const paidAmt = Number(e.paid_amount || 0);
+    if (!settlementJe || paidAmt <= 0.01) continue;
+    coveredExpenseIds.add(e.id);
+    coveredJournalIds.add(settlementJe.id);
+    const sup = Array.isArray(e.suppliers) ? e.suppliers[0] : e.suppliers;
+    events.push({
+      sourceType: 'expense',
+      sourceId: e.id,
+      date: String(settlementJe.entry_date || e.expense_date).slice(0, 10),
+      subject: `${e.voucher_number || 'EXP'} — ${e.description || e.expense_category || 'Expense'}`,
+      direction: 'debit',
+      amountIdr: Math.round(paidAmt * 100) / 100,
+      expenseCategory: e.expense_category,
+      taxClassification: classifyExpenseTax(e),
+      referenceNumber: e.voucher_number,
+      counterparty: sup?.company_name || null,
+      drillDownTab: 'expenses',
+      drillDownId: e.id,
+    });
+  }
+
+  // Independent GL Bank & Petty Cash Totals directly from active posted journal_entry_lines
+  let glBankAndCashOutflowsIdr = 0;
+  let glBankAndCashInflowsIdr = 0;
+  let unmatchedGlOutflowsIdr = 0;
+  const glNetByJe = new Map<string, number>();
+  for (const jl of glLinesRes) {
+    const je = activeJeById.get(jl.journal_entry_id);
+    if (!je) continue;
+    const dt = String(je.entry_date).slice(0, 10);
+    if (dt < params.startDate || dt > params.endDate) continue;
+    const netOut = Number(jl.credit || 0) - Number(jl.debit || 0);
+    glNetByJe.set(je.id, (glNetByJe.get(je.id) ?? 0) + netOut);
+  }
+  for (const [jeId, netOut] of glNetByJe.entries()) {
+    const je = activeJeById.get(jeId);
+    if (netOut > 0.01) {
+      glBankAndCashOutflowsIdr += netOut;
+      if (
+        !coveredJournalIds.has(jeId) &&
+        je?.source_module !== 'fund_transfer' &&
+        je?.source_module !== 'contra' &&
+        je?.source_module !== 'petty_cash_replenishment'
+      ) {
+        unmatchedGlOutflowsIdr += netOut;
+      }
+    } else if (netOut < -0.01) {
+      glBankAndCashInflowsIdr += Math.abs(netOut);
+    }
+  }
+
   const report = buildWorkingCapitalReport({
     startDate: params.startDate,
     endDate: params.endDate,
@@ -569,11 +693,14 @@ export async function fetchWorkingCapitalReport(params: {
     categoryMap,
     displayUsdIdrRate: params.displayUsdIdrRate,
     glTotals: {
-      postedBankAndCashDebitsIdr: Math.round(postedBankAndCashDebitsIdr * 100) / 100,
-      postedBankAndCashCreditsIdr: Math.round(postedBankAndCashCreditsIdr * 100) / 100,
+      glBankAndCashOutflowsIdr: Math.round(glBankAndCashOutflowsIdr * 100) / 100,
+      glBankAndCashInflowsIdr: Math.round(glBankAndCashInflowsIdr * 100) / 100,
+      bankStatementDebitsIdr: Math.round(bankStatementDebitsIdr * 100) / 100,
+      bankStatementCreditsIdr: Math.round(bankStatementCreditsIdr * 100) / 100,
       excludedInternalTransfersIdr: Math.round(excludedInternalTransfersIdr * 100) / 100,
       excludedCommercialCustomerReceiptsIdr: Math.round(excludedCommercialCustomerReceiptsIdr * 100) / 100,
       unmatchedBankDebitsIdr: Math.round(unmatchedBankDebitsIdr * 100) / 100,
+      unmatchedGlOutflowsIdr: Math.round(unmatchedGlOutflowsIdr * 100) / 100,
     },
   });
 

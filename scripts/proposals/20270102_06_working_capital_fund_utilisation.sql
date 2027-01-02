@@ -131,11 +131,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_wc_receipts_unique_bank_line
   ON public.working_capital_receipts (bank_statement_line_id)
   WHERE bank_statement_line_id IS NOT NULL AND NOT is_cancelled;
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wc_receipts_unique_unlinked
+  ON public.working_capital_receipts (receipt_date, sender, fund_code, usd_amount, idr_received)
+  WHERE bank_statement_line_id IS NULL AND NOT is_cancelled;
+
 -- 4. Manual Overrides & Split Fund Allocations
 CREATE TABLE IF NOT EXISTS public.working_capital_allocations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   source_type text NOT NULL CHECK (
-    source_type IN ('expense', 'petty_cash', 'payment', 'tax_payment', 'journal', 'bank_line')
+    source_type IN ('expense', 'bank_allocation', 'petty_cash', 'payment', 'tax_payment', 'journal', 'bank_line')
   ),
   source_id uuid NOT NULL,
   fund_code text NOT NULL REFERENCES public.working_capital_funds(code) ON UPDATE CASCADE,
@@ -250,11 +254,28 @@ BEGIN
   IF COALESCE(p_bank_charges_idr, 0) < 0 THEN
     RAISE EXCEPTION 'Bank charges cannot be negative';
   END IF;
+  IF ABS((p_idr_received / p_usd_amount) - p_exchange_rate) / p_exchange_rate > 0.05 THEN
+    RAISE EXCEPTION 'Exchange rate (%) is inconsistent with IDR received / USD sent (%)',
+      p_exchange_rate, ROUND(p_idr_received / p_usd_amount, 6);
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM public.working_capital_funds f WHERE f.code = p_fund_code AND f.is_active) THEN
     RAISE EXCEPTION 'Invalid working capital fund code: %', p_fund_code;
   END IF;
 
-  IF p_bank_statement_line_id IS NOT NULL THEN
+  IF p_bank_statement_line_id IS NULL THEN
+    IF EXISTS (
+      SELECT 1 FROM public.working_capital_receipts wcr
+      WHERE wcr.bank_statement_line_id IS NULL
+        AND NOT wcr.is_cancelled
+        AND wcr.receipt_date = p_receipt_date
+        AND wcr.sender = trim(p_sender)
+        AND wcr.fund_code = p_fund_code
+        AND wcr.usd_amount = ROUND(p_usd_amount, 2)
+        AND wcr.idr_received = ROUND(p_idr_received, 2)
+    ) THEN
+      RAISE EXCEPTION 'Duplicate unlinked working capital receipt for %, %, %', p_receipt_date, trim(p_sender), p_fund_code;
+    END IF;
+  ELSE
     SELECT * INTO v_bsl
     FROM public.bank_statement_lines
     WHERE id = p_bank_statement_line_id
@@ -322,7 +343,7 @@ BEGIN
   END IF;
   PERFORM public._sec_check_finance_role();
 
-  IF p_source_type NOT IN ('expense', 'petty_cash', 'payment', 'tax_payment', 'journal', 'bank_line') THEN
+  IF p_source_type NOT IN ('expense', 'bank_allocation', 'petty_cash', 'payment', 'tax_payment', 'journal', 'bank_line') THEN
     RAISE EXCEPTION 'Invalid source_type: %', p_source_type;
   END IF;
   IF p_splits IS NULL OR jsonb_typeof(p_splits) <> 'array' THEN
@@ -330,33 +351,45 @@ BEGIN
   END IF;
 
   IF p_source_type = 'expense' THEN
-    SELECT true, GREATEST(COALESCE(paid_amount, 0), COALESCE(settlement_amount, 0), COALESCE(amount, 0))
+    SELECT true,
+           GREATEST(
+             COALESCE(paid_amount, 0),
+             COALESCE((
+               SELECT SUM(bsa.allocation_amount)
+               FROM public.bank_statement_allocations bsa
+               WHERE bsa.document_type = 'expense' AND bsa.document_id = p_source_id
+             ), 0)
+           )
       INTO v_source_exists, v_source_cap
-      FROM public.finance_expenses WHERE id = p_source_id;
+      FROM public.finance_expenses WHERE id = p_source_id AND approval_status IN ('approved', 'posted');
+  ELSIF p_source_type = 'bank_allocation' THEN
+    SELECT true, COALESCE(allocation_amount, 0)
+      INTO v_source_exists, v_source_cap
+      FROM public.bank_statement_allocations WHERE id = p_source_id;
   ELSIF p_source_type = 'petty_cash' THEN
     SELECT true, COALESCE(amount, 0)
       INTO v_source_exists, v_source_cap
-      FROM public.petty_cash_transactions WHERE id = p_source_id AND transaction_type = 'expense';
+      FROM public.petty_cash_transactions WHERE id = p_source_id AND transaction_type = 'expense' AND approval_status = 'approved';
   ELSIF p_source_type = 'payment' THEN
-    SELECT true, GREATEST(COALESCE(actual_bank_debit, 0), COALESCE(bank_amount, 0), COALESCE(amount, 0))
+    SELECT true, COALESCE(NULLIF(actual_bank_debit, 0), NULLIF(bank_amount, 0), amount, 0)
       INTO v_source_exists, v_source_cap
-      FROM public.payment_vouchers WHERE id = p_source_id;
+      FROM public.payment_vouchers WHERE id = p_source_id AND is_posted = true AND status <> 'cancelled';
   ELSIF p_source_type = 'tax_payment' THEN
     SELECT true, COALESCE(amount, 0)
       INTO v_source_exists, v_source_cap
-      FROM public.tax_payments WHERE id = p_source_id;
+      FROM public.tax_payments WHERE id = p_source_id AND COALESCE(status, 'posted') NOT IN ('cancelled', 'rejected', 'draft');
   ELSIF p_source_type = 'journal' THEN
     SELECT true, GREATEST(COALESCE(total_debit, 0), COALESCE(total_credit, 0))
       INTO v_source_exists, v_source_cap
-      FROM public.journal_entries WHERE id = p_source_id;
+      FROM public.journal_entries WHERE id = p_source_id AND is_posted = true AND NOT COALESCE(is_reversed, false) AND NOT COALESCE(is_cancelled, false);
   ELSIF p_source_type = 'bank_line' THEN
     SELECT true, GREATEST(COALESCE(debit_amount, 0), COALESCE(credit_amount, 0))
       INTO v_source_exists, v_source_cap
       FROM public.bank_statement_lines WHERE id = p_source_id;
   END IF;
 
-  IF NOT COALESCE(v_source_exists, false) THEN
-    RAISE EXCEPTION 'Source record (%: %) not found or ineligible', p_source_type, p_source_id;
+  IF NOT COALESCE(v_source_exists, false) OR COALESCE(v_source_cap, 0) <= 0 THEN
+    RAISE EXCEPTION 'Source record (%: %) not found or has zero settled cash amount', p_source_type, p_source_id;
   END IF;
 
   FOR v_elem IN SELECT * FROM jsonb_array_elements(p_splits)
@@ -430,7 +463,7 @@ BEGIN
       v_tbl
     );
 
-    IF v_tbl <> 'working_capital_audit_log' THEN
+    IF v_tbl NOT IN ('working_capital_audit_log', 'working_capital_receipts', 'working_capital_allocations') THEN
       EXECUTE format('DROP POLICY IF EXISTS "wc_manage_finance" ON public.%I', v_tbl);
       EXECUTE format(
         'CREATE POLICY "wc_manage_finance" ON public.%I FOR ALL TO authenticated USING (EXISTS (SELECT 1 FROM public.user_profiles up WHERE up.id = auth.uid() AND up.is_active = true AND up.role IN (''admin'', ''accounts''))) WITH CHECK (EXISTS (SELECT 1 FROM public.user_profiles up WHERE up.id = auth.uid() AND up.is_active = true AND up.role IN (''admin'', ''accounts'')))',
@@ -440,13 +473,11 @@ BEGIN
   END LOOP;
 END $$;
 
-REVOKE ALL ON public.working_capital_audit_log FROM PUBLIC, anon;
-GRANT SELECT ON public.working_capital_audit_log TO authenticated;
+REVOKE ALL ON public.working_capital_audit_log, public.working_capital_receipts, public.working_capital_allocations FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.working_capital_audit_log, public.working_capital_receipts, public.working_capital_allocations TO authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   public.working_capital_funds,
   public.working_capital_category_mappings,
-  public.working_capital_receipts,
-  public.working_capital_allocations,
   public.working_capital_requests
 TO authenticated;
 

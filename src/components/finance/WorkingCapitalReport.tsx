@@ -685,11 +685,13 @@ export function WorkingCapitalReport({ onDrillDownRecord }: WorkingCapitalReport
 
           <div className="bg-white border border-slate-200 rounded-lg p-3 text-xs space-y-1.5 tabular-nums">
             <h4 className="font-bold text-slate-800">Bank &amp; Cash GL Reconciliation Bridge ({periodLabel})</h4>
-            <div className="flex justify-between"><span>Posted Bank Statement Debits (IDR)</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.postedBankAndCashDebitsIdr)}</span></div>
+            <div className="flex justify-between"><span>Posted GL Bank &amp; Petty Cash Outflows (journal_entry_lines, IDR)</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.glBankAndCashOutflowsIdr)}</span></div>
+            <div className="flex justify-between text-slate-600"><span>Posted Bank Statement Debits (Reference, IDR)</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.bankStatementDebitsIdr)}</span></div>
             <div className="flex justify-between text-slate-600"><span>Less: Internal Transfers &amp; Petty Cash Replenishments</span><span className="font-mono">-{formatIdrCode(bundle.report.glBridge.excludedInternalTransfersIdr)}</span></div>
+            <div className="flex justify-between text-slate-600"><span>Less: Unmatched / Direct GL Outflows</span><span className="font-mono">-{formatIdrCode(bundle.report.glBridge.unmatchedGlOutflowsIdr)}</span></div>
             <div className="flex justify-between font-semibold"><span>Working Capital External Cash Utilisation (All Funds)</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.workingCapitalExternalDebitsIdr)}</span></div>
             <div className="flex justify-between text-amber-700"><span>Unallocated / Review Bucket</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.unallocatedDebitsIdr)}</span></div>
-            <div className="flex justify-between border-t border-slate-200 pt-1.5 font-semibold"><span>Bank-vs-WC Timing / Petty-Cash Cashout Diff</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.unexplainedVarianceIdr)}</span></div>
+            <div className="flex justify-between border-t border-slate-200 pt-1.5 font-semibold"><span>Unexplained GL Reconciliation Variance</span><span className="font-mono">{formatIdrCode(bundle.report.glBridge.unexplainedVarianceIdr)}</span></div>
           </div>
         </div>
       )}
