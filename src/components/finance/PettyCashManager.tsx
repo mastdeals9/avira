@@ -247,6 +247,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
     expense_for_department: '',
   });
   const [doAllocations, setDoAllocations] = useState<DoProductAllocationLine[]>([]);
+  const [generalOverheadAmount, setGeneralOverheadAmount] = useState<number>(0);
 
   const loadData = useCallback(async () => {
     try {
@@ -717,7 +718,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
       onNavigateToFundTransfer?.(transaction.fund_transfer_id);
       return;
     }
-    if (transaction.approval_status === 'approved') {
+    if (transaction.approval_status === 'approved' && transaction.transaction_type !== 'expense') {
       showToast({ type: 'error', title: 'Posted', message: 'This transaction is posted. Cancel Posting first to make changes.' });
       return;
     }
@@ -750,6 +751,10 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
     });
     const rawAllocs = Array.isArray(transaction.sales_order_allocations) ? transaction.sales_order_allocations : [];
     setDoAllocations(rawAllocs.filter((a) => a && (a.allocation_type === 'do_item' || !!a.delivery_challan_item_id)));
+    const overheadSum = rawAllocs
+      .filter((a: any) => a && a.allocation_type === 'general_overhead')
+      .reduce((s: number, a: any) => s + Number(a.allocated_amount || 0), 0);
+    setGeneralOverheadAmount(overheadSum);
     const docs = transaction.petty_cash_documents || [];
     setExistingDocuments(docs);
     setUploadingFiles([]);
@@ -838,6 +843,34 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
         ? staffRoster.find((s) => s.id === formData.paid_by_staff_id)
         : null;
 
+      const combinedAllocations: any[] =
+        formData.transaction_type === 'expense'
+          ? [
+              ...doAllocations,
+              ...(generalOverheadAmount > 0.01
+                ? [
+                    {
+                      allocation_type: 'general_overhead',
+                      allocated_amount: Math.round(generalOverheadAmount * 100) / 100,
+                      notes: 'General office / delivery overhead',
+                    },
+                  ]
+                : []),
+            ]
+          : [];
+      const totalCombinedAllocated = combinedAllocations.reduce(
+        (s, a) => s + Number(a.allocated_amount || 0),
+        0
+      );
+      if (formData.transaction_type === 'expense' && totalCombinedAllocated > Number(formData.amount || 0) + 0.05) {
+        showToast({
+          type: 'error',
+          title: 'Over-allocated',
+          message: `Combined invoice + general overhead allocation (${formatCurrency(totalCombinedAllocated)}) exceeds voucher amount (${formatCurrency(formData.amount)}).`,
+        });
+        return;
+      }
+
       const payload = {
         transaction_type: formData.transaction_type,
         transaction_date: formData.transaction_date,
@@ -868,7 +901,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
         received_by_staff_name: formData.transaction_type === 'withdraw' ? formData.received_by_staff_name : null,
         import_container_id: formData.import_container_id || null,
         delivery_challan_id: formData.delivery_challan_id || null,
-        sales_order_allocations: formData.transaction_type === 'expense' ? doAllocations : [],
+        sales_order_allocations: combinedAllocations,
         ...expenseForPayload,
       };
 
@@ -1884,6 +1917,11 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
         }
       >
         <form id="petty-cash-form" onSubmit={handleSubmit} className="flex flex-col gap-1" onPaste={handlePaste}>
+          {editingTransaction?.approval_status === 'approved' && (
+            <div className="px-2.5 py-1.5 rounded bg-amber-50 border border-amber-300 text-[11px] text-amber-900 font-medium">
+              Approved Petty Cash — Allocation-Only Edit (Posted journals &amp; audit trail preserved; amount, date, and category are locked).
+            </div>
+          )}
           <SapRow>
             <FloatingField label="Type" required span={4} filled={!!formData.transaction_type}>
               <select name="transaction_type" aria-label="Transaction Type" value={formData.transaction_type}
@@ -2085,26 +2123,54 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                 </SapRow>
               )}
 
-              {shouldShowPettyCashDoAllocation({
-                transactionType: formData.transaction_type,
-                categoryType: selectedCategory?.type,
-                existingAllocationsCount: doAllocations.length,
-                deliveryChallanId: formData.delivery_challan_id,
-              }) && (
-                <DoProductExpenseAllocator
-                  key={editingTransaction?.id || 'new-petty-cash'}
-                  expenseAmount={Number(formData.amount || 0)}
-                  currency="IDR"
-                  deliveryChallanId={formData.delivery_challan_id}
-                  allocations={doAllocations}
-                  allowPartialAllocation={true}
-                  collapsible={true}
-                  defaultExpanded={false}
-                  onChange={({ deliveryChallanId, allocations }) => {
-                    setFormData((prev) => ({ ...prev, delivery_challan_id: deliveryChallanId }));
-                    setDoAllocations(allocations);
-                  }}
-                />
+              {(editingTransaction?.approval_status === 'approved' ||
+                shouldShowPettyCashDoAllocation({
+                  transactionType: formData.transaction_type,
+                  categoryType: selectedCategory?.type,
+                  existingAllocationsCount: doAllocations.length,
+                  deliveryChallanId: formData.delivery_challan_id,
+                })) && (
+                <>
+                  <DoProductExpenseAllocator
+                    key={editingTransaction?.id || 'new-petty-cash'}
+                    expenseAmount={Number(formData.amount || 0)}
+                    currency="IDR"
+                    deliveryChallanId={formData.delivery_challan_id}
+                    allocations={doAllocations}
+                    allowPartialAllocation={true}
+                    collapsible={true}
+                    defaultExpanded={editingTransaction?.approval_status === 'approved'}
+                    onChange={({ deliveryChallanId, allocations }) => {
+                      setFormData((prev) => ({ ...prev, delivery_challan_id: deliveryChallanId }));
+                      setDoAllocations(allocations);
+                    }}
+                  />
+                  <div className="px-2.5 py-2 rounded border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-semibold text-slate-800">General Overhead (Non-Invoice)</span>
+                      <span className="block text-[10px] text-slate-500">
+                        Separate from sales invoice allocations; does not reduce invoice profitability.
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <MoneyInput
+                        value={generalOverheadAmount}
+                        onChange={(n) => setGeneralOverheadAmount(Math.max(0, n))}
+                        className="w-32 px-2 py-1 border border-slate-300 rounded text-right font-mono text-xs bg-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const doSum = doAllocations.reduce((s, a) => s + Number(a.allocated_amount || 0), 0);
+                          setGeneralOverheadAmount(Math.max(0, Math.round((Number(formData.amount || 0) - doSum) * 100) / 100));
+                        }}
+                        className="px-2 py-1 bg-white border border-slate-300 hover:bg-slate-100 rounded text-[11px] font-medium text-slate-700"
+                      >
+                        Use Remainder
+                      </button>
+                    </div>
+                  </div>
+                </>
               )}
             </>
           )}

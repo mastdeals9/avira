@@ -49,10 +49,10 @@ test('Auto-match remains available to authenticated finance users', () => {
 });
 
 test('Auto-Match is visible beside the bank reconciliation status filters', () => {
-  const unmatchedFilter = ui.indexOf('✕ Unmatched ({stats.unmatched})');
+  const unreconciledFilter = ui.indexOf('Unreconciled ({stats.unreconciled})');
   const autoMatchAction = ui.indexOf("{autoMatching ? 'Matching…' : 'Auto-Match'}");
-  assert.ok(unmatchedFilter >= 0, 'Unmatched status filter should be present');
-  assert.ok(autoMatchAction > unmatchedFilter, 'Auto-Match should be beside the visible status filters');
+  assert.ok(unreconciledFilter >= 0, 'Unreconciled status filter should be present');
+  assert.ok(autoMatchAction > unreconciledFilter, 'Auto-Match should be beside the visible status filters');
   assert.match(ui, /aria-label="Run bank transaction auto-match"/);
   assert.doesNotMatch(ui, /title="Auto-match"/, 'Old duplicate header Match control should be removed');
 });

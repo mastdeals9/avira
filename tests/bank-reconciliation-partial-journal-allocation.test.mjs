@@ -17,18 +17,19 @@ const DB_CONNECTION =
 // SECTION 1: ARCHITECTURAL & UI CODE CONTRACTS
 // -----------------------------------------------------------------------------
 test('1. Architectural Contracts: Frontend components handle partial journal allocations properly', (t) => {
-  // A. BankReconciliationEnhanced active filter has partially_reconciled
+  // A. BankReconciliationEnhanced active filter consolidates partially reconciled lines into unreconciled
   assert.match(
     reconFile,
-    /activeFilter\s*===\s*'partially_reconciled'/,
-    'BankReconciliationEnhanced must support partially_reconciled tab filtering'
+    /activeFilter\s*===\s*'unreconciled'/,
+    'BankReconciliationEnhanced must support unreconciled tab filtering'
   );
 
-  // B. isDirectRecorded status clobbering bug is fixed
+  // B. isDirectRecorded status clobbering bug is fixed via evaluateBankLineReconciliation
+  const modelFile = fs.readFileSync(new URL('../src/components/finance/bankReconciliationModel.ts', import.meta.url), 'utf8');
   assert.match(
-    reconFile,
-    /isDirectRecorded\s*=\s*!row\.manually_unlinked[\s\S]*?row\.reconciliation_status\s*===\s*'recorded'[\s\S]*?allocations\.length\s*===\s*0/,
-    'isDirectRecorded must not misclassify partially reconciled lines as recorded'
+    modelFile,
+    /isValidDirectJournal\s*=[\s\S]*?!input\.manuallyUnlinked[\s\S]*?\(input\.allocations\?\.length \|\| 0\)\s*===\s*0[\s\S]*?isActivePostedJournal\(directJe\)/,
+    'isValidDirectJournal must not misclassify partially allocated or reversed/unposted lines as recorded'
   );
 
   // C. Stats accurately computes partial count

@@ -33,7 +33,9 @@ test('batched statement reads preserve canonical allocations and split totals', 
   assert.match(loadStatementLines, /from\('bank_statement_allocations'\)/);
   assert.match(loadStatementLines, /const list = allocationMap\.get\(allocation\.bank_statement_line_id\) \|\| \[\]/);
   assert.match(loadStatementLines, /list\.push\(/);
-  assert.match(loadStatementLines, /allocatedAmount\s*=\s*[\s\S]{0,120}(?:validAllocations|allocations)\.reduce/);
+  const modelSrc = fs.readFileSync(new URL('../src/components/finance/bankReconciliationModel.ts', import.meta.url), 'utf8');
+  assert.match(modelSrc, /validAllocSum\s*=\s*validAllocations\.reduce/);
+  assert.match(bankFrontend, /evaluateBankLineReconciliation/);
   assert.match(bankFrontend, /canonicalBankReconciliationStatus/);
 });
 
@@ -41,7 +43,8 @@ test('bank date, journal accounting date, currency and status filters remain dis
   assert.match(loadStatementLines, /date: row\.transaction_date/);
   assert.match(loadStatementLines, /entry_date/);
   assert.match(loadStatementLines, /currency: row\.currency \|\| 'IDR'/);
-  assert.match(bankFrontend, /'all' \| 'matched'(?: \| 'partially_reconciled')? \| 'suggested' \| 'unmatched'/);
+  const modelSrc = fs.readFileSync(new URL('../src/components/finance/bankReconciliationModel.ts', import.meta.url), 'utf8');
+  assert.match(modelSrc, /'all' \| 'unreconciled' \| 'reconciled'/);
 });
 
 test('statement read path cannot mutate accounting or reconciliation data', () => {

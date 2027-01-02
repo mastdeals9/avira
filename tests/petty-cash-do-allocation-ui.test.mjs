@@ -92,12 +92,12 @@ test('PettyCashManager & DoProductExpenseAllocator wire collapsible default-coll
   const pcSrc = readFileSync(new URL('../src/components/finance/PettyCashManager.tsx', import.meta.url), 'utf8');
   const allocSrc = readFileSync(new URL('../src/components/finance/DoProductExpenseAllocator.tsx', import.meta.url), 'utf8');
 
-  // PettyCashManager checks eligibility and passes collapsible + defaultExpanded={false}
+  // PettyCashManager checks eligibility and passes collapsible + defaultExpanded (collapsed for new/pending, expanded on approved allocation-only edit)
   assert.match(pcSrc, /shouldShowPettyCashDoAllocation\(/);
   assert.match(pcSrc, /collapsible=\{true\}/);
-  assert.match(pcSrc, /defaultExpanded=\{false\}/);
-  // Existing allocations are still loaded & preserved on save
-  assert.match(pcSrc, /sales_order_allocations:\s*formData\.transaction_type === 'expense' \? doAllocations : \[\]/);
+  assert.match(pcSrc, /defaultExpanded=\{editingTransaction\?\.approval_status === 'approved'\}/);
+  // Existing allocations + general overhead are loaded & preserved on save
+  assert.match(pcSrc, /sales_order_allocations:\s*combinedAllocations/);
 
   // DoProductExpenseAllocator defers DO fetching when collapsed and renders Add Allocation / Expand / Collapse controls
   assert.match(allocSrc, /if \(collapsible && !isPanelExpanded\) return;/);

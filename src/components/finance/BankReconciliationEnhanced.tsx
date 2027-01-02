@@ -73,6 +73,11 @@ import {
   bankStatementLineAmount,
   notifyFinanceReconciliationRefresh,
 } from './bankTransactionLinking';
+import {
+  evaluateBankLineReconciliation,
+  computeBankReconciliationBridge,
+  type BankReconFilter,
+} from './bankReconciliationModel';
 import { useErpSyncListener, emitErpSync } from '../../utils/erpSyncBus';
 import { formatCurrency, parseIndonesianNumber } from '../../utils/currency';
 import { FinanceActionButton } from './FinanceUI';
@@ -147,6 +152,12 @@ interface StatementLine {
   balance: number;
   currency: string;
   status: 'matched' | 'partially_reconciled' | 'suggested' | 'unmatched' | 'recorded';
+  reconBucket: 'reconciled' | 'unreconciled';
+  pendingDifference: number;
+  isValidDirectJournal?: boolean;
+  hasInvalidJournalLink?: boolean;
+  isOverallocated?: boolean;
+  exceptionReason?: string | null;
   manually_unlinked?: boolean | null;
   allocatedAmount: number;
   remainingAmount: number;
@@ -413,22 +424,15 @@ export function BankReconciliationEnhanced({
   // an empty bank account.
   const [statementLoadError, setStatementLoadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [activeFilter, setActiveFilter] = useState<
-    'all' | 'matched' | 'partially_reconciled' | 'suggested' | 'unmatched'
-  >(() => {
+  const [activeFilter, setActiveFilter] = useState<BankReconFilter>(() => {
     const urlFilter = (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('filter') : '') || '';
-    const allowed = ['all', 'matched', 'partially_reconciled', 'suggested', 'unmatched'];
-    return (allowed.includes(urlFilter) ? urlFilter : 'unmatched') as
-      | 'all'
-      | 'matched'
-      | 'partially_reconciled'
-      | 'suggested'
-      | 'unmatched';
+    const allowed: BankReconFilter[] = ['all', 'unreconciled', 'reconciled'];
+    return allowed.includes(urlFilter as BankReconFilter) ? (urlFilter as BankReconFilter) : 'unreconciled';
   });
   useEffect(() => {
     const syncFromUrl = () => {
       const f = (new URLSearchParams(window.location.search).get('filter') || '').toLowerCase();
-      if (f === 'all' || f === 'matched' || f === 'partially_reconciled' || f === 'suggested' || f === 'unmatched') {
+      if (f === 'all' || f === 'unreconciled' || f === 'reconciled') {
         setActiveFilter(f);
       }
     };
@@ -608,10 +612,12 @@ export function BankReconciliationEnhanced({
   }
   const [actionFeedback, setActionFeedback] = useState<ActionFeedback | null>(null);
   const [autoMatching, setAutoMatching] = useState(false);
-  const [showIntegrityAuditModal, setShowIntegrityAuditModal] = useState(false);
+  const [reviewDrawerLine, setReviewDrawerLine] = useState<StatementLine | null>(null);
+  const [showImportStatementModal, setShowImportStatementModal] = useState(false);
+  const [importModalTab, setImportModalTab] = useState<'upload' | 'history'>('upload');
+  const [showReconciliationBridge, setShowReconciliationBridge] = useState(false);
   const [statementUploads, setStatementUploads] = useState<any[]>([]);
   const [loadingUploadsAudit, setLoadingUploadsAudit] = useState(false);
-  const [showUnmatchedDrawer, setShowUnmatchedDrawer] = useState(false);
 
   // Interactive Bank Reconciliation Matching Queue & Popup
   const [interactiveQueue, setInteractiveQueue] = useState<
@@ -1312,18 +1318,6 @@ export function BankReconciliationEnhanced({
       const lines: StatementLine[] = data.map((row) => {
         const allocations = allocationMap.get(row.id) || [];
         const bankAmount = bankStatementLineAmount(row.debit_amount, row.credit_amount);
-        const isDirectRecorded =
-          !row.manually_unlinked &&
-          Boolean(row.matched_entry_id) &&
-          row.reconciliation_status === 'recorded' &&
-          allocations.length === 0;
-        const validAllocations = allocations.filter((allocation) => {
-          if (!allocation.journal_entry_id) return false;
-          const journal = entryMap.get(allocation.journal_entry_id);
-          if (!journal || !journal.is_posted || journal.is_reversed || journal.is_cancelled) return false;
-          return true;
-        });
-
         // Resolve Fund Transfer: canonical allocation is authoritative; fallback to validated legacy link
         const firstFund = allocations.find((a) => a.document_type === 'fund_transfer');
         let legacyFundAllocation: any = null;
@@ -1386,11 +1380,6 @@ export function BankReconciliationEnhanced({
           }
         }
 
-        const allocatedAmount =
-          validAllocations.reduce((sum, allocation) => sum + allocation.allocation_amount, 0) +
-          (legacyFundAllocation ? legacyFundAllocation.allocation_amount : 0) +
-          (isDirectRecorded && !legacyFundAllocation ? bankAmount : 0);
-        const remainingAmount = Math.max(0, bankAmount - allocatedAmount);
         const hasLegacyLink =
           !row.manually_unlinked &&
           Boolean(
@@ -1402,23 +1391,35 @@ export function BankReconciliationEnhanced({
             row.matched_tax_payment_id ||
             row.matched_entry_id
           );
-        const isSuggested =
-          (row.matching_status === 'suggested' ||
-            row.reconciliation_status === 'needs_review' ||
-            row.reconciliation_status === 'suggested' ||
-            hasLegacyLink) &&
-          allocatedAmount <= BANK_ALLOCATION_EPSILON;
-        const status: StatementLine['status'] = isSuggested
-          ? 'suggested'
-          : isDirectRecorded
+        const evaluated = evaluateBankLineReconciliation({
+          debitAmount: row.debit_amount || 0,
+          creditAmount: row.credit_amount || 0,
+          allocations,
+          entryMap,
+          matchedEntryId: row.matched_entry_id,
+          manuallyUnlinked: row.manually_unlinked,
+          reconciliationStatus: row.reconciliation_status,
+          matchingStatus: row.matching_status,
+          hasLegacyLink,
+          hasLegacyFundAllocation: Boolean(legacyFundAllocation),
+          legacyFundAllocationAmount: legacyFundAllocation?.allocation_amount || 0,
+        });
+        const isDirectRecorded = evaluated.isValidDirectJournal;
+        const validAllocations = allocations.filter((allocation) =>
+          evaluated.validAllocations.some((v) => v.id === allocation.id)
+        );
+        const allocatedAmount = evaluated.linkedAmount;
+        const remainingAmount = Math.max(0, evaluated.pendingDifference);
+        const status: StatementLine['status'] = evaluated.isReconciled
+          ? isDirectRecorded
             ? 'recorded'
-            : row.reconciliation_status === 'partially_reconciled' ||
-              (allocatedAmount > BANK_ALLOCATION_EPSILON && remainingAmount > BANK_ALLOCATION_EPSILON)
-            ? 'partially_reconciled'
-            : row.reconciliation_status === 'matched' ||
-              allocatedAmount >= bankAmount - BANK_ALLOCATION_EPSILON
-            ? 'matched'
-            : 'unmatched';
+            : 'matched'
+          : evaluated.isSuggestedReview
+            ? 'suggested'
+            : evaluated.isPartiallyAllocated || evaluated.isOverallocated || evaluated.isAmountMismatch
+              ? 'partially_reconciled'
+              : 'unmatched';
+
         const firstExpense = allocations.find((a) => a.document_type === 'expense');
         const firstReceipt = allocations.find((a) => a.document_type === 'receipt');
         const firstPayment = allocations.find((a) => a.document_type === 'payment');
@@ -1533,6 +1534,12 @@ export function BankReconciliationEnhanced({
           balance: row.running_balance || 0,
           currency: row.currency || 'IDR',
           status,
+          reconBucket: evaluated.reconBucket,
+          pendingDifference: evaluated.pendingDifference,
+          isValidDirectJournal: evaluated.isValidDirectJournal,
+          hasInvalidJournalLink: evaluated.hasInvalidJournalLink,
+          isOverallocated: evaluated.isOverallocated,
+          exceptionReason: evaluated.exceptionReason,
           allocatedAmount,
           remainingAmount,
           allocations: labeledAllocations,
@@ -2335,6 +2342,8 @@ export function BankReconciliationEnhanced({
       balance: l.balance || 0,
       currency: l.currency,
       status: 'unmatched',
+      reconBucket: 'unreconciled',
+      pendingDifference: l.debit > 0 ? l.debit : l.credit,
       allocatedAmount: 0,
       remainingAmount: l.debit || l.credit,
       allocations: [],
@@ -2614,8 +2623,8 @@ export function BankReconciliationEnhanced({
         setQueueIndex(0);
         setSelectedCandidateId('');
         setIsInteractiveModalOpen(true);
-      } else if (suggestedCount > 0 && activeFilter === 'unmatched') {
-        setActiveFilter('suggested');
+      } else if (suggestedCount > 0 && activeFilter !== 'unreconciled') {
+        setActiveFilter('unreconciled');
       }
 
       setActionFeedback({
@@ -4843,16 +4852,10 @@ export function BankReconciliationEnhanced({
   const filteredLines = useMemo(() => {
     return statementLines.filter((line) => {
       let statusMatch = true;
-      if (activeFilter === 'all') {
-        statusMatch = true;
-      } else if (activeFilter === 'unmatched') {
-        statusMatch = line.status === 'unmatched';
-      } else if (activeFilter === 'partially_reconciled') {
-        statusMatch = line.status === 'partially_reconciled';
-      } else if (activeFilter === 'matched') {
-        statusMatch = line.status === 'matched' || line.status === 'recorded';
-      } else {
-        statusMatch = line.status === activeFilter;
+      if (activeFilter === 'unreconciled') {
+        statusMatch = line.reconBucket === 'unreconciled';
+      } else if (activeFilter === 'reconciled') {
+        statusMatch = line.reconBucket === 'reconciled';
       }
       if (!statusMatch) return false;
 
@@ -4907,15 +4910,38 @@ export function BankReconciliationEnhanced({
   }, [filteredLines, sortConfig]);
 
   const stats = useMemo(() => {
+    const reconciled = statementLines.filter((l) => l.reconBucket === 'reconciled').length;
+    const unreconciled = statementLines.filter((l) => l.reconBucket === 'unreconciled').length;
     return {
       total: statementLines.length,
-      matched: statementLines.filter((l) => l.status === 'matched' || l.status === 'recorded')
-        .length,
+      reconciled,
+      unreconciled,
+      matched: reconciled,
       partial: statementLines.filter((l) => l.status === 'partially_reconciled').length,
       suggested: statementLines.filter((l) => l.status === 'suggested').length,
-      unmatched: statementLines.filter((l) => l.status === 'unmatched').length,
+      unmatched: unreconciled,
     };
   }, [statementLines]);
+
+  const reconciliationBridge = useMemo(() => {
+    if (!accountBalances) return null;
+    return computeBankReconciliationBridge({
+      statementBalance: accountBalances.statementBalance,
+      bookBalance: accountBalances.bookBalance,
+      openingBalance: Number(selectedAccount?.opening_balance || 0),
+      lines: statementLines.map((l) => ({
+        date: l.date,
+        debit: l.debit,
+        credit: l.credit,
+        linkedAmount: l.allocatedAmount,
+        isReconciled: l.reconBucket === 'reconciled',
+        hasInvalidJournalLink: l.hasInvalidJournalLink,
+        isOverallocated: l.isOverallocated,
+      })),
+      cutoffStartDate: localStartDate ? toInputFormat(localStartDate) : undefined,
+      cutoffEndDate: localEndDate ? toInputFormat(localEndDate) : undefined,
+    });
+  }, [accountBalances, selectedAccount, statementLines, localStartDate, localEndDate]);
 
   const totalFiltered = sortedLines.length;
   const numPageSize = typeof pageSize === 'number' ? pageSize : totalFiltered || 1;
@@ -5167,12 +5193,12 @@ export function BankReconciliationEnhanced({
             )}
             <div className="flex gap-2 flex-wrap items-center">
               <div className="bg-white/20 rounded px-2.5 py-1">
-                <div className="text-slate-200 text-[9px] leading-tight">Matched</div>
-                <div className="text-xs font-bold text-green-400">{stats.matched}</div>
+                <div className="text-slate-200 text-[9px] leading-tight">Reconciled</div>
+                <div className="text-xs font-bold text-green-400">{stats.reconciled}</div>
               </div>
               <div className="bg-white/20 rounded px-2.5 py-1">
-                <div className="text-slate-200 text-[9px] leading-tight">Unmatched</div>
-                <div className="text-xs font-bold text-red-400">{stats.unmatched}</div>
+                <div className="text-slate-200 text-[9px] leading-tight">Unreconciled</div>
+                <div className="text-xs font-bold text-red-400">{stats.unreconciled}</div>
               </div>
               {accountBalances && (
                 <>
@@ -5194,15 +5220,19 @@ export function BankReconciliationEnhanced({
                       {formatCurrency(accountBalances.bookBalance, selectedAccount?.currency)}
                     </div>
                   </div>
-                  <div
-                    className={`rounded px-2.5 py-1 ${Math.abs(accountBalances.difference) < 0.01 ? 'bg-green-600/30 text-green-300' : 'bg-amber-600/30 text-amber-300'}`}
-                    title="Statement Balance minus Book Balance"
+                  <button
+                    type="button"
+                    onClick={() => setShowReconciliationBridge((prev) => !prev)}
+                    className={`rounded px-2.5 py-1 text-left transition-colors ${Math.abs(accountBalances.difference) < 0.01 ? 'bg-green-600/30 hover:bg-green-600/40 text-green-300' : 'bg-amber-600/30 hover:bg-amber-600/40 text-amber-300'}`}
+                    title="Click to toggle Statement vs Book Reconciliation Bridge"
                   >
-                    <div className="text-slate-200 text-[9px] leading-tight">Difference</div>
+                    <div className="text-slate-200 text-[9px] leading-tight flex items-center gap-1">
+                      Difference {showReconciliationBridge ? '▲' : '▼'}
+                    </div>
                     <div className="text-xs font-bold">
                       {formatCurrency(accountBalances.difference, selectedAccount?.currency)}
                     </div>
-                  </div>
+                  </button>
                 </>
               )}
             </div>
@@ -5228,19 +5258,86 @@ export function BankReconciliationEnhanced({
                   className="hidden"
                 />
                 <button
-                  onClick={() => fileInputRef.current?.click()}
+                  type="button"
+                  onClick={() => {
+                    setImportModalTab('upload');
+                    setShowImportStatementModal(true);
+                  }}
                   disabled={uploading || (!selectedBank && bankAccounts.length === 0)}
                   className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-white text-slate-700 rounded hover:bg-slate-50 disabled:opacity-50 font-medium shadow-sm"
-                  title="Upload"
+                  title="Import Bank Statement & View Import History & Validation"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  {uploading ? 'Uploading' : 'Upload'}
+                  {uploading ? 'Uploading…' : 'Import Statement'}
                 </button>
               </>
             )}
           </div>
         </div>
       </div>
+
+      {/* Expandable Statement vs Book Reconciliation Bridge */}
+      {showReconciliationBridge && reconciliationBridge && (
+        <div className="bg-white rounded border border-slate-200 p-3 shadow-sm text-xs space-y-2">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+            <div className="font-semibold text-slate-800 flex items-center gap-2">
+              <span>Statement vs Book Reconciliation Bridge</span>
+              <span className="text-[11px] font-normal text-slate-500">
+                Opening Balance: {formatCurrency(reconciliationBridge.openingBalance, selectedAccount?.currency)}
+                {reconciliationBridge.cutoffEndDate ? ` · Cutoff ≤ ${reconciliationBridge.cutoffEndDate}` : ''}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowReconciliationBridge(false)}
+              className="text-slate-400 hover:text-slate-600 px-1"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            <div className="bg-slate-50 border border-slate-200 rounded p-2">
+              <div className="text-[10px] text-slate-500">Statement Balance</div>
+              <div className="font-mono font-bold text-slate-900">
+                {formatCurrency(reconciliationBridge.statementBalance, selectedAccount?.currency)}
+              </div>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded p-2">
+              <div className="text-[10px] text-slate-500">GL Book Balance</div>
+              <div className="font-mono font-bold text-slate-900">
+                {formatCurrency(reconciliationBridge.bookBalance, selectedAccount?.currency)}
+              </div>
+            </div>
+            <div className="bg-emerald-50 border border-emerald-200 rounded p-2">
+              <div className="text-[10px] text-emerald-700">Unmatched Receipts (+)</div>
+              <div className="font-mono font-bold text-emerald-800">
+                +{formatCurrency(reconciliationBridge.unmatchedReceipts, selectedAccount?.currency)}
+              </div>
+            </div>
+            <div className="bg-rose-50 border border-rose-200 rounded p-2">
+              <div className="text-[10px] text-rose-700">Unmatched Debits (-)</div>
+              <div className="font-mono font-bold text-rose-800">
+                -{formatCurrency(reconciliationBridge.unmatchedDebits, selectedAccount?.currency)}
+              </div>
+            </div>
+            <div className="bg-amber-50 border border-amber-200 rounded p-2">
+              <div className="text-[10px] text-amber-700">Partial / Timing / GL Diff</div>
+              <div className="font-mono font-bold text-amber-900">
+                {formatCurrency(
+                  reconciliationBridge.partialAndMismatchNet + reconciliationBridge.invalidOrTimingGlDifference,
+                  selectedAccount?.currency
+                )}
+              </div>
+            </div>
+            <div className="bg-slate-100 border border-slate-300 rounded p-2">
+              <div className="text-[10px] text-slate-600">Unexplained Residual</div>
+              <div className="font-mono font-bold text-slate-900">
+                {formatCurrency(reconciliationBridge.unexplainedResidual, selectedAccount?.currency)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="bg-white rounded border border-gray-200 p-2.5 shadow-sm space-y-2">
@@ -5338,10 +5435,11 @@ export function BankReconciliationEnhanced({
           )}
         </div>
 
-        {/* Row 2: Status Filter Pills with Accurate Counts & Auto-Match */}
+        {/* Row 2: Standardized Status Filter Pills & Auto-Match */}
         <div className="flex items-center justify-between gap-2 pt-1 border-t border-gray-100 flex-wrap">
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
+              type="button"
               onClick={() => setActiveFilter('all')}
               className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
                 activeFilter === 'all'
@@ -5352,44 +5450,26 @@ export function BankReconciliationEnhanced({
               All ({stats.total})
             </button>
             <button
-              onClick={() => setActiveFilter('matched')}
+              type="button"
+              onClick={() => setActiveFilter('unreconciled')}
               className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
-                activeFilter === 'matched'
-                  ? 'bg-green-600 text-white shadow-sm'
-                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-              }`}
-            >
-              ✓ Matched ({stats.matched})
-            </button>
-            <button
-              onClick={() => setActiveFilter('partially_reconciled')}
-              className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
-                activeFilter === 'partially_reconciled'
+                activeFilter === 'unreconciled'
                   ? 'bg-amber-600 text-white shadow-sm'
                   : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
               }`}
             >
-              ⚡ Partial ({stats.partial})
+              Unreconciled ({stats.unreconciled})
             </button>
             <button
-              onClick={() => setActiveFilter('suggested')}
+              type="button"
+              onClick={() => setActiveFilter('reconciled')}
               className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
-                activeFilter === 'suggested'
-                  ? 'bg-yellow-600 text-white shadow-sm'
+                activeFilter === 'reconciled'
+                  ? 'bg-emerald-600 text-white shadow-sm'
                   : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
               }`}
             >
-              ⚠ Review ({stats.suggested})
-            </button>
-            <button
-              onClick={() => setActiveFilter('unmatched')}
-              className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
-                activeFilter === 'unmatched'
-                  ? 'bg-red-600 text-white shadow-sm'
-                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-              }`}
-            >
-              ✕ Unmatched ({stats.unmatched})
+              Reconciled ({stats.reconciled})
             </button>
 
             {/* Auto Match Button beside status filters */}
@@ -5427,31 +5507,15 @@ export function BankReconciliationEnhanced({
               </button>
             )}
 
-            {/* Import Integrity Audit Button */}
             <button
               type="button"
-              onClick={() => {
-                void loadUploadsAudit();
-                setShowIntegrityAuditModal(true);
-              }}
-              disabled={!selectedBank}
-              className="inline-flex items-center gap-1.5 px-3 py-1 text-xs bg-slate-700 text-white rounded-md hover:bg-slate-800 disabled:opacity-50 font-semibold shadow-sm whitespace-nowrap ml-1"
-              title="View statement upload integrity audit, opening/closing equation, and transaction extraction status"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Import Audit
-            </button>
-
-            {/* Unmatched Review Drawer Toggle */}
-            <button
-              type="button"
-              onClick={() => setShowUnmatchedDrawer(true)}
-              disabled={!selectedBank}
-              className="inline-flex items-center gap-1.5 px-3 py-1 text-xs bg-amber-600 text-white rounded-md hover:bg-amber-700 disabled:opacity-50 font-semibold shadow-sm whitespace-nowrap ml-1"
-              title="Review and resolve unmatched/conflict transactions"
+              onClick={() => setShowReconciliationBridge((prev) => !prev)}
+              disabled={!accountBalances}
+              className="inline-flex items-center gap-1.5 px-3 py-1 text-xs bg-slate-100 text-slate-700 border border-slate-300 rounded-md hover:bg-slate-200 disabled:opacity-50 font-medium whitespace-nowrap ml-1"
+              title="Toggle Statement vs Book Reconciliation Bridge"
             >
               <Layers className="w-3.5 h-3.5" />
-              Unmatched Drawer ({stats.unmatched + stats.suggested})
+              Bridge
             </button>
           </div>
 
@@ -5564,10 +5628,10 @@ export function BankReconciliationEnhanced({
                 </th>
                 <th
                   onClick={() => handleSort('debit')}
-                  className="px-1.5 py-1 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                  className="px-1.5 py-1 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none whitespace-nowrap"
                 >
                   <div className="flex items-center justify-end gap-1">
-                    Debit
+                    Bank Amount
                     {sortConfig?.key === 'debit' && (
                       <span className="text-blue-600">
                         {sortConfig.direction === 'asc' ? '↑' : '↓'}
@@ -5575,18 +5639,11 @@ export function BankReconciliationEnhanced({
                     )}
                   </div>
                 </th>
-                <th
-                  onClick={() => handleSort('credit')}
-                  className="px-1.5 py-1 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
-                >
-                  <div className="flex items-center justify-end gap-1">
-                    Credit
-                    {sortConfig?.key === 'credit' && (
-                      <span className="text-blue-600">
-                        {sortConfig.direction === 'asc' ? '↑' : '↓'}
-                      </span>
-                    )}
-                  </div>
+                <th className="px-1.5 py-1 text-right font-medium text-gray-600 whitespace-nowrap">
+                  Linked Amount
+                </th>
+                <th className="px-1.5 py-1 text-right font-medium text-gray-600 whitespace-nowrap">
+                  Pending Diff
                 </th>
                 <th
                   onClick={() => handleSort('status')}
@@ -5605,7 +5662,10 @@ export function BankReconciliationEnhanced({
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {paginatedLines.map((line) => (
+              {paginatedLines.map((line) => {
+                const bankAmt = line.debit > 0 ? line.debit : line.credit;
+                const hasPending = Math.abs(line.pendingDifference) > BANK_ALLOCATION_EPSILON;
+                return (
                 <Fragment key={line.id}>
                   <tr
                     id={`bank-statement-line-${line.id}`}
@@ -5628,11 +5688,18 @@ export function BankReconciliationEnhanced({
                         <div className="text-xs text-gray-500 font-mono mt-1">{line.reference}</div>
                       )}
                     </td>
-                    <td className="px-1.5 py-1 text-right text-red-600 font-medium whitespace-nowrap">
-                      {line.debit > 0 ? formatCurrency(line.debit, line.currency) : '-'}
+                    <td className={`px-1.5 py-1 text-right font-medium whitespace-nowrap tabular-nums ${line.debit > 0 ? 'text-red-600' : 'text-green-600'}`}>
+                      {line.debit > 0
+                        ? `-${formatCurrency(line.debit, line.currency)}`
+                        : `+${formatCurrency(line.credit, line.currency)}`}
                     </td>
-                    <td className="px-1.5 py-1 text-right text-green-600 font-medium whitespace-nowrap">
-                      {line.credit > 0 ? formatCurrency(line.credit, line.currency) : '-'}
+                    <td className="px-1.5 py-1 text-right font-medium whitespace-nowrap tabular-nums text-slate-700">
+                      {formatCurrency(line.allocatedAmount, line.currency)}
+                    </td>
+                    <td className={`px-1.5 py-1 text-right font-semibold whitespace-nowrap tabular-nums ${hasPending ? (line.isOverallocated ? 'text-rose-700' : 'text-amber-700') : 'text-emerald-700'}`}>
+                      {hasPending
+                        ? formatCurrency(line.pendingDifference, line.currency)
+                        : formatCurrency(0, line.currency)}
                     </td>
                     <td className="px-1.5 py-1">
                       <div className="flex flex-col gap-1">
@@ -5756,16 +5823,16 @@ export function BankReconciliationEnhanced({
                             onClick={() => openEditModal(line)}
                           />
                         )}
+                        <button
+                          type="button"
+                          onClick={() => setReviewDrawerLine(line)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-xs border border-slate-300 text-slate-700 bg-white hover:bg-slate-100 rounded font-medium"
+                          title="Open reconciliation review drawer"
+                        >
+                          Review
+                        </button>
                         {line.status === 'suggested' && (
                           <>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedSuggestedLine(line)}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-xs border border-purple-300 text-purple-700 bg-purple-50 hover:bg-purple-100 rounded font-medium"
-                              title="Review suggested match side-by-side"
-                            >
-                              Review
-                            </button>
                             <FinanceActionButton
                               action="approve"
                               label="Confirm Match"
@@ -5808,36 +5875,12 @@ export function BankReconciliationEnhanced({
                               </button>
                             </div>
                           )}
-                        {line.allocatedAmount > 0 && (
-                          <div className="text-[10px] text-gray-600 leading-tight">
-                            <div>
-                              Bank: {formatCurrency(line.debit || line.credit, line.currency)}
-                            </div>
-                            <div>
-                              Allocated: {formatCurrency(line.allocatedAmount, line.currency)}
-                            </div>
-                            <div
-                              className={
-                                line.remainingAmount > BANK_ALLOCATION_EPSILON
-                                  ? 'text-amber-700 font-medium'
-                                  : 'text-green-700 font-medium'
-                              }
-                            >
-                              Remaining: {formatCurrency(line.remainingAmount, line.currency)}
-                            </div>
-                            <div>
-                              {line.remainingAmount > BANK_ALLOCATION_EPSILON
-                                ? 'Partially Reconciled'
-                                : 'Fully Reconciled'}
-                            </div>
-                          </div>
-                        )}
                       </div>
                     </td>
                   </tr>
                   {expandedLineIds.has(line.id) && line.allocations.length > 0 && (
                     <tr key={`${line.id}-allocations`} className="bg-slate-50 border-b">
-                      <td colSpan={6} className="px-4 py-3">
+                      <td colSpan={7} className="px-4 py-3">
                         <div className="flex items-center justify-between text-xs text-gray-700 mb-2">
                           <span className="font-semibold">Allocation breakdown</span>
                           <span>
@@ -5925,7 +5968,7 @@ export function BankReconciliationEnhanced({
                     </tr>
                   )}
                 </Fragment>
-              ))}
+              );})}
               {/* Totals Row */}
               <tr className="bg-blue-50 border-t-2 border-blue-200 font-bold">
                 <td colSpan={2} className="px-1.5 py-1 text-right text-gray-900">
@@ -10084,34 +10127,94 @@ export function BankReconciliationEnhanced({
         />
       )}
 
-      {/* Statement Import Integrity Audit Modal */}
-      {showIntegrityAuditModal && (
+      {/* Import Statement Modal (Upload Statement + Import History & Validation) */}
+      {showImportStatementModal && (
         <Modal
           isOpen={true}
-          onClose={() => setShowIntegrityAuditModal(false)}
-          title="Bank Statement Import Integrity Audit"
+          onClose={() => setShowImportStatementModal(false)}
+          title="Import Statement"
         >
-          <div className="space-y-4 max-h-[75vh] overflow-y-auto pr-1 text-xs">
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between">
-              <div>
-                <span className="font-bold text-slate-900 block">
-                  {selectedAccount?.bank_name} - {selectedAccount?.account_name}
-                </span>
-                <span className="text-slate-500 font-mono text-[11px]">
-                  {selectedAccount?.account_number} ({selectedAccount?.currency})
-                </span>
-              </div>
+          <div className="space-y-3 text-xs">
+            <div className="flex items-center gap-1.5 border-b border-slate-200 pb-2">
+              <button
+                type="button"
+                onClick={() => setImportModalTab('upload')}
+                className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                  importModalTab === 'upload'
+                    ? 'bg-slate-800 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                Upload Statement
+              </button>
               <button
                 type="button"
                 onClick={() => {
+                  setImportModalTab('history');
                   void loadUploadsAudit();
                 }}
-                className="px-2.5 py-1 text-xs bg-white border border-slate-300 rounded hover:bg-slate-50 flex items-center gap-1 text-slate-700 font-medium"
+                className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                  importModalTab === 'history'
+                    ? 'bg-slate-800 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
               >
-                <RefreshCw className={`w-3 h-3 ${loadingUploadsAudit ? 'animate-spin' : ''}`} />
-                Refresh
+                Import History & Validation
               </button>
             </div>
+
+            {importModalTab === 'upload' ? (
+              <div className="p-6 border-2 border-dashed border-slate-300 rounded-xl bg-slate-50 text-center space-y-3">
+                <Upload className="w-8 h-8 text-blue-600 mx-auto" />
+                <div>
+                  <p className="font-semibold text-slate-800 text-sm">
+                    Upload Bank Statement (CSV, Excel, PDF, Image)
+                  </p>
+                  <p className="text-slate-500 mt-0.5">
+                    Selected Bank: <strong>{selectedAccount?.bank_name} - {selectedAccount?.account_number}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowImportStatementModal(false);
+                    fileInputRef.current?.click();
+                  }}
+                  disabled={uploading}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md font-semibold"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {uploading ? 'Uploading…' : 'Choose Statement File'}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3 max-h-[65vh] overflow-y-auto pr-1">
+                <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-blue-900">
+                  <strong>Import Integrity vs Accounting Reconciliation:</strong> This tab validates file
+                  completeness, statement equation (<span className="font-mono">Opening + Cr - Dr = Closing</span>),
+                  overlapping imports, duplicate rows, and balance continuity. Accounting reconciliation status is tracked
+                  separately from active posted journals.
+                </div>
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between">
+                  <div>
+                    <span className="font-bold text-slate-900 block">
+                      {selectedAccount?.bank_name} - {selectedAccount?.account_name}
+                    </span>
+                    <span className="text-slate-500 font-mono text-[11px]">
+                      {selectedAccount?.account_number} ({selectedAccount?.currency})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void loadUploadsAudit();
+                    }}
+                    className="px-2.5 py-1 text-xs bg-white border border-slate-300 rounded hover:bg-slate-50 flex items-center gap-1 text-slate-700 font-medium"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${loadingUploadsAudit ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                </div>
 
             {loadingUploadsAudit ? (
               <div className="text-center py-8">
@@ -10232,167 +10335,197 @@ export function BankReconciliationEnhanced({
                 })}
               </div>
             )}
+              </div>
+            )}
 
             <div className="flex justify-end pt-2 border-t border-slate-200">
               <button
                 type="button"
-                onClick={() => setShowIntegrityAuditModal(false)}
+                onClick={() => setShowImportStatementModal(false)}
                 className="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-medium"
               >
-                Close Audit View
+                Close
               </button>
             </div>
           </div>
         </Modal>
       )}
 
-      {/* Unmatched / Review Drawer */}
-      {showUnmatchedDrawer && (
-        <div className="fixed inset-0 z-50 overflow-hidden bg-slate-900/40 backdrop-blur-xs flex justify-end">
-          <div className="w-full max-w-xl bg-white shadow-2xl h-full flex flex-col border-l border-slate-200">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-              <div>
-                <h3 className="font-bold text-slate-900 text-sm">Unmatched Transactions Drawer</h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Actionable view for unlinked and suggested transactions (
-                  {stats.unmatched + stats.suggested} items)
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowUnmatchedDrawer(false)}
-                className="text-slate-400 hover:text-slate-600 font-bold p-1 rounded-lg"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
-              {statementLines.filter((l) => l.status === 'unmatched' || l.status === 'suggested')
-                .length === 0 ? (
-                <div className="text-center py-16 text-slate-500">
-                  <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2 opacity-80" />
-                  <p className="font-semibold text-slate-700">All transactions reconciled!</p>
-                  <p className="text-[11px] text-slate-400 mt-1">
-                    There are no pending unmatched or conflict transactions in the current range.
+      {/* Compact Reconciliation Review Drawer */}
+      {reviewDrawerLine && (() => {
+        const line = reviewDrawerLine;
+        const bankAmt = line.debit > 0 ? line.debit : line.credit;
+        const isDebit = line.debit > 0;
+        return (
+          <div className="fixed inset-0 z-50 overflow-hidden bg-slate-900/40 backdrop-blur-xs flex justify-end">
+            <div className="w-full max-w-lg bg-white shadow-2xl h-full flex flex-col border-l border-slate-200">
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">Reconciliation Review</h3>
+                  <p className="text-[11px] text-slate-500 font-mono">
+                    {formatDate(line.date)} · {isDebit ? 'Bank Debit' : 'Bank Credit'}
                   </p>
                 </div>
-              ) : (
-                statementLines
-                  .filter((l) => l.status === 'unmatched' || l.status === 'suggested')
-                  .map((line) => {
-                    const isDebit = line.debit > 0;
-                    const amt = isDebit ? line.debit : line.credit;
-                    return (
-                      <div
-                        key={line.id}
-                        className="border border-slate-200 rounded-xl p-3 bg-white space-y-2 hover:border-slate-300 shadow-2xs"
+                <button
+                  type="button"
+                  onClick={() => setReviewDrawerLine(null)}
+                  className="text-slate-400 hover:text-slate-600 font-bold p-1 rounded"
+                  aria-label="Close review drawer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
+                  <div className="font-semibold text-slate-900">{line.description}</div>
+                  {line.reference && (
+                    <div className="text-[11px] text-slate-500 font-mono">Ref: {line.reference}</div>
+                  )}
+                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200">
+                    <div>
+                      <span className="text-[10px] text-slate-500 block">Bank Amount</span>
+                      <span className="font-mono font-bold text-slate-900">
+                        {formatCurrency(bankAmt, line.currency)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-500 block">Linked Amount</span>
+                      <span className="font-mono font-bold text-slate-900">
+                        {formatCurrency(line.allocatedAmount, line.currency)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-500 block">Pending Difference</span>
+                      <span
+                        className={`font-mono font-bold ${
+                          Math.abs(line.pendingDifference) > BANK_ALLOCATION_EPSILON
+                            ? 'text-amber-700'
+                            : 'text-emerald-700'
+                        }`}
                       >
-                        <div className="flex items-start justify-between gap-2">
+                        {formatCurrency(line.pendingDifference, line.currency)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {line.exceptionReason && (
+                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-lg text-amber-900 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-semibold">Exception Reason</div>
+                      <div>{line.exceptionReason}</div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="font-semibold text-slate-700">Linked Vouchers & Journal Entries</div>
+                  {line.allocations.length === 0 ? (
+                    <div className="p-2.5 border border-dashed border-slate-300 rounded text-slate-500">
+                      No active allocations or direct journal links recorded.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {line.allocations.map((alloc) => (
+                        <div
+                          key={alloc.id}
+                          className="p-2.5 border border-slate-200 rounded-lg flex items-center justify-between bg-white"
+                        >
                           <div>
-                            <span className="font-mono text-slate-500 text-[11px] block">
-                              {formatDate(line.date)}
-                            </span>
-                            <span className="font-semibold text-slate-900 text-xs">
-                              {line.description}
-                            </span>
+                            <div className="font-medium text-slate-900">
+                              {alloc.document_type.replace('_', ' ')}: {alloc.label || alloc.document_id}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {alloc.counterparty ? `${alloc.counterparty} · ` : ''}
+                              Journal:{' '}
+                              {alloc.journal_entry_id ? (
+                                <button
+                                  type="button"
+                                  className="font-mono text-blue-600 hover:underline"
+                                  onClick={() => onOpenJournal?.(alloc.journal_entry_id!)}
+                                >
+                                  {alloc.journal_entry_id.slice(0, 8)} ({alloc.journal_status || 'Posted'})
+                                </button>
+                              ) : (
+                                <span className="text-rose-600 font-medium">Missing Journal</span>
+                              )}
+                            </div>
                           </div>
-                          <span
-                            className={`font-bold tabular-nums text-xs whitespace-nowrap px-2 py-0.5 rounded ${isDebit ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}`}
-                          >
-                            {isDebit ? '-' : '+'}
-                            {formatCurrency(amt, line.currency)}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[11px]">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                              line.status === 'suggested'
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {line.status}
-                          </span>
-
-                          <div className="flex items-center gap-1.5">
-                            {isDebit ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setShowUnmatchedDrawer(false);
-                                  setEmbeddedExpensePrefill({
-                                    bankAccountId: selectedBank,
-                                    statementLineId: line.id,
-                                    amount: line.debit,
-                                    date: line.date,
-                                    description: line.description,
-                                    currency: (line.currency || 'IDR') as 'IDR' | 'USD',
-                                    reference: line.reference || '',
-                                  });
-                                }}
-                                className="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded font-semibold text-[11px]"
-                              >
-                                Record Expense
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setShowUnmatchedDrawer(false);
-                                  setEmbeddedReceiptPrefill({
-                                    bankAccountId: selectedBank,
-                                    statementLineId: line.id,
-                                    amount: line.credit,
-                                    date: line.date,
-                                    description: line.description,
-                                    currency: (line.currency || 'IDR') as 'IDR' | 'USD',
-                                    reference: line.reference || '',
-                                  });
-                                }}
-                                className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded font-semibold text-[11px]"
-                              >
-                                Record Receipt
-                              </button>
-                            )}
+                          <div className="font-mono font-semibold text-slate-800">
+                            {formatCurrency(alloc.allocation_amount, line.currency)}
                           </div>
                         </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
 
-                        {(line as any).notes && (
-                          <div className="text-[10px] text-slate-500 italic bg-slate-50 px-2 py-1 rounded">
-                            {(line as any).notes}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
-              )}
-            </div>
-
-            <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => {
-                  void autoMatchTransactions();
-                }}
-                disabled={autoMatching}
-                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg font-semibold text-xs flex items-center gap-1.5"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${autoMatching ? 'animate-spin' : ''}`} />
-                Run Auto-Match Again
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowUnmatchedDrawer(false)}
-                className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-medium"
-              >
-                Close Drawer
-              </button>
+              <div className="p-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {line.status === 'suggested' && canManage && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewDrawerLine(null);
+                          void confirmMatch(line.id);
+                        }}
+                        className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-semibold"
+                      >
+                        Confirm Match
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewDrawerLine(null);
+                          void rejectMatch(line.id);
+                        }}
+                        className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-xs font-semibold"
+                      >
+                        Reject Match
+                      </button>
+                    </>
+                  )}
+                  {canManage && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewDrawerLine(null);
+                          openInteractiveMatchForLine(line);
+                        }}
+                        className="px-2.5 py-1.5 bg-white border border-blue-300 text-blue-700 hover:bg-blue-50 rounded text-xs font-semibold"
+                      >
+                        Match Document
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewDrawerLine(null);
+                          openRecordModal(line);
+                        }}
+                        className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs font-semibold"
+                      >
+                        {line.allocatedAmount > 0 ? 'Add Allocation' : 'Record Transaction'}
+                      </button>
+                    </>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReviewDrawerLine(null)}
+                  className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded text-xs font-medium"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Interactive Match Review Modal */}
       {isInteractiveModalOpen &&
