@@ -246,6 +246,11 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
     assert.match(bankSrc, /Statement vs Book Reconciliation Bridge/);
     assert.match(bankSrc, /resolvedBankCoaId/);
     assert.match(bankSrc, /\.from\('bank_accounts'\)\s*\.select\('coa_id'\)/);
+    assert.match(bankSrc, /settleApprovedExpenseOnBankOnly/);
+    assert.match(bankSrc, /linkOrSettleApprovedExpenseOnBankLine/);
+    assert.match(bankSrc, /verifyLineReconciledAfterAction/);
+    assert.match(bankSrc, /confirmingLineIdsRef/);
+    assert.match(bankSrc, /reviewDrawerError/);
     assert.doesNotMatch(bankSrc, /Unmatched Drawer \(/);
 
     const pcSrc = readFileSync(new URL('../src/components/finance/PettyCashManager.tsx', import.meta.url), 'utf8');

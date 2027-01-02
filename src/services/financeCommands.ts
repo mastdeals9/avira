@@ -414,6 +414,27 @@ export const linkBankStatementLine = (
   }>('link_bank_statement_line', payload);
 };
 
+export const settleApprovedExpenseOnBankOnly = (
+  expenseId: string,
+  bankStatementLineId: string,
+  settlementDate?: string | null,
+  paymentReference?: string | null,
+) =>
+  rpc<{
+    success: boolean;
+    expense_id: string;
+    bank_statement_line_id: string;
+    settlement_journal_id: string;
+    entry_number: string;
+    settlement_amount: number;
+    entry_date: string;
+  }>('settle_approved_expense_on_bank_only', {
+    p_expense_id: expenseId,
+    p_bank_statement_line_id: bankStatementLineId,
+    p_settlement_date: settlementDate ?? null,
+    p_payment_reference: paymentReference ?? null,
+  });
+
 export const unlinkBankStatementAllocation = (allocationId: string) =>
   rpc<{ success: boolean; bank_line_id: string; allocation_id: string }>('unmatch_bank_statement_allocation', {
     p_allocation_id: allocationId,

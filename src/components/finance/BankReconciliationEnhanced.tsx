@@ -85,6 +85,7 @@ import {
   approveFinanceExpense,
   getDirectorRelatedPartyBalanceSummary,
   linkBankStatementLine,
+  settleApprovedExpenseOnBankOnly,
   recordDirectorRelatedPartyBankTransaction,
   saveCapitalContribution,
   saveBankLinkedFinanceJournal,
@@ -612,7 +613,10 @@ export function BankReconciliationEnhanced({
   }
   const [actionFeedback, setActionFeedback] = useState<ActionFeedback | null>(null);
   const [autoMatching, setAutoMatching] = useState(false);
+  const [confirmingLineId, setConfirmingLineId] = useState<string | null>(null);
+  const confirmingLineIdsRef = useRef<Set<string>>(new Set());
   const [reviewDrawerLine, setReviewDrawerLine] = useState<StatementLine | null>(null);
+  const [reviewDrawerError, setReviewDrawerError] = useState<string | null>(null);
   const [showImportStatementModal, setShowImportStatementModal] = useState(false);
   const [importModalTab, setImportModalTab] = useState<'upload' | 'history'>('upload');
   const [showReconciliationBridge, setShowReconciliationBridge] = useState(false);
@@ -676,7 +680,9 @@ export function BankReconciliationEnhanced({
     selectedBankRef.current = selectedBank;
   }, [selectedBank]);
   useEffect(() => {
-    loadStatementLinesRef.current = loadStatementLines;
+    loadStatementLinesRef.current = () => {
+      void loadStatementLines();
+    };
   });
   useEffect(() => {
     loadExpensesRef.current = loadExpenses;
@@ -1029,12 +1035,12 @@ export function BankReconciliationEnhanced({
     }
   };
 
-  const loadStatementLines = async () => {
-    if (!selectedBank) return;
+  const loadStatementLines = async (): Promise<StatementLine[] | null> => {
+    if (!selectedBank) return null;
 
     if (isLoadingRef.current) {
       pendingReloadRef.current = true;
-      return;
+      return null;
     }
 
     isLoadingRef.current = true;
@@ -1570,6 +1576,7 @@ export function BankReconciliationEnhanced({
           balance: row.running_balance || 0,
           currency: row.currency || 'IDR',
           status,
+          isReconciled: evaluated.isReconciled,
           reconBucket: evaluated.reconBucket,
           pendingDifference: evaluated.pendingDifference,
           isValidDirectJournal: evaluated.isValidDirectJournal,
@@ -1602,6 +1609,7 @@ export function BankReconciliationEnhanced({
         setStatementLines(lines);
         void loadAccountBalances();
       }
+      return lines;
     } catch (err: any) {
       if (currentRequestId === loadingRequestIdRef.current) {
         if (err?.name !== 'AbortError' && !err?.message?.includes('aborted')) {
@@ -1611,6 +1619,7 @@ export function BankReconciliationEnhanced({
           );
         }
       }
+      return null;
     } finally {
       if (currentRequestId === loadingRequestIdRef.current) {
         isLoadingRef.current = false;
@@ -2497,22 +2506,8 @@ export function BankReconciliationEnhanced({
           throw new Error('No remaining amount is available to allocate');
         }
 
-        await linkBankStatementLine(line.id, 'expense', cand.id, 'supplier', allocAmount);
-
-        // Verify canonical allocation was created before counting as matched
-        const { data: allocCheck, error: allocErr } = await supabase
-          .from('bank_statement_allocations')
-          .select('id')
-          .eq('bank_statement_line_id', line.id)
-          .eq('document_type', 'expense')
-          .eq('document_id', cand.id)
-          .limit(1);
-
-        if (allocErr || !allocCheck || allocCheck.length === 0) {
-          throw new Error(
-            'Verification failed: canonical bank allocation row was not created in database'
-          );
-        }
+        await linkOrSettleApprovedExpenseOnBankLine(line.id, cand.id, 'supplier', allocAmount);
+        await verifyLineReconciledAfterAction(line.id);
 
         setActionFeedback({
           type: 'success',
@@ -2738,23 +2733,139 @@ export function BankReconciliationEnhanced({
     }
   };
 
-  const confirmMatch = async (lineId: string) => {
-    try {
-      // Confirm through the canonical link command so suggestions receive the
-      // same posting, bank-account, direction, and amount validation as every
-      // manual Link Existing action.
-      const { data: bsl } = await supabase
-        .from('bank_statement_lines')
-        .select(
-          'id, matched_expense_id, matched_receipt_id, matched_payment_id, matched_petty_cash_id, matched_fund_transfer_id, matched_tax_payment_id, matched_entry_id'
-        )
-        .eq('id', lineId)
+  const linkOrSettleApprovedExpenseOnBankLine = async (
+    lineId: string,
+    expenseId: string,
+    paymentKind: string = 'supplier',
+    allocationAmount?: number,
+  ) => {
+    const { data: bsl, error: bslErr } = await supabase
+      .from('bank_statement_lines')
+      .select('id, bank_account_id, transaction_date, debit_amount, credit_amount, reference')
+      .eq('id', lineId)
+      .maybeSingle();
+    if (bslErr || !bsl) throw new Error(bslErr?.message || 'Bank statement line not found');
+
+    const isDebit = Number(bsl.debit_amount || 0) > 0.01 && Number(bsl.credit_amount || 0) <= 0.01;
+    if (isDebit && paymentKind !== 'pph23') {
+      const { data: bankRow } = await supabase
+        .from('bank_accounts')
+        .select('coa_id')
+        .eq('id', bsl.bank_account_id)
         .maybeSingle();
+      const bankCoaId = bankRow?.coa_id || null;
+
+      const [{ data: existingAllocs }, { data: expJournals }] = await Promise.all([
+        supabase
+          .from('bank_statement_allocations')
+          .select('id, journal_entry_id')
+          .eq('bank_statement_line_id', lineId)
+          .eq('document_type', 'expense')
+          .eq('document_id', expenseId),
+        supabase
+          .from('journal_entries')
+          .select('id, source_module, is_posted, is_reversed, is_cancelled, journal_entry_lines(account_id, debit, credit)')
+          .eq('reference_id', expenseId)
+          .eq('is_posted', true)
+          .eq('is_reversed', false)
+          .eq('is_cancelled', false),
+      ]);
+
+      const activeJournals = expJournals || [];
+      const hasBankGlJournal = bankCoaId
+        ? activeJournals.some((je: any) =>
+            (je.journal_entry_lines || []).some(
+              (jl: any) => jl.account_id === bankCoaId && Number(jl.credit || 0) - Number(jl.debit || 0) > 0.01
+            )
+          )
+        : false;
+
+      const allocJournalIds = new Set((existingAllocs || []).map((a: any) => a.journal_entry_id).filter(Boolean));
+      const existingAllocHasBankGl = bankCoaId
+        ? activeJournals.some(
+            (je: any) =>
+              allocJournalIds.has(je.id) &&
+              (je.journal_entry_lines || []).some(
+                (jl: any) => jl.account_id === bankCoaId && Number(jl.credit || 0) - Number(jl.debit || 0) > 0.01
+              )
+          )
+        : false;
+
+      const hasAccrualOnlyAllocation = (existingAllocs || []).length > 0 && !existingAllocHasBankGl;
+      const needsBankSettlement = !hasBankGlJournal && activeJournals.length > 0;
+
+      if (hasAccrualOnlyAllocation || needsBankSettlement) {
+        // Approved expense is accrual-only (e.g. JE2602-0201 without 111101 bank line).
+        // Route strictly through settle_approved_expense_on_bank_only; never bypass to link_bank_statement_line.
+        await settleApprovedExpenseOnBankOnly(
+          expenseId,
+          lineId,
+          bsl.transaction_date || null,
+          bsl.reference || null,
+        );
+        return;
+      }
+    }
+
+    await linkBankStatementLine(lineId, 'expense', expenseId, paymentKind, allocationAmount);
+  };
+
+  const verifyLineReconciledAfterAction = async (lineId: string): Promise<StatementLine> => {
+    selfActionTimestampRef.current = Date.now();
+    for (let attempt = 0; attempt < 20 && isLoadingRef.current; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const refreshedLines = await loadStatementLines();
+    const refreshed = refreshedLines?.find((l) => l.id === lineId);
+    if (refreshed && reviewDrawerLine?.id === lineId) {
+      setReviewDrawerLine(refreshed);
+    }
+    if (
+      !refreshed ||
+      refreshed.reconBucket !== 'reconciled' ||
+      refreshed.hasInvalidJournalLink ||
+      Math.abs(refreshed.pendingDifference) > BANK_ALLOCATION_EPSILON
+    ) {
+      throw new Error(
+        refreshed?.exceptionReason ||
+          'Verification failed: bank transaction is not fully reconciled against an active posted bank-GL journal.'
+      );
+    }
+    return refreshed;
+  };
+
+  const confirmMatch = async (lineId: string): Promise<{ ok: boolean; error?: string }> => {
+    if (confirmingLineIdsRef.current.has(lineId)) {
+      return { ok: false, error: 'Confirmation is already in progress for this transaction.' };
+    }
+    confirmingLineIdsRef.current.add(lineId);
+    setConfirmingLineId(lineId);
+    setReviewDrawerError(null);
+    try {
+      // Confirm through the canonical link or settlement-only command so
+      // suggestions and accrual-only allocations receive full bank-GL validation.
+      const [{ data: bsl }, { data: allocExpenseRows }] = await Promise.all([
+        supabase
+          .from('bank_statement_lines')
+          .select(
+            'id, matched_expense_id, matched_receipt_id, matched_payment_id, matched_petty_cash_id, matched_fund_transfer_id, matched_tax_payment_id, matched_entry_id'
+          )
+          .eq('id', lineId)
+          .maybeSingle(),
+        supabase
+          .from('bank_statement_allocations')
+          .select('document_id')
+          .eq('bank_statement_line_id', lineId)
+          .eq('document_type', 'expense')
+          .limit(1),
+      ]);
 
       if (!bsl) throw new Error('Row not found');
 
+      const expenseId = bsl.matched_expense_id || allocExpenseRows?.[0]?.document_id || null;
+
       if (!(
-        bsl.matched_expense_id ||
+        expenseId ||
         bsl.matched_receipt_id ||
         bsl.matched_payment_id ||
         bsl.matched_petty_cash_id ||
@@ -2762,25 +2873,25 @@ export function BankReconciliationEnhanced({
         bsl.matched_tax_payment_id ||
         bsl.matched_entry_id
       )) {
+        const msg = 'No suggested link or allocation found on this row.';
+        setReviewDrawerError(msg);
         setActionFeedback({
           type: 'error',
           title: 'Cannot confirm match',
-          message: 'No suggested link found on this row.',
+          message: msg,
           timestamp: Date.now(),
         });
-        return;
+        return { ok: false, error: msg };
       }
 
-      if (bsl.matched_expense_id) {
+      if (expenseId) {
         const { data: exp } = await supabase
           .from('finance_expenses')
           .select('id, voucher_number, approval_status')
-          .eq('id', bsl.matched_expense_id)
+          .eq('id', expenseId)
           .maybeSingle();
 
         if (exp?.approval_status === 'pending_approval') {
-          // User selection/confirmation authorizes the bank match without a second approval.
-          // Safely record confirmed bank-link decision without auto-approving or fabricating journals.
           await supabase
             .from('finance_expenses')
             .update({ originating_bank_statement_line_id: lineId })
@@ -2803,33 +2914,22 @@ export function BankReconciliationEnhanced({
             message: `Linked to ${exp.voucher_number || 'expense'}. No second bank reconciliation approval is needed; ledger reconciliation will complete automatically when approved in Finance Expenses.`,
             timestamp: Date.now(),
           });
-          return;
+          return { ok: true };
         }
 
         if (exp?.approval_status === 'rejected' || exp?.approval_status === 'cancelled') {
+          const msg = `Expense ${exp.voucher_number || ''} is ${exp.approval_status}.\n\nCannot confirm match for a ${exp.approval_status} expense. Please reject this suggestion to unlink or resolve the expense.`;
+          setReviewDrawerError(msg);
           setActionFeedback({
             type: 'error',
             title: `Expense ${exp.approval_status}`,
-            message: `Expense ${exp.voucher_number || ''} is ${exp.approval_status}.\n\nCannot confirm match for a ${exp.approval_status} expense. Please reject this suggestion to unlink or resolve the expense.`,
+            message: msg,
             timestamp: Date.now(),
           });
-          return;
+          return { ok: false, error: msg };
         }
-        await linkBankStatementLine(lineId, 'expense', bsl.matched_expense_id);
 
-        const { data: allocRows, error: allocErr } = await supabase
-          .from('bank_statement_allocations')
-          .select('id')
-          .eq('bank_statement_line_id', lineId)
-          .eq('document_type', 'expense')
-          .eq('document_id', bsl.matched_expense_id)
-          .limit(1);
-
-        if (allocErr || !allocRows || allocRows.length === 0) {
-          throw new Error(
-            'Verification failed: canonical bank allocation row was not created in database'
-          );
-        }
+        await linkOrSettleApprovedExpenseOnBankLine(lineId, expenseId, 'supplier');
       } else if (bsl.matched_receipt_id)
         await linkBankStatementLine(lineId, 'receipt', bsl.matched_receipt_id);
       else if (bsl.matched_payment_id)
@@ -2843,24 +2943,27 @@ export function BankReconciliationEnhanced({
       else if (bsl.matched_entry_id)
         await linkBankStatementLine(lineId, 'journal', bsl.matched_entry_id);
 
-      // Reload the canonical links/status. This is important for fund
-      // transfers, where the RPC also writes matched_entry_id and may clear
-      // the legacy single-owner fields when allocations are plural.
-      selfActionTimestampRef.current = Date.now();
-      await loadStatementLines();
+      await verifyLineReconciledAfterAction(lineId);
       setActionFeedback({
         type: 'success',
         title: 'Match confirmed successfully',
         timestamp: Date.now(),
       });
+      return { ok: true };
     } catch (err: any) {
       console.error('Error confirming match:', err);
+      const errMsg = err?.message || 'Unknown error occurred';
+      setReviewDrawerError(errMsg);
       setActionFeedback({
         type: 'error',
         title: 'Failed to confirm match',
-        message: err?.message || 'Unknown error occurred',
+        message: errMsg,
         timestamp: Date.now(),
       });
+      return { ok: false, error: errMsg };
+    } finally {
+      confirmingLineIdsRef.current.delete(lineId);
+      setConfirmingLineId((prev) => (prev === lineId ? null : prev));
     }
   };
 
@@ -3127,15 +3230,14 @@ export function BankReconciliationEnhanced({
     if (!pendingExpenseAllocation) return;
     const { line, expense, amount } = pendingExpenseAllocation;
     try {
-      await linkBankStatementLine(line.id, 'expense', expense.id, linkPaymentKind, amount);
+      await linkOrSettleApprovedExpenseOnBankLine(line.id, expense.id, linkPaymentKind, amount);
+      await verifyLineReconciledAfterAction(line.id);
       setPendingExpenseAllocation(null);
 
       setRecordModal(false);
       setRecordingLine(null);
       setLinkToExpense(false);
       setLinkPaymentKind('supplier');
-      selfActionTimestampRef.current = Date.now();
-      await loadStatementLines();
       notifyFinanceReconciliationRefresh();
       emitErpSync('bank_transactions', 'reconciled');
       setActionFeedback({
@@ -5867,7 +5969,10 @@ export function BankReconciliationEnhanced({
                         )}
                         <button
                           type="button"
-                          onClick={() => setReviewDrawerLine(line)}
+                          onClick={() => {
+                            setReviewDrawerError(null);
+                            setReviewDrawerLine(line);
+                          }}
                           className="inline-flex items-center gap-1 px-2 py-1 text-xs border border-slate-300 text-slate-700 bg-white hover:bg-slate-100 rounded font-medium"
                           title="Open reconciliation review drawer"
                         >
@@ -10065,10 +10170,10 @@ export function BankReconciliationEnhanced({
                     </button>
                     <button
                       type="button"
-                      disabled={cannotConfirm}
+                      disabled={cannotConfirm || confirmingLineId === line.id}
                       onClick={async () => {
-                        await confirmMatch(line.id);
-                        setSelectedSuggestedLine(null);
+                        const res = await confirmMatch(line.id);
+                        if (res.ok) setSelectedSuggestedLine(null);
                       }}
                       className={`px-4 py-1.5 rounded text-xs font-semibold text-white ${cannotConfirm ? 'bg-gray-300 cursor-not-allowed opacity-60' : 'bg-green-600 hover:bg-green-700 shadow-sm'}`}
                       title={
@@ -10410,7 +10515,10 @@ export function BankReconciliationEnhanced({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setReviewDrawerLine(null)}
+                  onClick={() => {
+                    setReviewDrawerError(null);
+                    setReviewDrawerLine(null);
+                  }}
                   className="text-slate-400 hover:text-slate-600 font-bold p-1 rounded"
                   aria-label="Close review drawer"
                 >
@@ -10419,6 +10527,12 @@ export function BankReconciliationEnhanced({
               </div>
 
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+                {reviewDrawerError && (
+                  <div className="p-3 bg-rose-50 border border-rose-300 rounded-lg text-rose-800 space-y-1">
+                    <div className="font-bold">Settlement / Confirmation Failed</div>
+                    <div className="whitespace-pre-line">{reviewDrawerError}</div>
+                  </div>
+                )}
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
                   <div className="font-semibold text-slate-900">{line.description}</div>
                   {line.reference && (
@@ -10507,28 +10621,39 @@ export function BankReconciliationEnhanced({
 
               <div className="p-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {line.status === 'suggested' && canManage && (
+                  {canManage &&
+                    (line.status === 'suggested' ||
+                      (line.reconBucket !== 'reconciled' &&
+                        (line.allocations.some((a) => a.document_type === 'expense') ||
+                          Boolean(line.matchedExpenseId)))) && (
                     <>
                       <button
                         type="button"
-                        onClick={() => {
-                          setReviewDrawerLine(null);
-                          void confirmMatch(line.id);
+                        disabled={confirmingLineId === line.id}
+                        onClick={async () => {
+                          const res = await confirmMatch(line.id);
+                          if (res.ok) {
+                            setReviewDrawerError(null);
+                            setReviewDrawerLine(null);
+                          }
                         }}
-                        className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-semibold"
+                        className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded text-xs font-semibold"
                       >
-                        Confirm Match
+                        {confirmingLineId === line.id ? 'Confirming...' : 'Confirm Match'}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReviewDrawerLine(null);
-                          void rejectMatch(line.id);
-                        }}
-                        className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-xs font-semibold"
-                      >
-                        Reject Match
-                      </button>
+                      {line.status === 'suggested' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReviewDrawerError(null);
+                            setReviewDrawerLine(null);
+                            void rejectMatch(line.id);
+                          }}
+                          className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-xs font-semibold"
+                        >
+                          Reject Match
+                        </button>
+                      )}
                     </>
                   )}
                   {canManage && (
