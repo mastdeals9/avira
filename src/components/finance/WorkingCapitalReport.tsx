@@ -283,6 +283,9 @@ export function WorkingCapitalReport({ onDrillDownRecord }: WorkingCapitalReport
             <h2 className="text-sm font-bold text-slate-900">
               PT. SHUBHAM ANZEN PHARMA JAYA — Working Capital &amp; Fund Utilisation
             </h2>
+            {bundle?.report.isProvisional && (
+              <FinanceBadge status="pending">PROVISIONAL (Missing FX)</FinanceBadge>
+            )}
           </div>
           <p className="text-[11px] text-slate-500">
             Simple monthly cash fund ledger (IDR base &amp; USD secondary reporting). Excludes unpaid accruals and internal transfers.

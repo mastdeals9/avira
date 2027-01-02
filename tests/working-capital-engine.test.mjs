@@ -307,7 +307,43 @@ test('Regression: internal transfers do not double-deduct from net GL bridge & U
   assert.equal(report.glBridge.excludedInternalTransfersIdr, 821_940_000);
   assert.equal(report.glBridge.bankStatementDebitsIdr, 843_640_000);
 
-  // USD 40,050 with rate=1.00 (PV/25-26/003 & JE2603-0035) must be flagged as missing FX, never IDR 40,050
+  // Exact production JE2603-0035 / PV/25-26/003 values:
+  // USD 40,050, exchange_rate = 1.00, AND amounts_are_functional = true!
+  // Must NOT bypass FX guard and return IDR 40,050!
+  const je2603Bad = resolveWorkingCapitalIdrAmount({
+    rawAmount: 40050,
+    currency: 'USD',
+    exchangeRate: 1.0,
+    amountsAreFunctional: true,
+    accountCurrency: 'USD',
+  });
+  assert.equal(je2603Bad.idrAmount, null);
+  assert.match(je2603Bad.missingFxReason || '', /Missing valid USD-to-IDR exchange rate/);
+  assert.equal(report.isProvisional, false);
+
+  const provisionalReport = buildWorkingCapitalReport({
+    startDate: '2025-12-01',
+    endDate: '2025-12-31',
+    displayUsdIdrRate: 16200,
+    receipts: [],
+    overrides: [],
+    events: [],
+    missingFxExceptions: [
+      {
+        sourceType: 'journal',
+        sourceId: 'je-2603-0035',
+        reference: 'JE2603-0035',
+        date: '2025-12-22',
+        currency: 'USD',
+        rawAmount: 40050,
+        exchangeRate: 1,
+        reason: je2603Bad.missingFxReason || 'Missing FX',
+      },
+    ],
+  });
+  assert.equal(provisionalReport.isProvisional, true);
+  assert.equal(provisionalReport.missingFxExceptions.length, 1);
+
   const badUsd = resolveWorkingCapitalIdrAmount({
     rawAmount: 40050,
     currency: 'USD',

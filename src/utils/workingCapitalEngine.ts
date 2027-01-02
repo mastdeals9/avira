@@ -317,19 +317,25 @@ export function resolveWorkingCapitalIdrAmount(params: {
   currency?: string | null;
   exchangeRate?: number | null;
   amountsAreFunctional?: boolean | null;
+  accountCurrency?: string | null;
 }): { idrAmount: number | null; missingFxReason?: string } {
   const amt = Number(params.rawAmount || 0);
   if (!Number.isFinite(amt) || amt <= 0) return { idrAmount: 0 };
   const cur = String(params.currency || 'IDR').trim().toUpperCase();
-  if (cur === 'IDR') return { idrAmount: round2(amt) };
-  if (params.amountsAreFunctional) return { idrAmount: round2(amt) };
+  const accCur = String(params.accountCurrency || 'IDR').trim().toUpperCase();
+  if (cur === 'IDR' && accCur === 'IDR') return { idrAmount: round2(amt) };
+
+  // Contrary foreign currency evidence exists (cur !== 'IDR' or accountCurrency !== 'IDR'):
+  // Never trust amountsAreFunctional alone when exchange_rate <= 1.0001 (e.g. JE2603-0035 USD @ 1.00).
   const rate = Number(params.exchangeRate);
   if (!Number.isFinite(rate) || rate <= 1.0001) {
+    const fxCur = cur !== 'IDR' ? cur : accCur;
     return {
       idrAmount: null,
-      missingFxReason: `Missing valid ${cur}-to-IDR exchange rate (rate=${Number.isFinite(rate) ? rate : 'null'})`,
+      missingFxReason: `Missing valid ${fxCur}-to-IDR exchange rate (rate=${Number.isFinite(rate) ? rate : 'null'}, amounts_are_functional=${Boolean(params.amountsAreFunctional)})`,
     };
   }
+  if (params.amountsAreFunctional) return { idrAmount: round2(amt) };
   return { idrAmount: round2(amt * rate) };
 }
 
@@ -363,6 +369,7 @@ export interface WorkingCapitalReportResult {
   glBridge: WorkingCapitalGlBridge;
   unallocatedRows: WorkingCapitalLedgerRow[];
   missingFxExceptions: WorkingCapitalMissingFxException[];
+  isProvisional: boolean;
 }
 
 export function buildWorkingCapitalReport(
@@ -627,6 +634,7 @@ export function buildWorkingCapitalReport(
     },
     unallocatedRows: unallocatedSummary?.rows ?? [],
     missingFxExceptions: input.missingFxExceptions ?? [],
+    isProvisional: (input.missingFxExceptions?.length ?? 0) > 0,
   };
 }
 

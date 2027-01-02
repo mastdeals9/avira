@@ -218,10 +218,15 @@ export async function fetchWorkingCapitalReport(params: {
   }
 
   const bankCurrencyById = new Map<string, string>();
+  const bankCurrencyByCoaId = new Map<string, string>();
   const bankAndCashCoaIds = new Set<string>();
   for (const b of (bankAccRes.data ?? []) as any[]) {
-    bankCurrencyById.set(b.id, String(b.currency || 'IDR').toUpperCase());
-    if (b.coa_id) bankAndCashCoaIds.add(b.coa_id);
+    const cur = String(b.currency || 'IDR').toUpperCase();
+    bankCurrencyById.set(b.id, cur);
+    if (b.coa_id) {
+      bankAndCashCoaIds.add(b.coa_id);
+      bankCurrencyByCoaId.set(b.coa_id, cur);
+    }
   }
   for (const pcb of (pcBooksRes.data ?? []) as any[]) {
     if (pcb.account_id) bankAndCashCoaIds.add(pcb.account_id);
@@ -274,32 +279,37 @@ export async function fetchWorkingCapitalReport(params: {
 
   // Pre-compute net Bank & Petty Cash GL outflows per journal (with strict FX guard!)
   const glRawNetByJe = new Map<string, number>();
+  const glAccCurByJe = new Map<string, string>();
   for (const jl of glLinesRes) {
     const je = activeJeById.get(jl.journal_entry_id);
     if (!je) continue;
     const netOut = Number(jl.credit || 0) - Number(jl.debit || 0);
     glRawNetByJe.set(je.id, (glRawNetByJe.get(je.id) ?? 0) + netOut);
+    const coaCur = bankCurrencyByCoaId.get(jl.account_id);
+    if (coaCur && coaCur !== 'IDR') glAccCurByJe.set(je.id, coaCur);
   }
   const glNetOutAllByJeId = new Map<string, number>();
+  const flaggedFxJeIds = new Set<string>();
   for (const [jeId, rawNet] of glRawNetByJe.entries()) {
     const je = activeJeById.get(jeId);
     if (!je || Math.abs(rawNet) <= 0.01) continue;
     const cur = String(je.transaction_currency || 'IDR').toUpperCase();
-    // If amounts are functional OR currency is IDR, rawNet is already in IDR;
-    // however if amounts_are_functional is false/null and cur !== 'IDR' with rate <= 1.0001, reject!
+    const accCur = glAccCurByJe.get(jeId) || 'IDR';
     const fxCheck = resolveWorkingCapitalIdrAmount({
       rawAmount: Math.abs(rawNet),
       currency: cur,
       exchangeRate: je.exchange_rate,
       amountsAreFunctional: je.amounts_are_functional,
+      accountCurrency: accCur,
     });
     if (fxCheck.idrAmount === null) {
+      flaggedFxJeIds.add(jeId);
       addMissingFx({
         sourceType: 'journal',
         sourceId: jeId,
         reference: je.entry_number || jeId,
         date: String(je.entry_date).slice(0, 10),
-        currency: cur,
+        currency: cur !== 'IDR' ? cur : accCur,
         rawAmount: Math.abs(rawNet),
         exchangeRate: Number(je.exchange_rate || 0) || null,
         reason: fxCheck.missingFxReason || 'Missing valid FX rate',
@@ -575,6 +585,20 @@ export async function fetchWorkingCapitalReport(params: {
       continue;
     }
     if (receiptBankLineIds.has(bsl.id) && creditIdr > 0) continue;
+
+    if (bsl.matched_entry_id && flaggedFxJeIds.has(bsl.matched_entry_id)) {
+      addMissingFx({
+        sourceType: 'bank_line',
+        sourceId: bsl.id,
+        reference: bsl.reference || bsl.description || bsl.id,
+        date: dt,
+        currency: String(bsl.currency || je?.transaction_currency || 'USD').toUpperCase(),
+        rawAmount: rawDebit > 0 ? rawDebit : rawCredit,
+        exchangeRate: Number(je?.exchange_rate || 0) || null,
+        reason: 'Bank statement line linked to journal with missing FX rate',
+      });
+      continue;
+    }
 
     if (
       debitIdr > 0.01 &&
