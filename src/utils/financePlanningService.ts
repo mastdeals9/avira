@@ -1,5 +1,13 @@
 import { supabase } from '../lib/supabase';
 import type { MonthEndCloseItem, PlanningInputRow } from './financePlanningModels';
+import {
+  addDaysUtc,
+  computeDynamicFundForecast,
+  diffDaysUtc,
+  type DynamicFundForecastResult,
+  type PettyCashBookInput,
+  type ScheduledFundItem,
+} from './fundForecastEngine';
 
 export interface PlanningDbRowMeta {
   id: string;
@@ -920,4 +928,407 @@ export function signatureForCloseStep(stepOrder: number, sigs: CloseSourceSignat
     case 6: return sigs.taxFaktur;
     default: return sigs.tbFs;
   }
+}
+
+export interface DynamicFundForecastReport extends DynamicFundForecastResult {
+  missingFxExceptions: MissingFxException[];
+  hasIncompleteTotals: boolean;
+  warnings: string[];
+}
+
+/**
+ * Loads live canonical ERP data (Bank GL, Petty Cash, AR, AP, Committed POs,
+ * Open Expenses, Unsettled Import/Duty Estimates, Open Tax Periods, and
+ * 90-day historical Payroll/Recurring averages) to produce the 7/15/30/60/90-day
+ * dynamic fund requirement & shortage forecast. Strictly read-only.
+ */
+export async function fetchDynamicFundForecast(): Promise<DynamicFundForecastReport> {
+  const asOfDate = new Date().toISOString().slice(0, 10);
+  const lookbackStart = addDaysUtc(asOfDate, -90);
+  const warnings: string[] = [];
+  const missingFxExceptions: MissingFxException[] = [];
+
+  const [
+    bankBalRes,
+    pcBooksRes,
+    pcTxRes,
+    arRowsRaw,
+    apRowsRaw,
+    expRowsRaw,
+    recentExpRowsRaw,
+    taxPeriodRows,
+    taxPaymentRows,
+    poRowsRaw,
+    importEstRes,
+  ] = await Promise.all([
+    supabase.rpc('get_bank_account_balances', { p_as_of_date: asOfDate }),
+    supabase.from('petty_cash_books').select('id, name, current_balance, is_active').eq('is_active', true),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('petty_cash_transactions')
+        .select('id, petty_cash_book_id, transaction_type, transaction_date, amount')
+        .eq('transaction_type', 'expense')
+        .gte('transaction_date', lookbackStart)
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('sales_invoices')
+        .select('id, invoice_number, invoice_date, due_date, balance_amount, payment_status, document_status, customers(company_name)')
+        .gt('balance_amount', 0)
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('purchase_invoices')
+        .select('id, invoice_number, invoice_date, due_date, purchase_order_id, currency, exchange_rate, balance_amount, total_amount, status, suppliers(company_name)')
+        .neq('status', 'cancelled')
+        .neq('status', 'draft')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('finance_expenses')
+        .select('id, voucher_number, expense_date, due_date, expense_category, amount, paid_amount, pph_amount, pph_paid_amount, pph_treatment, currency_code, transaction_currency, exchange_rate, approval_status, suppliers(company_name)')
+        .in('approval_status', ['approved', 'posted'])
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('finance_expenses')
+        .select('id, expense_date, expense_category, amount, currency_code, transaction_currency, exchange_rate, approval_status')
+        .in('approval_status', ['approved', 'posted'])
+        .gte('expense_date', lookbackStart)
+        .in('expense_category', ['salary', 'electricity', 'internet', 'rent', 'bpjs', 'office_admin'])
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('tax_periods')
+        .select('id, tax_type, period_month, fiscal_year, period_end, status, net_ppn, pph_total')
+        .neq('status', 'paid')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('tax_payments')
+        .select('id, tax_period_id, amount, status')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('purchase_orders')
+        .select('id, po_number, po_date, expected_delivery_date, currency, exchange_rate, total_amount, status, suppliers(company_name)')
+        .in('status', ['approved', 'sent', 'partially_received'])
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    supabase
+      .from('import_cost_estimates')
+      .select('id, label, cost_category, estimated_amount, settled_amount, accounting_status, import_container_id, import_containers(container_ref, eta, status)')
+      .in('accounting_status', ['forecast', 'accrued']),
+  ]);
+
+  // 1. Live IDR Bank Book Balances
+  let openingBankBalanceIdr = 0;
+  if (!bankBalRes.error && Array.isArray(bankBalRes.data)) {
+    for (const row of bankBalRes.data as any[]) {
+      const cur = String(row.currency ?? 'IDR').trim().toUpperCase();
+      if (cur === 'IDR') {
+        openingBankBalanceIdr += Number(row.book_balance ?? 0);
+      }
+    }
+  }
+  openingBankBalanceIdr = Math.round(openingBankBalanceIdr * 100) / 100;
+
+  // 2. Petty Cash Books & 90-day Burn Rate
+  const pcBurnByBook = new Map<string, number>();
+  for (const tx of pcTxRes) {
+    const bookId = String(tx.petty_cash_book_id || 'default');
+    pcBurnByBook.set(bookId, (pcBurnByBook.get(bookId) ?? 0) + Math.max(0, Number(tx.amount ?? 0)));
+  }
+  const pettyCashBooks: PettyCashBookInput[] = ((pcBooksRes.data ?? []) as any[]).map((b) => ({
+    bookId: b.id,
+    bookName: b.name || 'Petty Cash',
+    currentBalanceIdr: Number(b.current_balance ?? 0),
+    expensesLast90dIdr: pcBurnByBook.get(b.id) ?? 0,
+    lookbackDays: 90,
+  }));
+
+  const scheduledItems: ScheduledFundItem[] = [];
+
+  // 3. Expected Customer Collections (AR)
+  for (const r of arRowsRaw) {
+    if (r.payment_status === 'cancelled' || r.document_status === 'cancelled' || r.document_status === 'draft') continue;
+    const amt = Math.max(0, Number(r.balance_amount ?? 0));
+    if (amt <= 0.01) continue;
+    const isEstimated = !r.due_date;
+    const dueDate = r.due_date
+      ? String(r.due_date).slice(0, 10)
+      : addDaysUtc(String(r.invoice_date || asOfDate).slice(0, 10), 30);
+    const dueDays = diffDaysUtc(asOfDate, dueDate);
+    const cust = Array.isArray(r.customers) ? r.customers[0] : r.customers;
+    scheduledItems.push({
+      id: `ar-${r.id}`,
+      direction: 'inflow',
+      category: 'customer_collection',
+      reference: String(r.invoice_number || r.id),
+      counterparty: cust?.company_name || 'Customer',
+      dueDate,
+      dueDaysFromAsOf: dueDays,
+      amountIdr: Math.round(amt * 100) / 100,
+      isOverdue: dueDays < 0,
+      isEstimatedDate: isEstimated,
+    });
+  }
+
+  // 4. Upcoming Supplier AP + Invoiced-by-PO Map
+  const invoicedByPoId = new Map<string, number>();
+  for (const r of apRowsRaw) {
+    const rawBal = Math.max(0, Number(r.balance_amount ?? 0));
+    const rawTotal = Math.max(0, Number(r.total_amount ?? 0));
+    const cur = String(r.currency ?? 'IDR').trim().toUpperCase();
+    const balIdr = convertToIdrStrict(rawBal, cur, r.exchange_rate);
+    const totalIdr = convertToIdrStrict(rawTotal, cur, r.exchange_rate);
+
+    if (rawBal > 0 && balIdr === null) {
+      missingFxExceptions.push({
+        source: 'purchase_invoice',
+        reference: String(r.invoice_number ?? r.id),
+        currency: cur,
+        amount: rawBal,
+      });
+    } else if (balIdr !== null && balIdr > 0.01) {
+      const isEstimated = !r.due_date;
+      const dueDate = r.due_date
+        ? String(r.due_date).slice(0, 10)
+        : addDaysUtc(String(r.invoice_date || asOfDate).slice(0, 10), 30);
+      const dueDays = diffDaysUtc(asOfDate, dueDate);
+      const sup = Array.isArray(r.suppliers) ? r.suppliers[0] : r.suppliers;
+      scheduledItems.push({
+        id: `ap-${r.id}`,
+        direction: 'outflow',
+        category: 'supplier_ap',
+        reference: String(r.invoice_number || r.id),
+        counterparty: sup?.company_name || 'Supplier',
+        dueDate,
+        dueDaysFromAsOf: dueDays,
+        amountIdr: Math.round(balIdr * 100) / 100,
+        isOverdue: dueDays < 0,
+        isEstimatedDate: isEstimated,
+      });
+    }
+    if (r.purchase_order_id && totalIdr !== null) {
+      invoicedByPoId.set(r.purchase_order_id, (invoicedByPoId.get(r.purchase_order_id) ?? 0) + totalIdr);
+    }
+  }
+
+  // 5. Net Committed POs (deducting already-invoiced totals)
+  let deductedInvoicedPoIdr = 0;
+  for (const r of poRowsRaw) {
+    const cur = String(r.currency ?? 'IDR').trim().toUpperCase();
+    const rawTotal = Math.max(0, Number(r.total_amount ?? 0));
+    const poTotalIdr = convertToIdrStrict(rawTotal, cur, r.exchange_rate);
+    if (poTotalIdr === null) {
+      missingFxExceptions.push({
+        source: 'purchase_order',
+        reference: String(r.po_number ?? r.id),
+        currency: cur,
+        amount: rawTotal,
+      });
+      continue;
+    }
+    const alreadyInvoiced = invoicedByPoId.get(r.id) ?? 0;
+    const remaining = Math.max(0, poTotalIdr - alreadyInvoiced);
+    deductedInvoicedPoIdr += Math.min(poTotalIdr, alreadyInvoiced);
+    if (remaining > 0.01) {
+      const isEstimated = !r.expected_delivery_date;
+      const dueDate = r.expected_delivery_date
+        ? String(r.expected_delivery_date).slice(0, 10)
+        : addDaysUtc(asOfDate, 30);
+      const dueDays = diffDaysUtc(asOfDate, dueDate);
+      const sup = Array.isArray(r.suppliers) ? r.suppliers[0] : r.suppliers;
+      scheduledItems.push({
+        id: `po-${r.id}`,
+        direction: 'outflow',
+        category: 'committed_po',
+        reference: String(r.po_number || r.id),
+        counterparty: sup?.company_name || 'Supplier',
+        dueDate,
+        dueDaysFromAsOf: dueDays,
+        amountIdr: Math.round(remaining * 100) / 100,
+        isOverdue: dueDays < 0,
+        isEstimatedDate: isEstimated,
+      });
+    }
+  }
+
+  // 6. Open Approved Expenses
+  for (const r of expRowsRaw) {
+    const cur = String(r.transaction_currency ?? r.currency_code ?? 'IDR').trim().toUpperCase();
+    const gross = Math.max(0, Number(r.amount ?? 0));
+    const paid = Math.max(0, Number(r.paid_amount ?? 0));
+    const pph = Math.max(0, Number(r.pph_amount ?? 0));
+    const pphPaid = Math.max(0, Number(r.pph_paid_amount ?? 0));
+    const treat = String(r.pph_treatment ?? '').toLowerCase();
+    const isWithheld = treat === 'deduct' || treat === 'deducted' || treat === 'withheld';
+    const withheldRemaining = isWithheld ? Math.max(0, pph - pphPaid) : 0;
+    const rawRemaining = Math.max(0, gross - paid - withheldRemaining);
+    if (rawRemaining <= 0.01) continue;
+    const remIdr = convertToIdrStrict(rawRemaining, cur, r.exchange_rate);
+    if (remIdr === null) {
+      missingFxExceptions.push({
+        source: 'finance_expense',
+        reference: String(r.voucher_number ?? r.id),
+        currency: cur,
+        amount: rawRemaining,
+      });
+      continue;
+    }
+    const isEstimated = !r.due_date;
+    const dueDate = r.due_date
+      ? String(r.due_date).slice(0, 10)
+      : String(r.expense_date || asOfDate).slice(0, 10);
+    const dueDays = diffDaysUtc(asOfDate, dueDate);
+    const sup = Array.isArray(r.suppliers) ? r.suppliers[0] : r.suppliers;
+    scheduledItems.push({
+      id: `exp-${r.id}`,
+      direction: 'outflow',
+      category: 'open_expense',
+      reference: String(r.voucher_number || r.id),
+      counterparty: sup?.company_name || r.expense_category || 'Expense',
+      dueDate,
+      dueDaysFromAsOf: dueDays,
+      amountIdr: Math.round(remIdr * 100) / 100,
+      isOverdue: dueDays < 0,
+      isEstimatedDate: isEstimated,
+    });
+  }
+
+  // 7. Unsettled Import Shipment & Duty Estimates
+  if (!importEstRes.error && Array.isArray(importEstRes.data)) {
+    for (const est of importEstRes.data as any[]) {
+      const container = Array.isArray(est.import_containers) ? est.import_containers[0] : est.import_containers;
+      if (container?.status === 'cancelled') continue;
+      const rem = Math.max(0, Number(est.estimated_amount ?? 0) - Number(est.settled_amount ?? 0));
+      if (rem <= 0.01) continue;
+      const isEstimated = !container?.eta;
+      const dueDate = container?.eta ? String(container.eta).slice(0, 10) : addDaysUtc(asOfDate, 15);
+      const dueDays = diffDaysUtc(asOfDate, dueDate);
+      scheduledItems.push({
+        id: `imp-${est.id}`,
+        direction: 'outflow',
+        category: 'import_duty',
+        reference: container?.container_ref || est.label || 'Import Estimate',
+        counterparty: est.label || est.cost_category || 'Import / Duty',
+        dueDate,
+        dueDaysFromAsOf: dueDays,
+        amountIdr: Math.round(rem * 100) / 100,
+        isOverdue: dueDays < 0,
+        isEstimatedDate: isEstimated,
+      });
+    }
+  }
+
+  // 8. Tax Obligations (net of actual tax_payments)
+  const paidByTaxPeriod = new Map<string, number>();
+  for (const tp of taxPaymentRows) {
+    const st = String(tp.status ?? '').toLowerCase();
+    if (st === 'cancelled' || st === 'rejected' || st === 'draft' || !tp.tax_period_id) continue;
+    paidByTaxPeriod.set(tp.tax_period_id, (paidByTaxPeriod.get(tp.tax_period_id) ?? 0) + Math.max(0, Number(tp.amount ?? 0)));
+  }
+  for (const r of taxPeriodRows) {
+    const grossTax = Math.max(0, Number(r.net_ppn ?? 0)) + Math.max(0, Number(r.pph_total ?? 0));
+    const remainingTax = Math.max(0, grossTax - (paidByTaxPeriod.get(r.id) ?? 0));
+    if (remainingTax <= 0.01) continue;
+    const dueDate = r.period_end ? addDaysUtc(String(r.period_end).slice(0, 10), 15) : addDaysUtc(asOfDate, 15);
+    const dueDays = diffDaysUtc(asOfDate, dueDate);
+    scheduledItems.push({
+      id: `tax-${r.id}`,
+      direction: 'outflow',
+      category: 'tax_obligation',
+      reference: `${r.tax_type || 'Tax'} ${r.fiscal_year || ''}-${String(r.period_month || '').padStart(2, '0')}`,
+      counterparty: 'DJP Tax Authority',
+      dueDate,
+      dueDaysFromAsOf: dueDays,
+      amountIdr: Math.round(remainingTax * 100) / 100,
+      isOverdue: dueDays < 0,
+      isEstimatedDate: true,
+    });
+  }
+
+  // 9. Payroll & Recurring Expense Projections (from 90-day historical actuals, 3 monthly cycles: 30d, 60d, 90d)
+  let payroll90d = 0;
+  let recurring90d = 0;
+  for (const r of recentExpRowsRaw) {
+    const cur = String(r.transaction_currency ?? r.currency_code ?? 'IDR').trim().toUpperCase();
+    const amtIdr = convertToIdrStrict(Math.max(0, Number(r.amount ?? 0)), cur, r.exchange_rate);
+    if (amtIdr === null) continue;
+    if (r.expense_category === 'salary') payroll90d += amtIdr;
+    else recurring90d += amtIdr;
+  }
+  const monthlyPayroll = Math.round((payroll90d / 3) * 100) / 100;
+  const monthlyRecurring = Math.round((recurring90d / 3) * 100) / 100;
+  for (const cycleDays of [25, 55, 85]) {
+    if (monthlyPayroll > 0) {
+      scheduledItems.push({
+        id: `payroll-${cycleDays}`,
+        direction: 'outflow',
+        category: 'payroll',
+        reference: `Est. Monthly Payroll (+${cycleDays}d)`,
+        counterparty: 'Staff Payroll (90d avg)',
+        dueDate: addDaysUtc(asOfDate, cycleDays),
+        dueDaysFromAsOf: cycleDays,
+        amountIdr: monthlyPayroll,
+        isOverdue: false,
+        isEstimatedDate: true,
+      });
+    }
+    if (monthlyRecurring > 0) {
+      scheduledItems.push({
+        id: `recur-${cycleDays}`,
+        direction: 'outflow',
+        category: 'recurring_expense',
+        reference: `Est. Recurring Overhead (+${cycleDays}d)`,
+        counterparty: 'Utilities / Rent / BPJS (90d avg)',
+        dueDate: addDaysUtc(asOfDate, cycleDays),
+        dueDaysFromAsOf: cycleDays,
+        amountIdr: monthlyRecurring,
+        isOverdue: false,
+        isEstimatedDate: true,
+      });
+    }
+  }
+
+  if (deductedInvoicedPoIdr > 0) {
+    warnings.push(
+      `Excluded Rp ${deductedInvoicedPoIdr.toLocaleString('en-US', { minimumFractionDigits: 2 })} already invoiced on POs to prevent double-counting with Open AP.`,
+    );
+  }
+  if (missingFxExceptions.length > 0) {
+    warnings.push(
+      `${missingFxExceptions.length} foreign-currency record(s) are missing a valid exchange rate and are excluded from totals (never defaulted to 1:1).`,
+    );
+  }
+
+  const forecast = computeDynamicFundForecast({
+    asOfDate,
+    openingBankBalanceIdr,
+    pettyCashBooks,
+    scheduledItems,
+  });
+
+  return {
+    ...forecast,
+    missingFxExceptions,
+    hasIncompleteTotals: missingFxExceptions.length > 0,
+    warnings,
+  };
 }

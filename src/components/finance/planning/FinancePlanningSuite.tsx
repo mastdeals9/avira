@@ -35,6 +35,7 @@ import {
 import {
   deletePlanningRow,
   fetchCloseSourceSignatures,
+  fetchDynamicFundForecast,
   fetchGlActualsByAccount,
   fetchLiveCashForecastSources,
   insertPlanningRow,
@@ -43,6 +44,7 @@ import {
   signatureForCloseStep,
   upsertCloseItemWithConcurrency,
   type CloseSourceSignatures,
+  type DynamicFundForecastReport,
   type GlAccountActual,
   type LiveCashForecastSources,
   type PersistedCloseItem,
@@ -99,10 +101,12 @@ export function FinancePlanningSuite() {
   const [glActualsLoading, setGlActualsLoading] = useState(false);
   const [glActualsError, setGlActualsError] = useState<string | null>(null);
   const [liveCash, setLiveCash] = useState<LiveCashForecastSources | null>(null);
+  const [fundForecast, setFundForecast] = useState<DynamicFundForecastReport | null>(null);
   const [liveCashLoading, setLiveCashLoading] = useState(false);
   const [liveCashError, setLiveCashError] = useState<string | null>(null);
   const [liveSigs, setLiveSigs] = useState<CloseSourceSignatures | null>(null);
 
+  const [forecastViewMode, setForecastViewMode] = useState<'7_90_days' | '12_months' | '13_weeks'>('7_90_days');
   const [horizon, setHorizon] = useState<ForecastHorizon>('12_months');
   const [inflowMultiplier, setInflowMultiplier] = useState('1');
   const [outflowMultiplier, setOutflowMultiplier] = useState('1');
@@ -208,8 +212,12 @@ export function FinancePlanningSuite() {
     setLiveCashLoading(true);
     setLiveCashError(null);
     try {
-      const data = await fetchLiveCashForecastSources();
+      const [data, dynamicForecast] = await Promise.all([
+        fetchLiveCashForecastSources(),
+        fetchDynamicFundForecast(),
+      ]);
       setLiveCash(data);
+      setFundForecast(dynamicForecast);
     } catch (err) {
       setLiveCashError(err instanceof Error ? err.message : 'Failed to load live cash sources');
     } finally {
@@ -1114,8 +1122,9 @@ export function FinancePlanningSuite() {
           <div className="bg-white border border-gray-200 rounded-lg p-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap">
               <div className="inline-flex rounded border border-gray-300 overflow-hidden text-xs">
-                <button type="button" onClick={() => setHorizon('12_months')} className={`px-2.5 py-1 ${horizon === '12_months' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}>12 Months</button>
-                <button type="button" onClick={() => setHorizon('13_weeks')} className={`px-2.5 py-1 ${horizon === '13_weeks' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}>13 Weeks</button>
+                <button type="button" onClick={() => setForecastViewMode('7_90_days')} className={`px-2.5 py-1 ${forecastViewMode === '7_90_days' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}>7 / 15 / 30 / 60 / 90 Days</button>
+                <button type="button" onClick={() => { setForecastViewMode('12_months'); setHorizon('12_months'); }} className={`px-2.5 py-1 ${forecastViewMode === '12_months' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}>12 Months</button>
+                <button type="button" onClick={() => { setForecastViewMode('13_weeks'); setHorizon('13_weeks'); }} className={`px-2.5 py-1 ${forecastViewMode === '13_weeks' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}>13 Weeks</button>
               </div>
               <label className="flex items-center gap-1 text-[11px] text-gray-600">
                 <span>Inflow ×</span>
@@ -1134,7 +1143,219 @@ export function FinancePlanningSuite() {
           {lastGlCashNote && <div className="text-xs text-green-700 bg-green-50 border border-green-200 rounded px-3 py-1.5">{lastGlCashNote}</div>}
           {glCashError && <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">{glCashError}</div>}
 
-          {horizon === '12_months' ? (
+          {forecastViewMode === '7_90_days' && fundForecast && (
+            <div className="space-y-3">
+              {/* Projected Fund Shortage Alerts */}
+              {fundForecast.shortageAlerts.length > 0 ? (
+                <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-rose-800">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>Projected Fund Shortage Alerts ({fundForecast.shortageAlerts.length})</span>
+                  </div>
+                  <div className="space-y-1">
+                    {fundForecast.shortageAlerts.map((al) => (
+                      <div key={al.horizonDays} className="text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2 bg-white/70 border border-rose-200 rounded px-2.5 py-1.5">
+                        <div>
+                          <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold mr-2 ${al.severity === 'critical' ? 'bg-rose-600 text-white' : 'bg-amber-500 text-white'}`}>
+                            {al.severity.toUpperCase()}
+                          </span>
+                          <span className="font-medium">{al.message}</span>
+                        </div>
+                        {al.topDrivers.length > 0 && (
+                          <span className="text-[11px] text-rose-700 font-mono">
+                            Drivers: {al.topDrivers.join(' · ')}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex items-center justify-between text-xs text-emerald-800">
+                  <div className="flex items-center gap-1.5 font-medium">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <span>Projected liquid funds remain positive across 7, 15, 30, 60, and 90-day horizons.</span>
+                  </div>
+                  <span className="font-mono text-[11px]">
+                    Opening Liquid: {fmtIdrNum(fundForecast.openingLiquidIdr)}
+                  </span>
+                </div>
+              )}
+
+              {/* 7 / 15 / 30 / 60 / 90-Day Dynamic Fund Requirement Matrix */}
+              <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+                <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between">
+                  <h4 className="text-xs font-semibold text-gray-800">
+                    Dynamic Fund Requirement Forecast (7 / 15 / 30 / 60 / 90 Days)
+                  </h4>
+                  <span className="text-[11px] text-gray-500 font-mono">
+                    Bank: {fmtIdrNum(fundForecast.openingBankBalanceIdr)} + Petty Cash: {fmtIdrNum(fundForecast.openingPettyCashBalanceIdr)}
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
+                      <tr>
+                        <th className="text-left px-2.5 py-1.5 font-medium">Horizon</th>
+                        <th className="text-right px-2 py-1.5 font-medium">Collections</th>
+                        <th className="text-right px-2 py-1.5 font-medium">Supplier / PO / Exp</th>
+                        <th className="text-right px-2 py-1.5 font-medium">Import &amp; Duty</th>
+                        <th className="text-right px-2 py-1.5 font-medium">Tax Due</th>
+                        <th className="text-right px-2 py-1.5 font-medium">Payroll &amp; Recur</th>
+                        <th className="text-right px-2 py-1.5 font-medium">PC Replenish</th>
+                        <th className="text-right px-2 py-1.5 font-medium">Projected Closing</th>
+                        <th className="text-center px-2 py-1.5 font-medium">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 tabular-nums">
+                      {fundForecast.horizons.map((h) => (
+                        <tr key={h.horizonDays} className="hover:bg-gray-50">
+                          <td className="px-2.5 py-1.5 font-semibold text-gray-800 whitespace-nowrap">{h.label}</td>
+                          <td className="px-2 py-1.5 text-right text-emerald-700">{fmtIdrNum(h.expectedCollectionsIdr)}</td>
+                          <td className="px-2 py-1.5 text-right text-rose-700">{fmtIdrNum(-h.supplierPaymentsIdr)}</td>
+                          <td className="px-2 py-1.5 text-right text-rose-700">{fmtIdrNum(-h.importAndDutyIdr)}</td>
+                          <td className="px-2 py-1.5 text-right text-rose-700">{fmtIdrNum(-h.taxObligationsIdr)}</td>
+                          <td className="px-2 py-1.5 text-right text-rose-700">{fmtIdrNum(-h.payrollAndRecurringIdr)}</td>
+                          <td className="px-2 py-1.5 text-right text-amber-700">{fmtIdrNum(-h.pettyCashReplenishmentIdr)}</td>
+                          <td className={`px-2 py-1.5 text-right font-bold ${h.projectedClosingIdr < 0 ? 'text-rose-700' : 'text-gray-900'}`}>
+                            {fmtIdrNum(h.projectedClosingIdr)}
+                          </td>
+                          <td className="px-2 py-1.5 text-center">
+                            <FinanceBadge status={h.alertLevel === 'healthy' ? 'approved' : h.alertLevel === 'critical' ? 'rejected' : 'pending'}>
+                              {h.alertLevel === 'healthy' ? 'Funded' : h.alertLevel === 'critical' ? `Short ${fmtIdrNum(h.shortfallAgainstZeroIdr)}` : 'Low Buffer'}
+                            </FinanceBadge>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Petty Cash Consumption Prediction & Recommended Replenishment */}
+              {fundForecast.pettyCashPredictions.length > 0 && (
+                <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between">
+                    <h4 className="text-xs font-semibold text-gray-800">
+                      Petty Cash Consumption Prediction &amp; Recommended Replenishment (90d Burn Basis)
+                    </h4>
+                    <span className="text-xs font-semibold text-amber-700 font-mono">
+                      Total Recommended: {fmtIdrNum(fundForecast.totalRecommendedReplenishmentIdr)}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
+                        <tr>
+                          <th className="text-left px-2.5 py-1.5 font-medium">Petty Cash Book</th>
+                          <th className="text-right px-2.5 py-1.5 font-medium">Current Balance</th>
+                          <th className="text-right px-2.5 py-1.5 font-medium">Avg Daily Burn</th>
+                          <th className="text-right px-2.5 py-1.5 font-medium">15d Need + 7d Buffer</th>
+                          <th className="text-right px-2.5 py-1.5 font-medium">Runway</th>
+                          <th className="text-right px-2.5 py-1.5 font-medium">Recommended Replenish</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 tabular-nums">
+                        {fundForecast.pettyCashPredictions.map((pc) => (
+                          <tr key={pc.bookId} className="hover:bg-gray-50">
+                            <td className="px-2.5 py-1.5 font-medium text-gray-800">{pc.bookName}</td>
+                            <td className="px-2.5 py-1.5 text-right">{fmtIdrNum(pc.currentBalanceIdr)}</td>
+                            <td className="px-2.5 py-1.5 text-right">{fmtIdrNum(pc.dailyBurnRateIdr)}/day</td>
+                            <td className="px-2.5 py-1.5 text-right">{fmtIdrNum(pc.projected15dNeedIdr + pc.safetyBufferIdr)}</td>
+                            <td className="px-2.5 py-1.5 text-right">
+                              {pc.daysOfRunway === null ? '—' : `${pc.daysOfRunway} days`}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right font-bold text-amber-700">
+                              {fmtIdrNum(pc.recommendedReplenishmentIdr)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Expected Collections & Upcoming Outflows Schedules */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between">
+                    <h4 className="text-xs font-semibold text-gray-800">
+                      Expected Customer Collections ({fundForecast.collectionsSchedule.length})
+                    </h4>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-gray-50 text-gray-600 border-b border-gray-200 sticky top-0">
+                        <tr>
+                          <th className="text-left px-2.5 py-1.5 font-medium">Due</th>
+                          <th className="text-left px-2.5 py-1.5 font-medium">Invoice / Customer</th>
+                          <th className="text-right px-2.5 py-1.5 font-medium">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 tabular-nums">
+                        {fundForecast.collectionsSchedule.slice(0, 20).map((it) => (
+                          <tr key={it.id} className="hover:bg-gray-50">
+                            <td className="px-2.5 py-1.5 whitespace-nowrap">
+                              <span className={it.isOverdue ? 'text-amber-700 font-semibold' : 'text-gray-700'}>
+                                {it.dueDate}
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-1.5 truncate max-w-[200px]" title={`${it.reference} · ${it.counterparty}`}>
+                              <span className="font-mono font-medium">{it.reference}</span> · {it.counterparty}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right text-emerald-700 font-medium">{fmtIdrNum(it.amountIdr)}</td>
+                          </tr>
+                        ))}
+                        {fundForecast.collectionsSchedule.length === 0 && (
+                          <tr><td colSpan={3} className="px-3 py-4 text-center text-gray-500">No open customer receivables.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 border-b border-gray-200 flex items-center justify-between">
+                    <h4 className="text-xs font-semibold text-gray-800">
+                      Upcoming Outflows: Suppliers, Import/Duty, Tax &amp; Payroll ({fundForecast.outflowsSchedule.length})
+                    </h4>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-gray-50 text-gray-600 border-b border-gray-200 sticky top-0">
+                        <tr>
+                          <th className="text-left px-2.5 py-1.5 font-medium">Due</th>
+                          <th className="text-left px-2.5 py-1.5 font-medium">Ref / Payee</th>
+                          <th className="text-right px-2.5 py-1.5 font-medium">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 tabular-nums">
+                        {fundForecast.outflowsSchedule.slice(0, 20).map((it) => (
+                          <tr key={it.id} className="hover:bg-gray-50">
+                            <td className="px-2.5 py-1.5 whitespace-nowrap">
+                              <span className={it.isOverdue ? 'text-rose-700 font-semibold' : 'text-gray-700'}>
+                                {it.dueDate}
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-1.5 truncate max-w-[200px]" title={`${it.category} · ${it.reference} · ${it.counterparty}`}>
+                              <span className="font-mono font-medium">{it.reference}</span> · {it.counterparty}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right text-rose-700 font-medium">{fmtIdrNum(it.amountIdr)}</td>
+                          </tr>
+                        ))}
+                        {fundForecast.outflowsSchedule.length === 0 && (
+                          <tr><td colSpan={3} className="px-3 py-4 text-center text-gray-500">No upcoming outflows.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {forecastViewMode === '12_months' ? (
             <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
               {calculation.result?.missingOpeningCash ? (
                 <div className="px-3 py-6 text-center text-xs text-amber-700">
@@ -1167,7 +1388,7 @@ export function FinancePlanningSuite() {
                 </div>
               )}
             </div>
-          ) : (
+          ) : forecastViewMode === '13_weeks' ? (
             <div className="space-y-2">
               <div className="bg-white border border-gray-200 rounded-lg p-3 grid grid-cols-1 sm:grid-cols-5 gap-2">
                 <input type="text" placeholder="Opening Balance (IDR)" value={weeklyOpening} onChange={(e) => setWeeklyOpening(e.target.value)} className="border border-gray-300 rounded px-2 py-1 text-xs tabular-nums" />
@@ -1218,7 +1439,7 @@ export function FinancePlanningSuite() {
                 </div>
               </div>
             </div>
-          )}
+          ) : null}
         </div>
       )}
 
