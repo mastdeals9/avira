@@ -6,10 +6,15 @@
 --      of filed-tax-period payment restrictions on direct table updates).
 --   2. Provide dedicated, authorized, atomic settlement-only RPC
 --      public.settle_approved_expense_on_bank_only(uuid, uuid, date, text)
---      so accrued AP expenses in filed PPh periods (such as EXP/26/103
---      Rp 5,753,597) can post bank settlement (Dr 2110 / Cr Bank COA) and
---      bank_statement_allocations without altering filed PPh23 (Rp 18,000),
---      reopening tax periods, or modifying original accrual journals.
+--      handling both unlinked bank lines AND existing accrual-only allocations
+--      (such as EXP/26/103, bank line 57707205-4a0c-444d-beb5-3030d431a4bf,
+--      existing allocation 13f5a721-5075-4d0a-bf55-05c073b6e5f9 -> JE2602-0201):
+--      - Validates accounting period lock, outstanding 2110 AP balance,
+--        existing expense_settlement / expense_payment / direct bank matches.
+--      - Repairs the existing accrual-only allocation row in-place to point
+--        to the new settlement JE (avoiding duplicate allocations).
+--      - Preserves supplier_id on settlement journal_entry_lines.
+--      - Preserves filed PPh23 (Rp 18,000), pph_tax_period_id, and accrual JE.
 -- ============================================================================
 BEGIN;
 
@@ -135,15 +140,23 @@ DECLARE
   v_bank public.bank_accounts%ROWTYPE;
   v_ap_coa_id uuid;
   v_settlement_amount numeric;
-  v_existing_alloc_sum numeric := 0;
+  v_other_bank_alloc_sum numeric := 0;
   v_bank_remaining numeric := 0;
   v_accrual_ap_credit numeric := 0;
   v_accrual_bank_credit numeric := 0;
+  v_settled_ap_debit numeric := 0;
+  v_outstanding_ap numeric := 0;
   v_existing_settlement_je_id uuid;
+  v_direct_match_bank_credit numeric := 0;
+  v_existing_exp_alloc_id uuid;
+  v_existing_exp_alloc_je_id uuid;
+  v_existing_alloc_bank_credit numeric := 0;
+  v_period_status text;
   v_je_id uuid;
   v_entry_number text;
   v_entry_date date;
   v_prev_repair text;
+  v_repair_existing_alloc boolean := false;
 BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'Not authenticated';
@@ -188,6 +201,19 @@ BEGIN
     RAISE EXCEPTION 'Accounts Payable (2110) COA not found';
   END IF;
 
+  v_entry_date := COALESCE(p_settlement_date, v_bsl.transaction_date);
+
+  -- Respect accounting period locks
+  SELECT ap.status INTO v_period_status
+  FROM public.accounting_periods ap
+  WHERE ap.start_date <= v_entry_date AND ap.end_date >= v_entry_date
+  ORDER BY ap.start_date DESC
+  LIMIT 1;
+  IF v_period_status IS NOT NULL AND v_period_status <> 'open' THEN
+    RAISE EXCEPTION 'Accounting period for % is %; cannot post settlement journal',
+      v_entry_date, v_period_status;
+  END IF;
+
   v_settlement_amount := ROUND(
     COALESCE(
       NULLIF(v_exp.settlement_amount, 0),
@@ -207,49 +233,81 @@ BEGIN
     RAISE EXCEPTION 'Settlement amount must be positive';
   END IF;
 
-  -- Duplicate settlement prevention
+  -- Block if expense already has an active settlement / payment journal
   SELECT je.id INTO v_existing_settlement_je_id
   FROM public.journal_entries je
-  WHERE je.source_module = 'expense_settlement'
+  WHERE je.source_module IN ('expense_settlement', 'expense_payment')
     AND je.reference_id = p_expense_id
     AND je.is_posted = true
     AND NOT COALESCE(je.is_reversed, false)
     AND NOT COALESCE(je.is_cancelled, false)
   LIMIT 1;
   IF v_existing_settlement_je_id IS NOT NULL THEN
-    RAISE EXCEPTION 'Expense already has an active settlement journal (%)', v_existing_settlement_je_id;
+    RAISE EXCEPTION 'Expense already has an active settlement/payment journal (%)', v_existing_settlement_je_id;
   END IF;
 
-  IF EXISTS (
-    SELECT 1
-    FROM public.bank_statement_allocations bsa
-    JOIN public.journal_entries je ON je.id = bsa.journal_entry_id
-    WHERE bsa.bank_statement_line_id = p_bank_statement_line_id
-      AND bsa.document_type = 'expense'
-      AND bsa.document_id = p_expense_id
+  -- Block if the bank statement line already has a valid direct bank-COA journal match
+  IF NOT COALESCE(v_bsl.manually_unlinked, false) AND v_bsl.matched_entry_id IS NOT NULL THEN
+    SELECT COALESCE(SUM(jel.credit - jel.debit), 0)
+    INTO v_direct_match_bank_credit
+    FROM public.journal_entries je
+    JOIN public.journal_entry_lines jel ON jel.journal_entry_id = je.id
+    WHERE je.id = v_bsl.matched_entry_id
       AND je.is_posted = true
       AND NOT COALESCE(je.is_reversed, false)
       AND NOT COALESCE(je.is_cancelled, false)
-  ) THEN
-    RAISE EXCEPTION 'Bank statement line is already allocated to this expense';
+      AND jel.account_id = v_bank.coa_id;
+    IF v_direct_match_bank_credit >= v_settlement_amount - 0.01 THEN
+      RAISE EXCEPTION 'Bank statement line already has a valid direct bank journal match (%)', v_bsl.matched_entry_id;
+    END IF;
   END IF;
 
+  -- Check if an existing allocation on this bank line already links to this expense
+  SELECT bsa.id, bsa.journal_entry_id
+  INTO v_existing_exp_alloc_id, v_existing_exp_alloc_je_id
+  FROM public.bank_statement_allocations bsa
+  WHERE bsa.bank_statement_line_id = p_bank_statement_line_id
+    AND bsa.document_type = 'expense'
+    AND bsa.document_id = p_expense_id
+  LIMIT 1;
+
+  IF v_existing_exp_alloc_id IS NOT NULL THEN
+    IF v_existing_exp_alloc_je_id IS NOT NULL THEN
+      SELECT COALESCE(SUM(jel.credit - jel.debit), 0)
+      INTO v_existing_alloc_bank_credit
+      FROM public.journal_entries je
+      JOIN public.journal_entry_lines jel ON jel.journal_entry_id = je.id
+      WHERE je.id = v_existing_exp_alloc_je_id
+        AND je.is_posted = true
+        AND NOT COALESCE(je.is_reversed, false)
+        AND NOT COALESCE(je.is_cancelled, false)
+        AND jel.account_id = v_bank.coa_id;
+      IF v_existing_alloc_bank_credit >= v_settlement_amount - 0.01 THEN
+        RAISE EXCEPTION 'Bank statement line is already settled to this expense via valid bank journal (%)', v_existing_exp_alloc_je_id;
+      END IF;
+    END IF;
+    -- Existing allocation points to accrual-only / non-bank journal (e.g. JE2602-0201); repair in-place
+    v_repair_existing_alloc := true;
+  END IF;
+
+  -- Remaining bank amount excluding any accrual-only allocation being repaired in-place
   SELECT COALESCE(SUM(bsa.allocation_amount), 0)
-  INTO v_existing_alloc_sum
+  INTO v_other_bank_alloc_sum
   FROM public.bank_statement_allocations bsa
   JOIN public.journal_entries je ON je.id = bsa.journal_entry_id
   WHERE bsa.bank_statement_line_id = p_bank_statement_line_id
+    AND (v_existing_exp_alloc_id IS NULL OR bsa.id <> v_existing_exp_alloc_id)
     AND je.is_posted = true
     AND NOT COALESCE(je.is_reversed, false)
     AND NOT COALESCE(je.is_cancelled, false);
 
-  v_bank_remaining := COALESCE(v_bsl.debit_amount, 0) - v_existing_alloc_sum;
+  v_bank_remaining := COALESCE(v_bsl.debit_amount, 0) - v_other_bank_alloc_sum;
   IF v_bank_remaining < v_settlement_amount - 0.01 THEN
     RAISE EXCEPTION 'Insufficient remaining bank statement amount (% available, % required)',
       v_bank_remaining, v_settlement_amount;
   END IF;
 
-  -- Verify active accrual journal credited 2110 AP and did not already credit the bank COA
+  -- Validate actual outstanding AP on 2110 for this expense
   SELECT
     COALESCE(SUM(CASE WHEN jel.account_id = v_ap_coa_id THEN jel.credit - jel.debit ELSE 0 END), 0),
     COALESCE(SUM(CASE WHEN jel.account_id = v_bank.coa_id THEN jel.credit - jel.debit ELSE 0 END), 0)
@@ -262,16 +320,27 @@ BEGIN
     AND NOT COALESCE(je.is_reversed, false)
     AND NOT COALESCE(je.is_cancelled, false);
 
-  IF v_accrual_ap_credit < v_settlement_amount - 0.01 THEN
-    RAISE EXCEPTION 'Active expense accrual AP (2110) credit (%) is less than settlement amount (%)',
-      v_accrual_ap_credit, v_settlement_amount;
+  SELECT COALESCE(SUM(jel.debit - jel.credit), 0)
+  INTO v_settled_ap_debit
+  FROM public.journal_entries je
+  JOIN public.journal_entry_lines jel ON jel.journal_entry_id = je.id
+  WHERE je.source_module IN ('expense_settlement', 'expense_payment', 'payment_voucher')
+    AND je.reference_id = p_expense_id
+    AND je.is_posted = true
+    AND NOT COALESCE(je.is_reversed, false)
+    AND NOT COALESCE(je.is_cancelled, false)
+    AND jel.account_id = v_ap_coa_id;
+
+  v_outstanding_ap := v_accrual_ap_credit - v_settled_ap_debit;
+  IF v_outstanding_ap < v_settlement_amount - 0.01 THEN
+    RAISE EXCEPTION 'Outstanding AP (2110) balance (%) is less than settlement amount (%)',
+      v_outstanding_ap, v_settlement_amount;
   END IF;
   IF v_accrual_bank_credit > 0.01 THEN
     RAISE EXCEPTION 'Expense accrual journal already credits bank GL account (%); settlement-only blocked to prevent double bank credit',
       v_accrual_bank_credit;
   END IF;
 
-  v_entry_date := COALESCE(p_settlement_date, v_bsl.transaction_date);
   v_entry_number := 'JE-SET-' || to_char(v_entry_date, 'YYMM') || '-' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 6);
   v_je_id := gen_random_uuid();
 
@@ -296,18 +365,28 @@ BEGIN
     v_uid
   );
 
-  INSERT INTO public.journal_entry_lines (journal_entry_id, line_number, account_id, debit, credit, description)
-  VALUES
-    (v_je_id, 1, v_ap_coa_id, v_settlement_amount, 0, 'Settle AP for ' || COALESCE(v_exp.voucher_number, 'expense')),
-    (v_je_id, 2, v_bank.coa_id, 0, v_settlement_amount, 'Bank disbursement for ' || COALESCE(v_exp.voucher_number, 'expense'));
+  INSERT INTO public.journal_entry_lines (
+    journal_entry_id, line_number, account_id, debit, credit, supplier_id, description
+  ) VALUES
+    (v_je_id, 1, v_ap_coa_id, v_settlement_amount, 0, v_exp.supplier_id, 'Settle AP for ' || COALESCE(v_exp.voucher_number, 'expense')),
+    (v_je_id, 2, v_bank.coa_id, 0, v_settlement_amount, v_exp.supplier_id, 'Bank disbursement for ' || COALESCE(v_exp.voucher_number, 'expense'));
 
-  INSERT INTO public.bank_statement_allocations (
-    bank_statement_line_id, document_type, document_id, journal_entry_id,
-    allocation_amount, payment_kind, created_by
-  ) VALUES (
-    p_bank_statement_line_id, 'expense', p_expense_id, v_je_id,
-    v_settlement_amount, CASE WHEN v_exp.supplier_id IS NOT NULL THEN 'supplier' ELSE 'admin_expense' END, v_uid
-  );
+  IF v_repair_existing_alloc THEN
+    UPDATE public.bank_statement_allocations
+       SET journal_entry_id = v_je_id,
+           allocation_amount = v_settlement_amount
+     WHERE id = v_existing_exp_alloc_id;
+  ELSE
+    INSERT INTO public.bank_statement_allocations (
+      bank_statement_line_id, document_type, document_id, journal_entry_id,
+      allocation_amount, payment_kind, created_by
+    ) VALUES (
+      p_bank_statement_line_id, 'expense', p_expense_id, v_je_id,
+      v_settlement_amount,
+      CASE WHEN v_exp.supplier_id IS NOT NULL THEN 'supplier' ELSE 'admin_expense' END,
+      v_uid
+    );
+  END IF;
 
   UPDATE public.bank_statement_lines
      SET matching_status = 'confirmed',
@@ -317,7 +396,10 @@ BEGIN
          END,
          manually_unlinked = false,
          matched_expense_id = COALESCE(matched_expense_id, p_expense_id),
-         matched_entry_id = COALESCE(matched_entry_id, v_je_id)
+         matched_entry_id = CASE
+           WHEN matched_entry_id IS NULL OR matched_entry_id = v_existing_exp_alloc_je_id THEN v_je_id
+           ELSE matched_entry_id
+         END
    WHERE id = p_bank_statement_line_id;
 
   -- Scoped settlement metadata update only: PPh, tax period, and transaction basis remain untouched
@@ -341,9 +423,12 @@ BEGIN
     'expense_id', p_expense_id,
     'voucher_number', v_exp.voucher_number,
     'bank_statement_line_id', p_bank_statement_line_id,
+    'repaired_allocation_id', CASE WHEN v_repair_existing_alloc THEN v_existing_exp_alloc_id ELSE NULL END,
     'journal_entry_id', v_je_id,
     'entry_number', v_entry_number,
     'settlement_amount', v_settlement_amount,
+    'outstanding_ap_settled', v_outstanding_ap,
+    'supplier_id_preserved', v_exp.supplier_id,
     'pph_amount_preserved', v_exp.pph_amount,
     'pph_tax_period_id_preserved', v_exp.pph_tax_period_id
   );

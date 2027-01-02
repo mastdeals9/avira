@@ -34,6 +34,7 @@ export interface EvaluateBankLineInput {
   allocations: AllocationEvidence[];
   entryMap: Map<string, JournalEvidence>;
   bankCoaId?: string | null;
+  journalAllocatedTotals?: Map<string, number>;
   matchedEntryId?: string | null;
   manuallyUnlinked?: boolean | null;
   reconciliationStatus?: string | null;
@@ -88,14 +89,23 @@ export function isValidBankJournalEvidence(
   bankCoaId: string | null | undefined,
   direction: 'debit' | 'credit',
   expectedAmount: number,
+  options?: { exactDirectMatch?: boolean; totalClaimedOnJournal?: number },
 ): boolean {
+  if (!bankCoaId) return false;
   if (!isActivePostedJournal(journal)) return false;
-  if (bankCoaId) {
-    if (!Array.isArray(journal?.lines) || journal.lines.length === 0) return false;
-    const impact = getJournalBankCoaImpact(journal, bankCoaId, direction);
-    if (impact === null || impact < expectedAmount - BANK_ALLOCATION_EPSILON) {
-      return false;
-    }
+  if (!Array.isArray(journal?.lines) || journal.lines.length === 0) return false;
+  const impact = getJournalBankCoaImpact(journal, bankCoaId, direction);
+  if (impact === null || impact < expectedAmount - BANK_ALLOCATION_EPSILON) {
+    return false;
+  }
+  if (options?.exactDirectMatch && Math.abs(impact - expectedAmount) > BANK_ALLOCATION_EPSILON) {
+    return false;
+  }
+  if (
+    options?.totalClaimedOnJournal !== undefined &&
+    options.totalClaimedOnJournal > impact + BANK_ALLOCATION_EPSILON
+  ) {
+    return false;
   }
   return true;
 }
@@ -106,13 +116,32 @@ export function evaluateBankLineReconciliation(input: EvaluateBankLineInput): Ev
   const bankAmount = debit > 0 ? debit : credit;
   const direction: 'debit' | 'credit' = debit > 0 ? 'debit' : 'credit';
 
+  const lineJournalTotals = new Map<string, number>();
+  for (const alloc of input.allocations || []) {
+    if (!alloc.journal_entry_id) continue;
+    lineJournalTotals.set(
+      alloc.journal_entry_id,
+      (lineJournalTotals.get(alloc.journal_entry_id) || 0) + Number(alloc.allocation_amount || 0),
+    );
+  }
+
   const validAllocations: AllocationEvidence[] = [];
   const invalidAllocations: AllocationEvidence[] = [];
 
   for (const alloc of input.allocations || []) {
     const je = alloc.journal_entry_id ? input.entryMap.get(alloc.journal_entry_id) : undefined;
     const allocAmt = Number(alloc.allocation_amount || 0);
-    if (isValidBankJournalEvidence(je, input.bankCoaId, direction, allocAmt)) {
+    const totalClaimed = alloc.journal_entry_id
+      ? Math.max(
+          lineJournalTotals.get(alloc.journal_entry_id) || 0,
+          input.journalAllocatedTotals?.get(alloc.journal_entry_id) || 0,
+        )
+      : undefined;
+    if (
+      isValidBankJournalEvidence(je, input.bankCoaId, direction, allocAmt, {
+        totalClaimedOnJournal: totalClaimed,
+      })
+    ) {
       validAllocations.push(alloc);
     } else {
       invalidAllocations.push(alloc);
@@ -138,7 +167,9 @@ export function evaluateBankLineReconciliation(input: EvaluateBankLineInput): Ev
 
   const isValidDirectJournal =
     hasDirectCandidate &&
-    isValidBankJournalEvidence(directJe, input.bankCoaId, direction, bankAmount);
+    isValidBankJournalEvidence(directJe, input.bankCoaId, direction, bankAmount, {
+      exactDirectMatch: true,
+    });
 
   const hasInvalidDirectJournal = hasDirectCandidate && !isValidDirectJournal;
 
@@ -189,12 +220,21 @@ export function evaluateBankLineReconciliation(input: EvaluateBankLineInput): Ev
 
   let exceptionReason: string | null = null;
   if (!isReconciled) {
-    if (hasInvalidDirectJournal) {
-      exceptionReason = isActivePostedJournal(directJe)
-        ? 'Linked journal does not post to this bank GL account with matching direction/amount (accrual-only or wrong account)'
-        : 'Direct journal link is missing, unposted, reversed, or cancelled';
+    if (!input.bankCoaId && (hasDirectCandidate || (input.allocations?.length || 0) > 0)) {
+      exceptionReason = 'Bank account GL COA mapping is missing; cannot verify journal settlement';
+    } else if (hasInvalidDirectJournal) {
+      if (!isActivePostedJournal(directJe)) {
+        exceptionReason = 'Direct journal link is missing, unposted, reversed, or cancelled';
+      } else {
+        const directImpact = getJournalBankCoaImpact(directJe, input.bankCoaId, direction);
+        if (directImpact !== null && directImpact > bankAmount + BANK_ALLOCATION_EPSILON) {
+          exceptionReason = `Direct journal bank impact (${directImpact.toLocaleString('id-ID')}) exceeds bank transaction amount (${bankAmount.toLocaleString('id-ID')})`;
+        } else {
+          exceptionReason = 'Linked journal does not post to this bank GL account with matching direction/amount (accrual-only or wrong account)';
+        }
+      }
     } else if (invalidAllocations.length > 0) {
-      exceptionReason = `${invalidAllocations.length} allocation(s) lack an active posted bank-GL journal entry for the matching account/direction/amount`;
+      exceptionReason = `${invalidAllocations.length} allocation(s) lack an active posted bank-GL journal entry or exceed the journal's available bank amount`;
     } else if (isOverallocated) {
       exceptionReason = `Overallocated by ${Math.abs(pendingDifference).toLocaleString('id-ID')}`;
     } else if (isPartiallyAllocated) {
@@ -287,8 +327,6 @@ export function computeBankReconciliationBridge(
 
     unreconciledCount += 1;
     if (l.hasInvalidJournalLink && linked <= BANK_ALLOCATION_EPSILON) {
-      // Statement line has a confirmed/legacy link to an accrual-only, wrong-account, or reversed JE:
-      // statement reflects cash movement, GL bank account does not.
       accrualOrInvalidJournalNet += credit - debit;
     } else if (linked <= BANK_ALLOCATION_EPSILON) {
       if (credit > 0) unmatchedReceipts += credit;

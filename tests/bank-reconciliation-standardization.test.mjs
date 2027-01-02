@@ -147,6 +147,52 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
     assert.equal(invalidJe.hasInvalidJournalLink, true);
     assert.equal(invalidJe.reconBucket, 'unreconciled');
 
+    // D2. Missing bank COA mapping MUST block reconciliation
+    const missingCoa = evaluateBankLineReconciliation({
+      debitAmount: 767520,
+      creditAmount: 0,
+      bankCoaId: null,
+      allocations: [],
+      entryMap,
+      matchedEntryId: 'je-active',
+      matchingStatus: 'confirmed',
+      reconciliationStatus: 'matched',
+    });
+    assert.equal(missingCoa.isReconciled, false);
+    assert.equal(missingCoa.hasInvalidJournalLink, true);
+    assert.match(missingCoa.exceptionReason || '', /COA mapping is missing/i);
+
+    // D3. Oversized direct journal match (bank 500,000 vs JE bank credit 767,520) MUST NOT reconcile
+    const oversizedDirect = evaluateBankLineReconciliation({
+      debitAmount: 500000,
+      creditAmount: 0,
+      bankCoaId,
+      allocations: [],
+      entryMap,
+      matchedEntryId: 'je-active',
+      matchingStatus: 'confirmed',
+      reconciliationStatus: 'matched',
+    });
+    assert.equal(oversizedDirect.isReconciled, false);
+    assert.equal(oversizedDirect.isValidDirectJournal, false);
+    assert.equal(oversizedDirect.hasInvalidJournalLink, true);
+    assert.match(oversizedDirect.exceptionReason || '', /exceeds bank transaction amount/i);
+
+    // D4. Repeated allocations against same journal's available bank amount (2 x 600k = 1.2M > 1.25M ok, 2 x 700k = 1.4M > 1.25M rejected)
+    const repeatedExceed = evaluateBankLineReconciliation({
+      debitAmount: 1400000,
+      creditAmount: 0,
+      bankCoaId,
+      allocations: [
+        { id: 'r1', document_type: 'expense', document_id: 'e-r1', journal_entry_id: 'je-active-1250', allocation_amount: 700000 },
+        { id: 'r2', document_type: 'expense', document_id: 'e-r2', journal_entry_id: 'je-active-1250', allocation_amount: 700000 },
+      ],
+      entryMap,
+    });
+    assert.equal(repeatedExceed.isReconciled, false);
+    assert.equal(repeatedExceed.hasInvalidJournalLink, true);
+    assert.equal(repeatedExceed.linkedAmount, 0);
+
     const directBpjs = evaluateBankLineReconciliation({
       debitAmount: 767520,
       creditAmount: 0,
@@ -285,38 +331,61 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
           [uploadId, bankId, adminId]
         );
       }
+      // Reproduce exact Bintang Samudera EXP/26/103 scenario:
+      // Bank line ALREADY has confirmed status + existing allocation pointing to accrual-only JE (JE2602-0201)
       const bslId = randomUUID();
       await db.query(
-        `INSERT INTO public.bank_statement_lines (id, upload_id, bank_account_id, transaction_date, description, reference, currency, debit_amount, credit_amount, matching_status, reconciliation_status)
-         VALUES ($1, $2, $3, '2098-02-20', 'BINTANG SAMUDERA 5753597', 'BSL-103', 'IDR', 5753597, 0, 'unmatched', 'unrecorded')`,
-        [bslId, uploadId, bankId]
+        `INSERT INTO public.bank_statement_lines (id, upload_id, bank_account_id, transaction_date, description, reference, currency, debit_amount, credit_amount, matching_status, reconciliation_status, matched_expense_id, matched_entry_id)
+         VALUES ($1, $2, $3, '2098-02-20', 'BINTANG SAMUDERA 5753597', 'BSL-103', 'IDR', 5753597, 0, 'confirmed', 'matched', $4, $5)`,
+        [bslId, uploadId, bankId, expId, accrualJeId]
       );
+      const existingAllocId = randomUUID();
+      await db.query(`SET LOCAL session_replication_role = 'replica'`);
+      await db.query(
+        `INSERT INTO public.bank_statement_allocations (id, bank_statement_line_id, document_type, document_id, journal_entry_id, allocation_amount, payment_kind, created_by)
+         VALUES ($1, $2, 'expense', $3, $4, 5753597, 'supplier', $5)`,
+        [existingAllocId, bslId, expId, accrualJeId, adminId]
+      );
+      await db.query(`SET LOCAL session_replication_role = 'origin'`);
 
       const { rows: settleRes } = await db.query(
         `SELECT public.settle_approved_expense_on_bank_only($1::uuid, $2::uuid, '2098-02-20'::date, 'SETTLE-103') AS res`,
         [expId, bslId]
       );
+      assert.equal(settleRes[0].res.repaired_allocation_id, existingAllocId, 'Must repair existing accrual-only allocation in place');
       assert.equal(Number(settleRes[0].res.settlement_amount), 5753597);
       assert.equal(Number(settleRes[0].res.pph_amount_preserved), 18000);
+      assert.equal(settleRes[0].res.supplier_id_preserved, supRows[0].id);
+
+      // Zero duplicate allocations: count remains 1 and now points to settlement JE
+      const { rows: allocRows } = await db.query(
+        `SELECT id, journal_entry_id, allocation_amount FROM public.bank_statement_allocations WHERE bank_statement_line_id = $1`,
+        [bslId]
+      );
+      assert.equal(allocRows.length, 1);
+      assert.equal(allocRows[0].id, existingAllocId);
+      assert.equal(allocRows[0].journal_entry_id, settleRes[0].res.journal_entry_id);
 
       const { rows: jeLines } = await db.query(
-        `SELECT account_id, debit, credit FROM public.journal_entry_lines WHERE journal_entry_id = $1 ORDER BY line_number`,
+        `SELECT account_id, debit, credit, supplier_id FROM public.journal_entry_lines WHERE journal_entry_id = $1 ORDER BY line_number`,
         [settleRes[0].res.journal_entry_id]
       );
       assert.equal(jeLines.length, 2);
       assert.equal(jeLines[0].account_id, apCoa[0].id);
       assert.equal(Number(jeLines[0].debit), 5753597);
+      assert.equal(jeLines[0].supplier_id, supRows[0].id, 'Supplier ID must be preserved on AP debit line');
       assert.equal(jeLines[1].account_id, bankCoaId);
       assert.equal(Number(jeLines[1].credit), 5753597);
+      assert.equal(jeLines[1].supplier_id, supRows[0].id, 'Supplier ID must be preserved on Bank credit line');
 
       await db.query('SAVEPOINT sp_dup_settle');
       await assert.rejects(
         () => db.query(`SELECT public.settle_approved_expense_on_bank_only($1::uuid, $2::uuid)`, [expId, bslId]),
-        /already has an active settlement journal/i
+        /already has an active settlement/i
       );
       await db.query('ROLLBACK TO SAVEPOINT sp_dup_settle');
 
-      // B. Approved Petty Cash allocation-only + general overhead via update_petty_cash_analytical_allocation
+      // B. Approved Petty Cash allocation-only + general overhead + server-side validation
       const { rows: bookRows } = await db.query(`SELECT id FROM public.petty_cash_books LIMIT 1`);
       let bookId = bookRows[0]?.id;
       if (!bookId) {
@@ -327,6 +396,27 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
           [bookId]
         );
       }
+      // Use a real delivery_challan_items row (existing or synthetic inside ROLLBACK)
+      let { rows: dciRows } = await db.query(`SELECT id, challan_id FROM public.delivery_challan_items LIMIT 1`);
+      let validDciId = dciRows[0]?.id;
+      let validDcId = dciRows[0]?.challan_id;
+      if (!validDciId) {
+        const { rows: custRows } = await db.query(`SELECT id FROM public.customers LIMIT 1`);
+        const { rows: prodRows } = await db.query(`SELECT id FROM public.products LIMIT 1`);
+        const { rows: batchRows } = await db.query(`SELECT id FROM public.batches LIMIT 1`);
+        validDcId = randomUUID();
+        validDciId = randomUUID();
+        await db.query(
+          `INSERT INTO public.delivery_challans (id, challan_number, customer_id, challan_date, approval_status, created_by)
+           VALUES ($1, 'DC-QA-PC-1', $2, '2098-02-20', 'approved', $3)`,
+          [validDcId, custRows[0].id, adminId]
+        );
+        await db.query(
+          `INSERT INTO public.delivery_challan_items (id, challan_id, product_id, batch_id, quantity)
+           VALUES ($1, $2, $3, $4, 10)`,
+          [validDciId, validDcId, prodRows[0].id, batchRows[0].id]
+        );
+      }
       const pcId = randomUUID();
       await db.query(
         `INSERT INTO public.petty_cash_transactions (id, petty_cash_book_id, transaction_type, transaction_date, amount, description, expense_category, approval_status, created_by)
@@ -334,20 +424,52 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
         [pcId, bookId, catCode, adminId]
       );
       const allocs = [
-        { allocation_type: 'do_item', delivery_challan_item_id: randomUUID(), allocated_amount: 575000 },
+        { allocation_type: 'do_item', delivery_challan_item_id: validDciId, allocated_amount: 575000 },
         { allocation_type: 'general_overhead', allocated_amount: 320000, notes: 'General office/delivery overhead' },
       ];
       await db.query(
-        `SELECT public.update_petty_cash_analytical_allocation($1::uuid, NULL::uuid, $2::jsonb)`,
-        [pcId, JSON.stringify(allocs)]
+        `SELECT public.update_petty_cash_analytical_allocation($1::uuid, $2::uuid, $3::jsonb)`,
+        [pcId, validDcId, JSON.stringify(allocs)]
       );
       const { rows: pcAfter } = await db.query(
-        `SELECT amount, sales_order_allocations FROM public.petty_cash_transactions WHERE id = $1`,
+        `SELECT amount, delivery_challan_id, sales_order_allocations FROM public.petty_cash_transactions WHERE id = $1`,
         [pcId]
       );
       assert.equal(Number(pcAfter[0].amount), 895000);
+      assert.equal(pcAfter[0].delivery_challan_id, validDcId);
       assert.equal(pcAfter[0].sales_order_allocations.length, 2);
       assert.equal(pcAfter[0].sales_order_allocations[1].allocation_type, 'general_overhead');
+
+      // Server-side validation MUST reject negative allocations, nonexistent delivery_challan_item_id, and overallocations
+      await db.query('SAVEPOINT sp_pc_neg');
+      await assert.rejects(
+        () => db.query(
+          `SELECT public.update_petty_cash_analytical_allocation($1::uuid, $2::uuid, $3::jsonb)`,
+          [pcId, validDcId, JSON.stringify([{ allocation_type: 'general_overhead', allocated_amount: -100 }])]
+        ),
+        /Negative allocation amount/i
+      );
+      await db.query('ROLLBACK TO SAVEPOINT sp_pc_neg');
+
+      await db.query('SAVEPOINT sp_pc_bad_dci');
+      await assert.rejects(
+        () => db.query(
+          `SELECT public.update_petty_cash_analytical_allocation($1::uuid, $2::uuid, $3::jsonb)`,
+          [pcId, validDcId, JSON.stringify([{ allocation_type: 'do_item', delivery_challan_item_id: randomUUID(), allocated_amount: 100000 }])]
+        ),
+        /does not exist/i
+      );
+      await db.query('ROLLBACK TO SAVEPOINT sp_pc_bad_dci');
+
+      await db.query('SAVEPOINT sp_pc_over');
+      await assert.rejects(
+        () => db.query(
+          `SELECT public.update_petty_cash_analytical_allocation($1::uuid, $2::uuid, $3::jsonb)`,
+          [pcId, validDcId, JSON.stringify([{ allocation_type: 'general_overhead', allocated_amount: 950000 }])]
+        ),
+        /exceeds petty cash amount/i
+      );
+      await db.query('ROLLBACK TO SAVEPOINT sp_pc_over');
 
       await db.query('ROLLBACK');
     } finally {

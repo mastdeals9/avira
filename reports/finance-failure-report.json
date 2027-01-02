@@ -1,15 +1,21 @@
 {
-  "generatedAt": "2027-01-02T06:09:33.322Z",
+  "generatedAt": "2027-01-02T06:56:23.313Z",
   "total": 215,
   "staticCount": 116,
   "dbCount": 93,
   "ephemeralPgCount": 6,
-  "directPass": 209,
+  "directPass": 208,
   "ephemeralPgPass": 6,
-  "effectivePass": 215,
+  "effectivePass": 214,
   "skippedFileCount": 0,
   "skippedTestCount": 0,
   "skippedFiles": [],
-  "unresolvedCount": 0,
-  "failed": []
+  "unresolvedCount": 1,
+  "failed": [
+    {
+      "file": "tests/dynamic-bank-recon-fx-reporting-regression.test.mjs",
+      "reason": "terminated (SIGKILL)",
+      "category": "unresolved"
+    }
+  ]
 }

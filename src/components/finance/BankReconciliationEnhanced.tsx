@@ -1319,6 +1319,20 @@ export function BankReconciliationEnhanced({
         taxPayments.forEach((t) => taxPaymentMap.set(t.id, t));
       }
 
+      // Track total claimed allocation amounts per journal across the loaded statement
+      const journalAllocatedTotals = new Map<string, number>();
+      allocationMap.forEach((allocList) => {
+        for (const a of allocList) {
+          if (!a.journal_entry_id) continue;
+          const je = entryMap.get(a.journal_entry_id);
+          if (!je || !je.is_posted || je.is_reversed || je.is_cancelled) continue;
+          journalAllocatedTotals.set(
+            a.journal_entry_id,
+            (journalAllocatedTotals.get(a.journal_entry_id) || 0) + Number(a.allocation_amount || 0),
+          );
+        }
+      });
+
       // Map lines with pre-loaded data (NO MORE QUERIES!)
       const lines: StatementLine[] = data.map((row) => {
         const allocations = allocationMap.get(row.id) || [];
@@ -1406,6 +1420,7 @@ export function BankReconciliationEnhanced({
           allocations,
           entryMap,
           bankCoaId: activeBankCoaId,
+          journalAllocatedTotals,
           matchedEntryId: row.matched_entry_id,
           manuallyUnlinked: row.manually_unlinked,
           reconciliationStatus: row.reconciliation_status,
