@@ -53,6 +53,7 @@ export async function fetchWorkingCapitalReport(params: {
   const historicalFloor = '2025-01-01';
 
   const [
+    bankAccRes,
     expRes,
     pcRes,
     pvRes,
@@ -60,16 +61,18 @@ export async function fetchWorkingCapitalReport(params: {
     ftRes,
     bslRes,
     bsaRes,
+    jeRes,
     forecast,
     wcReceiptsRes,
     wcAllocRes,
     wcCatRes,
   ] = await Promise.all([
+    supabase.from('bank_accounts').select('id, currency, coa_id, opening_balance'),
     readAllRows<any>((from, to) =>
       supabase
         .from('finance_expenses')
         .select(
-          'id, voucher_number, expense_date, expense_category, description, amount, paid_amount, ppn_amount, pph_amount, pph_treatment, bank_charges_amount, approval_status, supplier_id, suppliers(company_name)',
+          'id, voucher_number, expense_date, expense_category, description, amount, paid_amount, settlement_amount, ppn_amount, pph_amount, pph_treatment, approval_status, supplier_id, suppliers(company_name), petty_cash_transaction_id, import_container_id',
         )
         .in('approval_status', ['approved', 'posted'])
         .gte('expense_date', historicalFloor)
@@ -79,7 +82,9 @@ export async function fetchWorkingCapitalReport(params: {
     readAllRows<any>((from, to) =>
       supabase
         .from('petty_cash_transactions')
-        .select('id, transaction_number, transaction_date, transaction_type, expense_category, description, amount, paid_to, approval_status, fund_transfer_id')
+        .select(
+          'id, transaction_number, transaction_date, transaction_type, expense_category, description, amount, paid_to, approval_status, fund_transfer_id, finance_expense_id, payment_voucher_id',
+        )
         .eq('approval_status', 'approved')
         .gte('transaction_date', historicalFloor)
         .order('id', { ascending: true })
@@ -88,8 +93,11 @@ export async function fetchWorkingCapitalReport(params: {
     readAllRows<any>((from, to) =>
       supabase
         .from('payment_vouchers')
-        .select('id, voucher_number, voucher_date, voucher_type, payment_purpose, description, amount, actual_bank_debit, bank_amount, currency, exchange_rate, approval_status, supplier_id, suppliers(company_name)')
-        .in('approval_status', ['approved', 'posted'])
+        .select(
+          'id, voucher_number, voucher_date, party_type, payment_purpose, description, amount, actual_bank_debit, bank_amount, payment_currency, exchange_rate, is_posted, status, journal_entry_id, supplier_id, suppliers(company_name), petty_cash_book_id',
+        )
+        .eq('is_posted', true)
+        .neq('status', 'cancelled')
         .gte('voucher_date', historicalFloor)
         .order('id', { ascending: true })
         .range(from, to),
@@ -97,7 +105,9 @@ export async function fetchWorkingCapitalReport(params: {
     readAllRows<any>((from, to) =>
       supabase
         .from('tax_payments')
-        .select('id, tax_type, payment_date, amount, billing_code, ntpn, status, notes')
+        .select(
+          'id, tax_type, payment_date, amount, billing_code, ntpn, notes, payment_voucher_id, journal_entry_id, status, historical_source_document_type, historical_source_document_id',
+        )
         .gte('payment_date', historicalFloor)
         .order('id', { ascending: true })
         .range(from, to),
@@ -105,7 +115,7 @@ export async function fetchWorkingCapitalReport(params: {
     readAllRows<any>((from, to) =>
       supabase
         .from('fund_transfers')
-        .select('id, transfer_date, amount, status')
+        .select('id, transfer_date, amount, from_amount, to_amount, from_account_type, to_account_type, from_bank_statement_line_id, to_bank_statement_line_id, status')
         .eq('status', 'posted')
         .gte('transfer_date', historicalFloor)
         .order('id', { ascending: true })
@@ -114,7 +124,9 @@ export async function fetchWorkingCapitalReport(params: {
     readAllRows<any>((from, to) =>
       supabase
         .from('bank_statement_lines')
-        .select('id, transaction_date, description, reference, debit_amount, credit_amount, matching_status, reconciliation_status, matched_expense_id, matched_receipt_id, matched_payment_id, matched_fund_transfer_id, matched_petty_cash_id, matched_tax_payment_id, matched_entry_id')
+        .select(
+          'id, bank_account_id, transaction_date, description, reference, currency, debit_amount, credit_amount, matching_status, reconciliation_status, manually_unlinked, matched_expense_id, matched_receipt_id, matched_payment_id, matched_fund_transfer_id, matched_petty_cash_id, matched_tax_payment_id, matched_entry_id',
+        )
         .gte('transaction_date', historicalFloor)
         .order('id', { ascending: true })
         .range(from, to),
@@ -122,7 +134,18 @@ export async function fetchWorkingCapitalReport(params: {
     readAllRows<any>((from, to) =>
       supabase
         .from('bank_statement_allocations')
-        .select('id, bank_statement_line_id, document_type, document_id, allocation_amount')
+        .select('id, bank_statement_line_id, document_type, document_id, journal_entry_id, allocation_amount, payment_kind')
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    readAllRows<any>((from, to) =>
+      supabase
+        .from('journal_entries')
+        .select('id, entry_date, entry_number, source_module, reference_id, is_posted, is_reversed, is_cancelled, transaction_currency, exchange_rate')
+        .eq('is_posted', true)
+        .eq('is_reversed', false)
+        .eq('is_cancelled', false)
+        .gte('entry_date', historicalFloor)
         .order('id', { ascending: true })
         .range(from, to),
     ),
@@ -138,11 +161,8 @@ export async function fetchWorkingCapitalReport(params: {
 
   let receipts: WorkingCapitalReceiptRecord[] = [];
   if (wcReceiptsRes.error) {
-    if (isWorkingCapitalSchemaMissingError(wcReceiptsRes.error)) {
-      schemaPending = true;
-    } else {
-      throw wcReceiptsRes.error;
-    }
+    if (isWorkingCapitalSchemaMissingError(wcReceiptsRes.error)) schemaPending = true;
+    else throw wcReceiptsRes.error;
   } else {
     receipts = ((wcReceiptsRes.data ?? []) as any[]).map((r) => ({
       id: r.id,
@@ -193,57 +213,311 @@ export async function fetchWorkingCapitalReport(params: {
     );
   }
 
-  // Track bank-allocated amounts by document to recognize canonical bank-linked payments
-  const bankAllocatedByDoc = new Map<string, number>();
-  const allocatedLineIds = new Set<string>();
-  for (const a of bsaRes) {
-    allocatedLineIds.add(a.bank_statement_line_id);
-    const key = `${a.document_type}:${a.document_id}`;
-    bankAllocatedByDoc.set(key, (bankAllocatedByDoc.get(key) ?? 0) + Number(a.allocation_amount || 0));
+  const bankCurrencyById = new Map<string, string>();
+  for (const b of (bankAccRes.data ?? []) as any[]) {
+    bankCurrencyById.set(b.id, String(b.currency || 'IDR').toUpperCase());
   }
+
+  const activeJeById = new Map<string, any>();
+  for (const je of jeRes) activeJeById.set(je.id, je);
+
+  const bslById = new Map<string, any>();
+  for (const bsl of bslRes) bslById.set(bsl.id, bsl);
+
+  const expenseById = new Map<string, any>();
+  for (const e of expRes) expenseById.set(e.id, e);
+
+  const pvById = new Map<string, any>();
+  for (const pv of pvRes) pvById.set(pv.id, pv);
+
+  const tpById = new Map<string, any>();
+  for (const tp of tpRes) tpById.set(tp.id, tp);
+
+  const pcById = new Map<string, any>();
+  for (const pc of pcRes) pcById.set(pc.id, pc);
+
+  const receiptBankLineIds = new Set(
+    receipts.map((r) => r.bankStatementLineId).filter((x): x is string => Boolean(x)),
+  );
+
+  const toIdrBankAmount = (rawAmt: number, bsl: any, je?: any): number => {
+    const cur = String(bsl?.currency || bankCurrencyById.get(bsl?.bank_account_id) || 'IDR').toUpperCase();
+    if (cur === 'IDR') return Math.round(rawAmt * 100) / 100;
+    const rate = Number(je?.exchange_rate || 0);
+    if (rate > 0) return Math.round(rawAmt * rate * 100) / 100;
+    return 0; // Never sum raw USD as IDR
+  };
+
+  const classifyExpenseTax = (e: any): TaxCashClassification => {
+    const cat = String(e?.expense_category || '').toLowerCase();
+    if (cat === 'fixed_asset') return 'capital_purchase';
+    if (cat === 'deposit') return 'security_deposit';
+    if (cat === 'bank_charges') return 'bank_charge';
+    if (cat === 'bpjs') return 'bpjs_contribution';
+    if (Number(e?.ppn_amount || 0) > 0) return 'recoverable_ppn';
+    return 'operating';
+  };
+
+  const classifyTaxPayment = (tp: any): { taxClass: TaxCashClassification; category: string } => {
+    const taxType = String(tp.tax_type || 'TAX').toUpperCase();
+    if (taxType.includes('PPN')) {
+      return {
+        taxClass: 'recoverable_ppn',
+        category: taxType.includes('IMPORT') || taxType.includes('PIB') ? 'pib_import' : 'tax_pph',
+      };
+    }
+    if (taxType.includes('PPH22')) {
+      return { taxClass: 'recoverable_ppn', category: 'pib_import' };
+    }
+    if (taxType.includes('PPH21') || taxType.includes('PPH23')) {
+      return { taxClass: 'withheld_deduction', category: 'tax_pph' };
+    }
+    if (taxType.includes('BPJS')) {
+      return { taxClass: 'bpjs_contribution', category: 'bpjs' };
+    }
+    return { taxClass: 'company_borne_tax', category: 'tax_pph' };
+  };
 
   const events: WorkingCapitalRawCashEvent[] = [];
+  const coveredBankLineIds = new Set<string>();
+  const coveredExpenseIds = new Set<string>();
+  const coveredPaymentIds = new Set<string>();
+  const coveredTaxPaymentIds = new Set<string>();
+  const coveredJournalIds = new Set<string>();
 
-  // 1. Finance Expenses (paid cash only — unpaid accruals excluded from utilisation)
-  for (const e of expRes) {
-    const bankLinkedAmt = bankAllocatedByDoc.get(`expense:${e.id}`) ?? 0;
-    const paidAmt = Math.max(Number(e.paid_amount || 0), bankLinkedAmt);
-    if (paidAmt <= 0.01) continue; // unpaid expense belongs only in future obligations
+  let excludedInternalTransfersIdr = 0;
+  let excludedCommercialCustomerReceiptsIdr = 0;
+  let postedBankAndCashDebitsIdr = 0;
+  let postedBankAndCashCreditsIdr = 0;
+  let unmatchedBankDebitsIdr = 0;
 
-    const sup = Array.isArray(e.suppliers) ? e.suppliers[0] : e.suppliers;
-    const cat = String(e.expense_category || '').toLowerCase();
-    let taxClass: TaxCashClassification = 'operating';
-    if (cat === 'fixed_asset') taxClass = 'capital_purchase';
-    else if (cat === 'deposit') taxClass = 'security_deposit';
-    else if (cat === 'bank_charges') taxClass = 'bank_charge';
-    else if (cat === 'bpjs') taxClass = 'bpjs_contribution';
-    else if (Number(e.ppn_amount || 0) > 0) taxClass = 'recoverable_ppn';
-
-    events.push({
-      sourceType: 'expense',
-      sourceId: e.id,
-      date: String(e.expense_date).slice(0, 10),
-      subject: `${e.voucher_number || 'EXP'} — ${e.description || e.expense_category || 'Expense'}`,
-      direction: 'debit',
-      amountIdr: Math.round(paidAmt * 100) / 100,
-      expenseCategory: e.expense_category,
-      taxClassification: taxClass,
-      referenceNumber: e.voucher_number,
-      counterparty: sup?.company_name || null,
-      drillDownTab: 'expenses',
-      drillDownId: e.id,
-    });
+  // Count allocations per document so partial payments across multiple months keep distinct settlement dates
+  const allocCountByDoc = new Map<string, number>();
+  for (const a of bsaRes) {
+    const key = `${a.document_type}:${a.document_id}`;
+    allocCountByDoc.set(key, (allocCountByDoc.get(key) ?? 0) + 1);
   }
 
-  // 2. Petty Cash (actual external expenses only; exclude 'withdraw' replenishments)
+  // Group allocations by bank_statement_line_id
+  const allocsByLine = new Map<string, any[]>();
+  for (const a of bsaRes) {
+    const list = allocsByLine.get(a.bank_statement_line_id) ?? [];
+    list.push(a);
+    allocsByLine.set(a.bank_statement_line_id, list);
+  }
+
+  // Channel A: Canonical Bank Statement Allocations (uses actual payment date bsl.transaction_date!)
+  for (const [lineId, allocs] of allocsByLine.entries()) {
+    const bsl = bslById.get(lineId);
+    if (!bsl) continue;
+    const payDate = String(bsl.transaction_date).slice(0, 10);
+    const isDebit = Number(bsl.debit_amount || 0) > 0.01;
+    const isCredit = Number(bsl.credit_amount || 0) > 0.01;
+
+    for (const alloc of allocs) {
+      const je = alloc.journal_entry_id ? activeJeById.get(alloc.journal_entry_id) : null;
+      if (!je) continue; // Ignore allocations without active posted journal
+
+      const idrAmt = toIdrBankAmount(Number(alloc.allocation_amount || 0), bsl, je);
+      if (idrAmt <= 0.01) continue;
+
+      if (alloc.document_type === 'fund_transfer') {
+        coveredBankLineIds.add(lineId);
+        coveredJournalIds.add(je.id);
+        if (isDebit && payDate >= params.startDate && payDate <= params.endDate) {
+          excludedInternalTransfersIdr += idrAmt;
+        }
+        continue;
+      }
+
+      if (alloc.document_type === 'petty_cash') {
+        const pc = pcById.get(alloc.document_id);
+        coveredBankLineIds.add(lineId);
+        coveredJournalIds.add(je.id);
+        if (pc?.transaction_type === 'withdraw') {
+          if (isDebit && payDate >= params.startDate && payDate <= params.endDate) {
+            excludedInternalTransfersIdr += idrAmt;
+          }
+          continue;
+        }
+      }
+
+      if (alloc.document_type === 'receipt') {
+        coveredBankLineIds.add(lineId);
+        coveredJournalIds.add(je.id);
+        if (isCredit && payDate >= params.startDate && payDate <= params.endDate) {
+          excludedCommercialCustomerReceiptsIdr += idrAmt;
+        }
+        continue;
+      }
+
+      if (receiptBankLineIds.has(lineId) && isCredit) {
+        coveredBankLineIds.add(lineId);
+        coveredJournalIds.add(je.id);
+        continue;
+      }
+
+      if (alloc.document_type === 'expense') {
+        const e = expenseById.get(alloc.document_id);
+        coveredExpenseIds.add(alloc.document_id);
+        coveredBankLineIds.add(lineId);
+        coveredJournalIds.add(je.id);
+        const sup = e ? (Array.isArray(e.suppliers) ? e.suppliers[0] : e.suppliers) : null;
+        const isMultiPartial = (allocCountByDoc.get(`expense:${alloc.document_id}`) ?? 1) > 1;
+        events.push({
+          sourceType: 'expense',
+          sourceId: isMultiPartial ? `${alloc.document_id}::${bsl.id}` : `${alloc.document_id}`,
+          date: payDate,
+          subject: e ? `${e.voucher_number || 'EXP'} — ${e.description || e.expense_category || 'Expense'}` : (bsl.description || 'Bank Expense'),
+          direction: isCredit ? 'credit' : 'debit',
+          amountIdr: idrAmt,
+          expenseCategory: e?.expense_category || null,
+          taxClassification: isCredit ? 'refund_reversal' : classifyExpenseTax(e),
+          referenceNumber: e?.voucher_number || bsl.reference || null,
+          counterparty: sup?.company_name || null,
+          drillDownTab: 'expenses',
+          drillDownId: alloc.document_id,
+        });
+      } else if (alloc.document_type === 'payment') {
+        const pv = pvById.get(alloc.document_id);
+        coveredPaymentIds.add(alloc.document_id);
+        coveredBankLineIds.add(lineId);
+        coveredJournalIds.add(je.id);
+        if (pv?.journal_entry_id) coveredJournalIds.add(pv.journal_entry_id);
+        for (const tp of tpRes) {
+          if (tp.payment_voucher_id === alloc.document_id) coveredTaxPaymentIds.add(tp.id);
+        }
+        const sup = pv ? (Array.isArray(pv.suppliers) ? pv.suppliers[0] : pv.suppliers) : null;
+        events.push({
+          sourceType: 'payment',
+          sourceId: alloc.document_id,
+          date: payDate,
+          subject: pv ? `${pv.voucher_number || 'PV'} — ${pv.description || pv.payment_purpose || 'Payment Voucher'}` : (bsl.description || 'Payment'),
+          direction: isCredit ? 'credit' : 'debit',
+          amountIdr: idrAmt,
+          expenseCategory: pv?.payment_purpose === 'salary_payroll' ? 'salary' : 'supplier_payment',
+          taxClassification: pv?.party_type === 'customer' ? 'refund_reversal' : 'operating',
+          referenceNumber: pv?.voucher_number || bsl.reference || null,
+          counterparty: sup?.company_name || null,
+          drillDownTab: 'payment',
+          drillDownId: alloc.document_id,
+        });
+      } else if (alloc.document_type === 'tax_payment') {
+        const tp = tpById.get(alloc.document_id);
+        coveredTaxPaymentIds.add(alloc.document_id);
+        coveredBankLineIds.add(lineId);
+        coveredJournalIds.add(je.id);
+        if (tp?.journal_entry_id) coveredJournalIds.add(tp.journal_entry_id);
+        const taxMeta = tp ? classifyTaxPayment(tp) : { taxClass: 'company_borne_tax' as TaxCashClassification, category: 'tax_pph' };
+        // Attribute supplier taxes to underlying expense category if linked
+        const linkedExp =
+          tp?.historical_source_document_type === 'expense' && tp?.historical_source_document_id
+            ? expenseById.get(tp.historical_source_document_id)
+            : null;
+        events.push({
+          sourceType: 'tax_payment',
+          sourceId: alloc.document_id,
+          date: payDate,
+          subject: tp
+            ? `Tax Payment (${String(tp.tax_type || 'TAX').toUpperCase()}) — ${tp.ntpn || tp.billing_code || tp.notes || 'DJP'}`
+            : (bsl.description || 'Tax Payment'),
+          direction: isCredit ? 'credit' : 'debit',
+          amountIdr: idrAmt,
+          expenseCategory: linkedExp?.expense_category || taxMeta.category,
+          taxClassification: taxMeta.taxClass,
+          referenceNumber: tp?.ntpn || tp?.billing_code || bsl.reference || null,
+          counterparty: 'DJP / BPJS',
+          drillDownTab: 'tax',
+          drillDownId: alloc.document_id,
+        });
+      } else if (alloc.document_type === 'journal') {
+        coveredBankLineIds.add(lineId);
+        coveredJournalIds.add(alloc.document_id);
+        events.push({
+          sourceType: 'journal',
+          sourceId: alloc.document_id,
+          date: payDate,
+          subject: bsl.description || je.entry_number || 'Direct Bank Journal',
+          direction: isCredit ? 'credit' : 'debit',
+          amountIdr: idrAmt,
+          expenseCategory: String(bsl.description || '').toLowerCase().includes('bpjs') ? 'bpjs' : 'bank_charges',
+          taxClassification: String(bsl.description || '').toLowerCase().includes('bpjs') ? 'bpjs_contribution' : 'bank_charge',
+          referenceNumber: je.entry_number || bsl.reference || null,
+          drillDownTab: 'journal',
+          drillDownId: alloc.document_id,
+        });
+      }
+    }
+  }
+
+  // Channel B & GL Bridge totals across all bank statement lines
+  for (const bsl of bslRes) {
+    const dt = String(bsl.transaction_date).slice(0, 10);
+    const inPeriod = dt >= params.startDate && dt <= params.endDate;
+    const rawDebit = Number(bsl.debit_amount || 0);
+    const rawCredit = Number(bsl.credit_amount || 0);
+    const je = bsl.matched_entry_id ? activeJeById.get(bsl.matched_entry_id) : null;
+    const debitIdr = toIdrBankAmount(rawDebit, bsl, je);
+    const creditIdr = toIdrBankAmount(rawCredit, bsl, je);
+
+    if (inPeriod) {
+      postedBankAndCashDebitsIdr += debitIdr;
+      postedBankAndCashCreditsIdr += creditIdr;
+    }
+
+    if (coveredBankLineIds.has(bsl.id)) continue;
+
+    if (bsl.matched_fund_transfer_id && !bsl.manually_unlinked) {
+      if (inPeriod && debitIdr > 0) excludedInternalTransfersIdr += debitIdr;
+      continue;
+    }
+    if (bsl.matched_receipt_id && !bsl.manually_unlinked) {
+      if (inPeriod && creditIdr > 0) excludedCommercialCustomerReceiptsIdr += creditIdr;
+      continue;
+    }
+    if (receiptBankLineIds.has(bsl.id) && creditIdr > 0) continue;
+
+    if (
+      debitIdr > 0.01 &&
+      !bsl.manually_unlinked &&
+      je &&
+      (bsl.reconciliation_status === 'recorded' || bsl.matching_status === 'confirmed')
+    ) {
+      coveredBankLineIds.add(bsl.id);
+      coveredJournalIds.add(je.id);
+      events.push({
+        sourceType: 'bank_line',
+        sourceId: bsl.id,
+        date: dt,
+        subject: bsl.description || 'Direct Bank Debit',
+        direction: 'debit',
+        amountIdr: debitIdr,
+        expenseCategory: String(bsl.description || '').toLowerCase().includes('bpjs') ? 'bpjs' : 'bank_charges',
+        taxClassification: String(bsl.description || '').toLowerCase().includes('bpjs') ? 'bpjs_contribution' : 'bank_charge',
+        referenceNumber: bsl.reference || null,
+        drillDownTab: 'bank_recon',
+        drillDownId: bsl.id,
+      });
+    } else if (inPeriod && debitIdr > 0.01) {
+      unmatchedBankDebitsIdr += debitIdr;
+    }
+  }
+
+  // Channel C: Petty Cash External Spending (exclude 'withdraw' replenishments!)
   for (const p of pcRes) {
     if (p.transaction_type !== 'expense') continue;
+    if (p.finance_expense_id && coveredExpenseIds.has(p.finance_expense_id)) continue;
+    if (p.payment_voucher_id && coveredPaymentIds.has(p.payment_voucher_id)) continue;
     const amt = Math.max(0, Number(p.amount || 0));
     if (amt <= 0.01) continue;
+    const dt = String(p.transaction_date).slice(0, 10);
+    if (dt >= params.startDate && dt <= params.endDate) {
+      postedBankAndCashDebitsIdr += amt;
+    }
     events.push({
       sourceType: 'petty_cash',
       sourceId: p.id,
-      date: String(p.transaction_date).slice(0, 10),
+      date: dt,
       subject: `${p.transaction_number || 'PC'} — ${p.description || 'Petty Cash Expense'}`,
       direction: 'debit',
       amountIdr: Math.round(amt * 100) / 100,
@@ -256,136 +530,34 @@ export async function fetchWorkingCapitalReport(params: {
     });
   }
 
-  // 3. Payment Vouchers (supplier / employee / other external settlements)
-  for (const pv of pvRes) {
-    if (pv.voucher_type === 'transfer' || pv.voucher_type === 'contra') continue;
-    const bankVal = Number(pv.actual_bank_debit || pv.bank_amount || 0);
-    const idrAmt =
-      bankVal > 0
-        ? bankVal
-        : String(pv.currency || 'IDR').toUpperCase() === 'IDR'
-          ? Number(pv.amount || 0)
-          : Number(pv.amount || 0) * Number(pv.exchange_rate || 0);
-    if (idrAmt <= 0.01) continue;
-    const sup = Array.isArray(pv.suppliers) ? pv.suppliers[0] : pv.suppliers;
-    events.push({
-      sourceType: 'payment',
-      sourceId: pv.id,
-      date: String(pv.voucher_date).slice(0, 10),
-      subject: `${pv.voucher_number || 'PV'} — ${pv.description || pv.payment_purpose || 'Payment Voucher'}`,
-      direction: 'debit',
-      amountIdr: Math.round(idrAmt * 100) / 100,
-      expenseCategory: pv.payment_purpose === 'salary_payroll' ? 'salary' : 'supplier_payment',
-      taxClassification: pv.voucher_type === 'customer' ? 'refund_reversal' : 'operating',
-      referenceNumber: pv.voucher_number,
-      counterparty: sup?.company_name || null,
-      drillDownTab: 'payment',
-      drillDownId: pv.id,
-    });
-  }
-
-  // 4. Tax & BPJS Cash Remittances (PPh21/22/23/26/4(2), PPN, BPJS)
+  // Channel D: Non-bank cash settlements (not covered by bank statement lines)
   for (const tp of tpRes) {
     const st = String(tp.status || '').toLowerCase();
     if (st === 'cancelled' || st === 'rejected' || st === 'draft') continue;
+    if (coveredTaxPaymentIds.has(tp.id)) continue;
+    if (tp.payment_voucher_id && coveredPaymentIds.has(tp.payment_voucher_id)) continue;
+    if (tp.journal_entry_id && coveredJournalIds.has(tp.journal_entry_id)) continue;
     const amt = Math.max(0, Number(tp.amount || 0));
     if (amt <= 0.01) continue;
-    const taxType = String(tp.tax_type || 'TAX').toUpperCase();
-    let taxClass: TaxCashClassification = 'company_borne_tax';
-    let defaultCat = 'tax_pph';
-    if (taxType.includes('PPN')) {
-      taxClass = 'recoverable_ppn';
-      defaultCat = taxType.includes('IMPORT') || taxType.includes('PIB') ? 'pib_import' : 'tax_pph';
-    } else if (taxType.includes('PPH22')) {
-      taxClass = 'recoverable_ppn';
-      defaultCat = 'pib_import';
-    } else if (taxType.includes('PPH21') || taxType.includes('PPH23')) {
-      taxClass = 'withheld_deduction';
-    } else if (taxType.includes('BPJS')) {
-      taxClass = 'bpjs_contribution';
-      defaultCat = 'bpjs';
-    }
-
+    const taxMeta = classifyTaxPayment(tp);
+    const linkedExp =
+      tp.historical_source_document_type === 'expense' && tp.historical_source_document_id
+        ? expenseById.get(tp.historical_source_document_id)
+        : null;
     events.push({
       sourceType: 'tax_payment',
       sourceId: tp.id,
       date: String(tp.payment_date).slice(0, 10),
-      subject: `Tax Payment (${taxType}) — ${tp.ntpn || tp.billing_code || tp.notes || 'DJP'}`,
+      subject: `Tax Payment (${String(tp.tax_type || 'TAX').toUpperCase()}) — ${tp.ntpn || tp.billing_code || tp.notes || 'DJP'}`,
       direction: 'debit',
       amountIdr: Math.round(amt * 100) / 100,
-      expenseCategory: defaultCat,
-      taxClassification: taxClass,
+      expenseCategory: linkedExp?.expense_category || taxMeta.category,
+      taxClassification: taxMeta.taxClass,
       referenceNumber: tp.ntpn || tp.billing_code || null,
       counterparty: 'DJP / BPJS',
       drillDownTab: 'tax',
       drillDownId: tp.id,
     });
-  }
-
-  // 5. Direct Bank-GL Cash Outflows not backed by expense/payment/tax/petty_cash/fund_transfer
-  // (e.g. bank charges, direct BPJS journals like JE2612-0136)
-  let excludedInternalTransfersIdr = 0;
-  let excludedCommercialCustomerReceiptsIdr = 0;
-  let postedBankAndCashDebitsIdr = 0;
-  let postedBankAndCashCreditsIdr = 0;
-
-  for (const ft of ftRes) {
-    if (
-      String(ft.transfer_date).slice(0, 10) >= params.startDate &&
-      String(ft.transfer_date).slice(0, 10) <= params.endDate
-    ) {
-      excludedInternalTransfersIdr += Number(ft.amount || 0);
-    }
-  }
-  for (const p of pcRes) {
-    if (
-      p.transaction_type === 'withdraw' &&
-      String(p.transaction_date).slice(0, 10) >= params.startDate &&
-      String(p.transaction_date).slice(0, 10) <= params.endDate
-    ) {
-      excludedInternalTransfersIdr += Number(p.amount || 0);
-    }
-  }
-
-  for (const bsl of bslRes) {
-    const dt = String(bsl.transaction_date).slice(0, 10);
-    const inPeriod = dt >= params.startDate && dt <= params.endDate;
-    const debit = Number(bsl.debit_amount || 0);
-    const credit = Number(bsl.credit_amount || 0);
-    if (inPeriod) {
-      postedBankAndCashDebitsIdr += debit;
-      postedBankAndCashCreditsIdr += credit;
-      if (credit > 0 && bsl.matched_receipt_id) {
-        excludedCommercialCustomerReceiptsIdr += credit;
-      }
-    }
-
-    const hasDocAlloc = allocatedLineIds.has(bsl.id);
-    if (
-      !hasDocAlloc &&
-      debit > 0.01 &&
-      bsl.matched_entry_id &&
-      !bsl.matched_expense_id &&
-      !bsl.matched_payment_id &&
-      !bsl.matched_fund_transfer_id &&
-      !bsl.matched_petty_cash_id &&
-      !bsl.matched_tax_payment_id &&
-      (bsl.reconciliation_status === 'recorded' || bsl.matching_status === 'confirmed')
-    ) {
-      events.push({
-        sourceType: 'bank_line',
-        sourceId: bsl.id,
-        date: dt,
-        subject: bsl.description || 'Direct Bank Debit',
-        direction: 'debit',
-        amountIdr: Math.round(debit * 100) / 100,
-        expenseCategory: String(bsl.description || '').toLowerCase().includes('bpjs') ? 'bpjs' : 'bank_charges',
-        taxClassification: String(bsl.description || '').toLowerCase().includes('bpjs') ? 'bpjs_contribution' : 'bank_charge',
-        referenceNumber: bsl.reference || null,
-        drillDownTab: 'bank_recon',
-        drillDownId: bsl.id,
-      });
-    }
   }
 
   const report = buildWorkingCapitalReport({
@@ -401,6 +573,7 @@ export async function fetchWorkingCapitalReport(params: {
       postedBankAndCashCreditsIdr: Math.round(postedBankAndCashCreditsIdr * 100) / 100,
       excludedInternalTransfersIdr: Math.round(excludedInternalTransfersIdr * 100) / 100,
       excludedCommercialCustomerReceiptsIdr: Math.round(excludedCommercialCustomerReceiptsIdr * 100) / 100,
+      unmatchedBankDebitsIdr: Math.round(unmatchedBankDebitsIdr * 100) / 100,
     },
   });
 
@@ -431,22 +604,21 @@ export async function saveWorkingCapitalReceipt(input: {
   bankReference?: string;
   remarks?: string;
   bankStatementLineId?: string | null;
-}): Promise<void> {
-  const { error } = await supabase.from('working_capital_receipts').insert([
-    {
-      receipt_date: input.receiptDate,
-      sender: input.sender.trim(),
-      fund_code: input.fundCode,
-      usd_amount: input.usdAmount,
-      exchange_rate: input.exchangeRate,
-      idr_received: input.idrReceived,
-      bank_charges_idr: input.bankChargesIdr || 0,
-      bank_reference: input.bankReference?.trim() || null,
-      remarks: input.remarks?.trim() || null,
-      bank_statement_line_id: input.bankStatementLineId || null,
-    },
-  ]);
+}): Promise<string> {
+  const { data, error } = await supabase.rpc('save_working_capital_receipt', {
+    p_receipt_date: input.receiptDate,
+    p_sender: input.sender.trim(),
+    p_fund_code: input.fundCode,
+    p_usd_amount: input.usdAmount,
+    p_exchange_rate: input.exchangeRate,
+    p_idr_received: input.idrReceived,
+    p_bank_charges_idr: input.bankChargesIdr || 0,
+    p_bank_statement_line_id: input.bankStatementLineId || null,
+    p_bank_reference: input.bankReference?.trim() || null,
+    p_remarks: input.remarks?.trim() || null,
+  });
   if (error) throw error;
+  return String(data);
 }
 
 export async function saveWorkingCapitalOverride(params: {
@@ -458,24 +630,14 @@ export async function saveWorkingCapitalOverride(params: {
     overrideReason?: string;
   }>;
 }): Promise<void> {
-  const { error: delErr } = await supabase
-    .from('working_capital_allocations')
-    .delete()
-    .eq('source_type', params.sourceType)
-    .eq('source_id', params.sourceId);
-  if (delErr) throw delErr;
-
-  const valid = params.splits.filter((s) => Number(s.allocatedIdr) > 0.01);
-  if (valid.length === 0) return;
-
-  const { error: insErr } = await supabase.from('working_capital_allocations').insert(
-    valid.map((s) => ({
-      source_type: params.sourceType,
-      source_id: params.sourceId,
+  const { error } = await supabase.rpc('save_working_capital_allocation_splits', {
+    p_source_type: params.sourceType,
+    p_source_id: params.sourceId,
+    p_splits: params.splits.map((s) => ({
       fund_code: s.fundCode,
       allocated_idr: Math.round(Number(s.allocatedIdr) * 100) / 100,
       override_reason: s.overrideReason?.trim() || null,
     })),
-  );
-  if (insErr) throw insErr;
+  });
+  if (error) throw error;
 }

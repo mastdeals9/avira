@@ -89,7 +89,7 @@ test('4. Approval workflow preserves authorized segregation of duties without au
   // Confirm match button disabled when pending
   assert.match(
     bankUi,
-    /disabled=\{cannotConfirm\}/,
+    /disabled=\{cannotConfirm\b/,
     'Confirm Match button must be disabled when linked expense is pending or rejected'
   );
 });

@@ -42,24 +42,55 @@ export const WORKING_CAPITAL_FUNDS: WorkingCapitalFundMeta[] = [
 ];
 
 export const DEFAULT_CATEGORY_FUND_MAP: Record<string, WorkingCapitalFundCode> = {
-  salary: 'office_operating',
-  bpjs: 'office_operating',
+  // Office Operating (Indian partner)
   office_admin: 'office_operating',
-  internet: 'office_operating',
-  utilities: 'office_operating',
-  electricity: 'office_operating',
+  travel_conveyance: 'office_operating',
+  salary: 'office_operating',
+  staff_welfare: 'office_operating',
   bank_charges: 'office_operating',
+  internet_phone: 'office_operating',
+  internet: 'office_operating',
+  fuel: 'office_operating',
+  facility_maintenance: 'office_operating',
+  electricity: 'office_operating',
+  professional_services: 'office_operating',
+  non_permanent_employee_fee: 'office_operating',
+  water: 'office_operating',
+  marketing_advertising: 'office_operating',
+  staff_overtime: 'office_operating',
+  vehicle_maintenance: 'office_operating',
+  employee_benefits: 'office_operating',
+  staff_advance: 'office_operating',
+  office_supplies: 'office_operating',
+  donations: 'office_operating',
+  utilities: 'office_operating',
+  bpjs: 'office_operating',
   tax_pph: 'office_operating',
+  // Warehouse — Bizpark (Separately funded)
+  new_warehouse_renovation: 'warehouse_bizpark',
+  warehouse_rent: 'warehouse_bizpark',
+  new_warehouse_other: 'warehouse_bizpark',
+  new_warehouse_cleaning: 'warehouse_bizpark',
+  new_warehouse_rent: 'warehouse_bizpark',
+  new_warehouse_electricity: 'warehouse_bizpark',
   rent: 'warehouse_bizpark',
   warehouse: 'warehouse_bizpark',
-  renovation: 'office_renovation',
+  // Office Renovation & One-Time Office Costs (Separately funded)
+  office_shifting_renovation: 'office_renovation',
   fixed_asset: 'office_renovation',
+  renovation: 'office_renovation',
   deposit: 'office_renovation',
-  freight_import: 'product_import_logistics',
-  pib_import: 'product_import_logistics',
-  clearing: 'product_import_logistics',
+  // Product / Import / Logistics (Funded by Avira)
   bpom_ski_fees: 'product_import_logistics',
   delivery_sales: 'product_import_logistics',
+  loading_sales: 'product_import_logistics',
+  loading_import: 'product_import_logistics',
+  import_broker: 'product_import_logistics',
+  pib_import: 'product_import_logistics',
+  clearing_forwarding: 'product_import_logistics',
+  port_charges: 'product_import_logistics',
+  transport_import: 'product_import_logistics',
+  freight_import: 'product_import_logistics',
   supplier_payment: 'product_import_logistics',
 };
 
@@ -144,8 +175,10 @@ export interface WorkingCapitalGlBridge {
   postedBankAndCashCreditsIdr: number;
   workingCapitalExternalDebitsIdr: number;
   workingCapitalPartnerCreditsIdr: number;
+  workingCapitalRefundCreditsIdr: number;
   excludedInternalTransfersIdr: number;
   excludedCommercialCustomerReceiptsIdr: number;
+  unmatchedBankDebitsIdr: number;
   unallocatedDebitsIdr: number;
   unexplainedVarianceIdr: number;
 }
@@ -277,6 +310,7 @@ export interface BuildWorkingCapitalReportInput {
     postedBankAndCashCreditsIdr: number;
     excludedInternalTransfersIdr: number;
     excludedCommercialCustomerReceiptsIdr: number;
+    unmatchedBankDebitsIdr?: number;
   };
 }
 
@@ -519,9 +553,14 @@ export function buildWorkingCapitalReport(
   const postedCredits = round2(input.glTotals?.postedBankAndCashCreditsIdr ?? consolidatedSummary.totalCreditsIdr);
   const exclTransfers = round2(input.glTotals?.excludedInternalTransfersIdr ?? 0);
   const exclCommercial = round2(input.glTotals?.excludedCommercialCustomerReceiptsIdr ?? 0);
+  const unmatchedDebits = round2(input.glTotals?.unmatchedBankDebitsIdr ?? 0);
+  const partnerCredits = round2(
+    consolidatedSummary.receiptsInPeriod.reduce((s, r) => s + Number(r.idrReceived || 0), 0),
+  );
+  const refundCredits = round2(Math.max(0, consolidatedSummary.totalCreditsIdr - partnerCredits));
 
   const unexplainedVarianceIdr = round2(
-    postedDebits - exclTransfers - consolidatedSummary.totalDebitsIdr,
+    postedDebits - exclTransfers - unmatchedDebits - consolidatedSummary.totalDebitsIdr,
   );
 
   return {
@@ -534,9 +573,11 @@ export function buildWorkingCapitalReport(
       postedBankAndCashDebitsIdr: postedDebits,
       postedBankAndCashCreditsIdr: postedCredits,
       workingCapitalExternalDebitsIdr: consolidatedSummary.totalDebitsIdr,
-      workingCapitalPartnerCreditsIdr: consolidatedSummary.totalCreditsIdr,
+      workingCapitalPartnerCreditsIdr: partnerCredits,
+      workingCapitalRefundCreditsIdr: refundCredits,
       excludedInternalTransfersIdr: exclTransfers,
       excludedCommercialCustomerReceiptsIdr: exclCommercial,
+      unmatchedBankDebitsIdr: unmatchedDebits,
       unallocatedDebitsIdr,
       unexplainedVarianceIdr,
     },

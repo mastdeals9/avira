@@ -260,6 +260,9 @@ function FinanceContent() {
     }
     if (canInheritPlanningFromBalanceSheet(effectivePermissions, tabs.has('balance_sheet'))) {
       tabs.add('planning');
+      if (effectivePermissions.get('finance.working_capital')?.allowed !== false) {
+        tabs.add('working_capital');
+      }
     }
     return tabs;
   }, [effectivePermissions, hasPermission, hasFullFinance, hasPurchaseInvoices, hasTaxCompliance]);

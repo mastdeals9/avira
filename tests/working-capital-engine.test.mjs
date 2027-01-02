@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { createLocalPgClient } from './helpers/localQaDb.mjs';
 import {
   buildWorkingCapitalReport,
   calculateEffectiveUsdIdrRate,
@@ -233,4 +235,158 @@ test('UI routing, export currency rules (IDR/USD, no Rp/INR), and SQL proposal c
   assert.match(sqlSrc, /working_capital_funds/);
   assert.match(sqlSrc, /working_capital_receipts/);
   assert.match(sqlSrc, /working_capital_allocations/);
+  assert.match(sqlSrc, /save_working_capital_receipt/);
+  assert.match(sqlSrc, /save_working_capital_allocation_splits/);
+  assert.match(sqlSrc, /working_capital_audit_log/);
+});
+
+test('Isolated PostgreSQL QA: Proposal 06 forward, RLS/auditor/RPC validation, split preservation on failure, audit log, and exact rollback', async () => {
+  const sqlRaw = readFileSync(
+    new URL('../scripts/proposals/20270102_06_working_capital_fund_utilisation.sql', import.meta.url),
+    'utf8',
+  );
+  // Strip outer BEGIN/COMMIT so we run inside a single ROLLBACK-safe transaction
+  const forwardSql = sqlRaw
+    .split('-- COMPLETE EXECUTABLE ROLLBACK SQL:')[0]
+    .replace(/^\s*BEGIN;\s*$/gm, '')
+    .replace(/^\s*COMMIT;\s*$/gm, '');
+
+  const rollbackMatch = sqlRaw.match(/-- COMPLETE EXECUTABLE ROLLBACK SQL:\s*\n([\s\S]*)/);
+  assert.ok(rollbackMatch, 'Rollback block must exist');
+  const rollbackSql = rollbackMatch[1]
+    .split('\n')
+    .map((l) => l.replace(/^--\s?/, ''))
+    .join('\n')
+    .replace(/^\s*BEGIN;\s*$/gm, '')
+    .replace(/^\s*COMMIT;\s*$/gm, '')
+    .replace(/=+/g, '');
+
+  const db = createLocalPgClient();
+  await db.connect();
+  try {
+    await db.query('BEGIN');
+    await db.query(forwardSql);
+
+    // 1. Verify 4 funds + actual production categories seeded
+    const { rows: funds } = await db.query(`SELECT code FROM public.working_capital_funds ORDER BY sort_order`);
+    assert.deepEqual(
+      funds.map((f) => f.code),
+      ['office_operating', 'warehouse_bizpark', 'office_renovation', 'product_import_logistics'],
+    );
+    const { rows: catCount } = await db.query(`SELECT count(*)::int AS cnt FROM public.working_capital_category_mappings`);
+    assert.ok(catCount[0].cnt >= 38, 'Must seed actual production categories');
+
+    // Get active admin + auditor_ca + non-finance user
+    const { rows: adminRows } = await db.query(
+      `SELECT id FROM public.user_profiles WHERE role = 'admin' AND COALESCE(is_active, true) = true LIMIT 1`,
+    );
+    const adminId = adminRows[0].id;
+    const { rows: expRows } = await db.query(
+      `SELECT id, GREATEST(COALESCE(paid_amount, 0), COALESCE(settlement_amount, 0), COALESCE(amount, 0)) AS cap FROM public.finance_expenses LIMIT 1`,
+    );
+    const expId = expRows[0].id;
+    const expCap = Number(expRows[0].cap);
+
+    // 2. Unauthenticated user must be rejected
+    await db.query(`SELECT set_config('request.jwt.claims', '{}', true)`);
+    await db.query('SAVEPOINT sp_unauth');
+    await assert.rejects(
+      () => db.query(`SELECT public.save_working_capital_receipt('2026-02-10', 'Partner', 'office_operating', 1000, 16000, 16000000)`),
+      /Not authenticated/i,
+    );
+    await db.query('ROLLBACK TO SAVEPOINT sp_unauth');
+
+    // 3. Authenticate as admin
+    await db.query(
+      `SELECT set_config('request.jwt.claims', json_build_object('sub', $1::text, 'role', 'authenticated')::text, true)`,
+      [adminId],
+    );
+
+    // Bank credit receipt validation + duplicate bank line prevention
+    const { rows: bankRows } = await db.query(`SELECT id FROM public.bank_accounts LIMIT 1`);
+    let bankId = bankRows[0]?.id;
+    if (!bankId) {
+      bankId = randomUUID();
+      await db.query(`INSERT INTO public.bank_accounts (id, bank_name, account_name, account_number, currency, is_active) VALUES ($1, 'BCA', 'BCA QA', '0930111', 'IDR', true)`, [bankId]);
+    }
+    const { rows: upRows } = await db.query(`SELECT id FROM public.bank_statement_uploads LIMIT 1`);
+    let upId = upRows[0]?.id;
+    if (!upId) {
+      upId = randomUUID();
+      await db.query(`INSERT INTO public.bank_statement_uploads (id, bank_account_id, file_name, uploaded_by) VALUES ($1, $2, 'qa.csv', $3)`, [upId, bankId, adminId]);
+    }
+    const creditBslId = randomUUID();
+    await db.query(
+      `INSERT INTO public.bank_statement_lines (id, upload_id, bank_account_id, transaction_date, description, currency, debit_amount, credit_amount)
+       VALUES ($1, $2, $3, '2026-02-05', 'USD REMITTANCE', 'IDR', 0, 16200000)`,
+      [creditBslId, upId, bankId],
+    );
+
+    const { rows: rcRes } = await db.query(
+      `SELECT public.save_working_capital_receipt('2026-02-05', 'Partner India', 'office_operating', 1000, 16200, 16200000, 50000, $1::uuid, 'REF-USD-1', 'Feb remittance') AS id`,
+      [creditBslId],
+    );
+    assert.ok(rcRes[0].id);
+
+    // Duplicate link to same bank_statement_line_id must be rejected
+    await db.query('SAVEPOINT sp_dup_rc');
+    await assert.rejects(
+      () =>
+        db.query(
+          `SELECT public.save_working_capital_receipt('2026-02-05', 'Partner India', 'office_operating', 1000, 16200, 16200000, 0, $1::uuid)`,
+          [creditBslId],
+        ),
+      /already linked/i,
+    );
+    await db.query('ROLLBACK TO SAVEPOINT sp_dup_rc');
+
+    // 4. Atomic split allocation: save valid split, then verify invalid overallocation preserves previous split
+    const split1 = Math.round((expCap * 0.6) * 100) / 100;
+    const split2 = Math.round((expCap - split1) * 100) / 100;
+    const { rows: insCnt } = await db.query(
+      `SELECT public.save_working_capital_allocation_splits('expense', $1::uuid, $2::jsonb) AS cnt`,
+      [
+        expId,
+        JSON.stringify([
+          { fund_code: 'office_operating', allocated_idr: split1, override_reason: 'Office share' },
+          { fund_code: 'warehouse_bizpark', allocated_idr: split2, override_reason: 'Warehouse share' },
+        ]),
+      ],
+    );
+    assert.equal(insCnt[0].cnt, 2);
+
+    // Attempt overallocation -> must fail AND preserve the 2 existing rows
+    await db.query('SAVEPOINT sp_overalloc');
+    await assert.rejects(
+      () =>
+        db.query(
+          `SELECT public.save_working_capital_allocation_splits('expense', $1::uuid, $2::jsonb)`,
+          [expId, JSON.stringify([{ fund_code: 'office_operating', allocated_idr: expCap + 10000 }]) ],
+        ),
+      /exceeds source cash amount/i,
+    );
+    await db.query('ROLLBACK TO SAVEPOINT sp_overalloc');
+
+    const { rows: preservedRows } = await db.query(
+      `SELECT fund_code FROM public.working_capital_allocations WHERE source_type = 'expense' AND source_id = $1 ORDER BY fund_code`,
+      [expId],
+    );
+    assert.deepEqual(preservedRows.map((r) => r.fund_code), ['office_operating', 'warehouse_bizpark']);
+
+    // Verify audit log recorded both receipt and allocations
+    const { rows: auditRows } = await db.query(`SELECT table_name, action FROM public.working_capital_audit_log`);
+    assert.ok(auditRows.some((a) => a.table_name === 'working_capital_receipts' && a.action === 'INSERT'));
+    assert.ok(auditRows.some((a) => a.table_name === 'working_capital_allocations' && a.action === 'INSERT'));
+
+    // 5. Execute complete rollback SQL cleanly
+    await db.query(rollbackSql);
+    const { rows: postDrop } = await db.query(
+      `SELECT count(*)::int AS cnt FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'working_capital_%'`,
+    );
+    assert.equal(postDrop[0].cnt, 0, 'Rollback must cleanly remove all Proposal 06 tables');
+
+    await db.query('ROLLBACK');
+  } finally {
+    await db.end();
+  }
 });

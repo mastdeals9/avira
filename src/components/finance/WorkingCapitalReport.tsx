@@ -153,18 +153,21 @@ export function WorkingCapitalReport({ onDrillDownRecord }: WorkingCapitalReport
   const requestCalc = useMemo(() => {
     if (!bundle || !activeSummary) return null;
     const f30 = bundle.forecast.horizons.find((h) => h.horizonDays === 30);
-    const unpaidObligations = f30
-      ? selectedFund === 'product_import_logistics'
-        ? f30.supplierPaymentsIdr + f30.importAndDutyIdr
-        : selectedFund === 'consolidated'
-          ? f30.supplierPaymentsIdr + f30.importAndDutyIdr + f30.taxObligationsIdr
-          : f30.taxObligationsIdr
-      : 0;
-    const predictedExpenses = f30
-      ? selectedFund === 'product_import_logistics'
-        ? 0
-        : f30.payrollAndRecurringIdr + f30.pettyCashReplenishmentIdr
-      : 0;
+    // Fund-specific obligations & predicted expenses (never duplicate payroll/tax/petty cash across funds)
+    let unpaidObligations = 0;
+    let predictedExpenses = 0;
+    if (f30) {
+      if (selectedFund === 'office_operating') {
+        unpaidObligations = f30.taxObligationsIdr;
+        predictedExpenses = f30.payrollAndRecurringIdr + f30.pettyCashReplenishmentIdr;
+      } else if (selectedFund === 'product_import_logistics') {
+        unpaidObligations = f30.supplierPaymentsIdr + f30.importAndDutyIdr;
+        predictedExpenses = 0;
+      } else if (selectedFund === 'consolidated') {
+        unpaidObligations = f30.supplierPaymentsIdr + f30.importAndDutyIdr + f30.taxObligationsIdr;
+        predictedExpenses = f30.payrollAndRecurringIdr + f30.pettyCashReplenishmentIdr;
+      }
+    }
 
     return calculateWorkingCapitalRequest({
       fundCode: selectedFund === 'consolidated' ? 'office_operating' : selectedFund,
