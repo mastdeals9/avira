@@ -1319,6 +1319,21 @@ export function BankReconciliationEnhanced({
         taxPayments.forEach((t) => taxPaymentMap.set(t.id, t));
       }
 
+      // Resolve the bank's GL COA ID before evaluating lines; on initial mount
+      // selectedBank may be restored from localStorage before loadBankAccounts() finishes.
+      let resolvedBankCoaId =
+        bankAccounts.find((b) => b.id === selectedBank)?.coa_id ||
+        selectedAccount?.coa_id ||
+        null;
+      if (!resolvedBankCoaId && selectedBank) {
+        const { data: bankCoaRow } = await supabase
+          .from('bank_accounts')
+          .select('coa_id')
+          .eq('id', selectedBank)
+          .maybeSingle();
+        resolvedBankCoaId = bankCoaRow?.coa_id || null;
+      }
+
       // Track total claimed allocation amounts per journal across the loaded statement
       const journalAllocatedTotals = new Map<string, number>();
       allocationMap.forEach((allocList) => {
@@ -1410,16 +1425,12 @@ export function BankReconciliationEnhanced({
             row.matched_tax_payment_id ||
             row.matched_entry_id
           );
-        const activeBankCoaId =
-          bankAccounts.find((b) => b.id === selectedBank)?.coa_id ||
-          selectedAccount?.coa_id ||
-          null;
         const evaluated = evaluateBankLineReconciliation({
           debitAmount: row.debit_amount || 0,
           creditAmount: row.credit_amount || 0,
           allocations,
           entryMap,
-          bankCoaId: activeBankCoaId,
+          bankCoaId: resolvedBankCoaId,
           journalAllocatedTotals,
           matchedEntryId: row.matched_entry_id,
           manuallyUnlinked: row.manually_unlinked,

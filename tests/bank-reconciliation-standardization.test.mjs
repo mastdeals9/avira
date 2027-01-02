@@ -244,11 +244,14 @@ test('Bank Reconciliation Standardization, Authoritative Status, Bridge & Settle
     assert.match(bankSrc, /Import History & Validation/);
     assert.match(bankSrc, /Reconciliation Review/);
     assert.match(bankSrc, /Statement vs Book Reconciliation Bridge/);
+    assert.match(bankSrc, /resolvedBankCoaId/);
+    assert.match(bankSrc, /\.from\('bank_accounts'\)\s*\.select\('coa_id'\)/);
     assert.doesNotMatch(bankSrc, /Unmatched Drawer \(/);
 
     const pcSrc = readFileSync(new URL('../src/components/finance/PettyCashManager.tsx', import.meta.url), 'utf8');
     assert.match(pcSrc, /Allocation-Only Edit/);
     assert.match(pcSrc, /General Overhead \(Non-Invoice\)/);
+    assert.match(pcSrc, /SalesReturnExpenseAllocator/);
     assert.match(pcSrc, /Approved petty cash transactions only allow analytical allocation/);
   });
 

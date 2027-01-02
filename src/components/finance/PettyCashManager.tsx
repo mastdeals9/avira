@@ -28,6 +28,7 @@ import { getPostedJournalsForExport, writeReconciliationWorkbook, type Reconcili
 import { ExpenseCategorySelect, groupExpenseCategories } from './ExpenseCategorySelect';
 import { useErpSyncListener, emitErpSync } from '../../utils/erpSyncBus';
 import { DoProductExpenseAllocator } from './DoProductExpenseAllocator';
+import { SalesReturnExpenseAllocator, type SalesReturnAllocationLine } from './SalesReturnExpenseAllocator';
 import {
   shouldShowPettyCashDoAllocation,
   validateExpenseAllocations,
@@ -247,6 +248,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
     expense_for_department: '',
   });
   const [doAllocations, setDoAllocations] = useState<DoProductAllocationLine[]>([]);
+  const [returnAllocations, setReturnAllocations] = useState<SalesReturnAllocationLine[]>([]);
   const [generalOverheadAmount, setGeneralOverheadAmount] = useState<number>(0);
 
   const loadData = useCallback(async () => {
@@ -707,6 +709,8 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
       expense_for_department: '',
     });
     setDoAllocations([]);
+    setReturnAllocations([]);
+    setGeneralOverheadAmount(0);
     setExistingDocuments([]);
     setUploadingFiles([]);
     setSelectedBankTransaction(null);
@@ -751,6 +755,16 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
     });
     const rawAllocs = Array.isArray(transaction.sales_order_allocations) ? transaction.sales_order_allocations : [];
     setDoAllocations(rawAllocs.filter((a) => a && (a.allocation_type === 'do_item' || !!a.delivery_challan_item_id)));
+    setReturnAllocations(
+      rawAllocs.filter(
+        (a: any) =>
+          a &&
+          (a.allocation_type === 'credit_note' ||
+            a.allocation_type === 'sales_return' ||
+            !!a.credit_note_id ||
+            !!a.material_return_id)
+      ) as unknown as SalesReturnAllocationLine[]
+    );
     const overheadSum = rawAllocs
       .filter((a: any) => a && a.allocation_type === 'general_overhead')
       .reduce((s: number, a: any) => s + Number(a.allocated_amount || 0), 0);
@@ -847,6 +861,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
         formData.transaction_type === 'expense'
           ? [
               ...doAllocations,
+              ...returnAllocations.filter((r) => Number(r.allocated_amount || 0) > 0),
               ...(generalOverheadAmount > 0.01
                 ? [
                     {
@@ -861,7 +876,9 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
       const hasNegativeOrInvalidAlloc = combinedAllocations.some(
         (a) =>
           Number(a.allocated_amount || 0) < 0 ||
-          (a.allocation_type === 'do_item' && !a.delivery_challan_item_id)
+          (a.allocation_type === 'do_item' && !a.delivery_challan_item_id) ||
+          (a.allocation_type === 'credit_note' && !a.credit_note_id) ||
+          (a.allocation_type === 'sales_return' && !a.material_return_id)
       );
       if (formData.transaction_type === 'expense' && (hasNegativeOrInvalidAlloc || generalOverheadAmount < 0)) {
         showToast({
@@ -1722,6 +1739,31 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                             <span className="text-[10px] leading-tight">{tx.delivery_challans.challan_number}</span>
                           </div>
                         )}
+                        {(() => {
+                          const allocs = Array.isArray(tx.sales_order_allocations) ? (tx.sales_order_allocations as any[]) : [];
+                          const returnAllocs = allocs.filter((a) => a && (a.allocation_type === 'credit_note' || a.allocation_type === 'sales_return'));
+                          const overheadSum = allocs
+                            .filter((a) => a && a.allocation_type === 'general_overhead')
+                            .reduce((s, a) => s + Number(a.allocated_amount || 0), 0);
+                          return (
+                            <>
+                              {returnAllocs.map((ra, idx) => (
+                                <div key={`ret-${idx}`} className="flex items-center gap-1 text-amber-700">
+                                  <span className="text-[10px] leading-tight font-medium">
+                                    Return: {ra.reference_number || 'CN/MR'} ({formatCurrency(Number(ra.allocated_amount || 0), 'IDR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })})
+                                  </span>
+                                </div>
+                              ))}
+                              {overheadSum > 0 && (
+                                <div className="flex items-center gap-1 text-slate-600">
+                                  <span className="text-[10px] leading-tight font-medium">
+                                    Overhead: {formatCurrency(overheadSum, 'IDR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                                  </span>
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                         {tx.source && (
                           <div className={`flex items-center gap-1 ${tx.fund_transfer_id ? 'text-indigo-600' : tx.payment_voucher_id ? 'text-amber-700' : 'text-gray-600'}`}>
                             {tx.fund_transfer_id ? <ArrowDownCircle className="h-2.5 w-2.5 shrink-0" /> : <Building2 className="h-2.5 w-2.5 shrink-0" />}
@@ -2144,7 +2186,7 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                 shouldShowPettyCashDoAllocation({
                   transactionType: formData.transaction_type,
                   categoryType: selectedCategory?.type,
-                  existingAllocationsCount: doAllocations.length,
+                  existingAllocationsCount: doAllocations.length + returnAllocations.length,
                   deliveryChallanId: formData.delivery_challan_id,
                 })) && (
                 <>
@@ -2162,33 +2204,65 @@ export function PettyCashManager({ canManage, onNavigateToFundTransfer, initialV
                       setDoAllocations(allocations);
                     }}
                   />
-                  <div className="px-2.5 py-2 rounded border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div>
-                      <span className="font-semibold text-slate-800">General Overhead (Non-Invoice)</span>
-                      <span className="block text-[10px] text-slate-500">
-                        Separate from sales invoice allocations; does not reduce invoice profitability.
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <MoneyInput
-                        value={generalOverheadAmount}
-                        onChange={(n) => setGeneralOverheadAmount(Math.max(0, n))}
-                        className="w-32 px-2 py-1 border border-slate-300 rounded text-right font-mono text-xs bg-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const doSum = doAllocations.reduce((s, a) => s + Number(a.allocated_amount || 0), 0);
-                          setGeneralOverheadAmount(Math.max(0, Math.round((Number(formData.amount || 0) - doSum) * 100) / 100));
-                        }}
-                        className="px-2 py-1 bg-white border border-slate-300 hover:bg-slate-100 rounded text-[11px] font-medium text-slate-700"
-                      >
-                        Use Remainder
-                      </button>
-                    </div>
-                  </div>
+                  <SalesReturnExpenseAllocator
+                    key={`ret-${editingTransaction?.id || 'new-petty-cash'}`}
+                    expenseAmount={Number(formData.amount || 0)}
+                    otherAllocatedAmount={
+                      doAllocations.reduce((s, a) => s + Number(a.allocated_amount || 0), 0) +
+                      Number(generalOverheadAmount || 0)
+                    }
+                    allocations={returnAllocations}
+                    collapsible={true}
+                    defaultExpanded={returnAllocations.length > 0}
+                    onChange={setReturnAllocations}
+                  />
                 </>
               )}
+
+              {(() => {
+                const doSum = doAllocations.reduce((s, a) => s + Number(a.allocated_amount || 0), 0);
+                const returnSum = returnAllocations.reduce((s, a) => s + Number(a.allocated_amount || 0), 0);
+                const unallocated = Math.max(
+                  0,
+                  Math.round((Number(formData.amount || 0) - doSum - returnSum - Number(generalOverheadAmount || 0)) * 100) / 100
+                );
+                return (
+                  <div className="px-2.5 py-2 rounded border border-slate-200 bg-slate-50 space-y-1.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-slate-800">General Overhead (Non-Invoice)</span>
+                        <span className="block text-[10px] text-slate-500">
+                          Explicitly classify non-invoice overhead without splitting the voucher or changing posted journals.
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <MoneyInput
+                          value={generalOverheadAmount}
+                          onChange={(n) => setGeneralOverheadAmount(Math.max(0, n))}
+                          className="w-32 px-2 py-1 border border-slate-300 rounded text-right font-mono text-xs bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGeneralOverheadAmount(
+                              Math.max(0, Math.round((Number(formData.amount || 0) - doSum - returnSum) * 100) / 100)
+                            );
+                          }}
+                          className="px-2 py-1 bg-white border border-slate-300 hover:bg-slate-100 rounded text-[11px] font-medium text-slate-700"
+                        >
+                          Use Remainder
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-600 pt-1 border-t border-slate-200">
+                      <span>DO: <strong className="font-mono">{formatCurrency(doSum, 'IDR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</strong></span>
+                      <span>Return/CN: <strong className="font-mono">{formatCurrency(returnSum, 'IDR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</strong></span>
+                      <span>General Overhead: <strong className="font-mono">{formatCurrency(generalOverheadAmount, 'IDR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</strong></span>
+                      <span>Unallocated: <strong className="font-mono">{formatCurrency(unallocated, 'IDR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</strong></span>
+                    </div>
+                  </div>
+                );
+              })()}
             </>
           )}
 

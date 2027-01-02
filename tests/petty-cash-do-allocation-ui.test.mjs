@@ -104,4 +104,12 @@ test('PettyCashManager & DoProductExpenseAllocator wire collapsible default-coll
   assert.match(allocSrc, /Add Allocation/);
   assert.match(allocSrc, /Collapse/);
   assert.match(allocSrc, /formatDoAllocationSummary\(allocations\)/);
+
+  // SalesReturnExpenseAllocator supports credit_note & sales_return allocations without delivery_challan_item_id
+  const retSrc = readFileSync(new URL('../src/components/finance/SalesReturnExpenseAllocator.tsx', import.meta.url), 'utf8');
+  assert.match(retSrc, /Sales Return \/ Credit Note Allocation/);
+  assert.match(retSrc, /allocation_type: 'credit_note'/);
+  assert.match(retSrc, /allocation_type: 'sales_return'/);
+  assert.match(pcSrc, /returnAllocations/);
+  assert.match(pcSrc, /General Overhead \(Non-Invoice\)/);
 });
